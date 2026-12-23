@@ -4,11 +4,13 @@
 //! Two files can only be the same when they have the same size, and every scan
 //! records sizes. So only files that share their size with another are looked
 //! at, and of those three pieces are read: the first, the middle and the last
-//! 64 KiB. Files that agree in all are **likely** the same. Small files, up to the
+//! 64 KiB, and of files above 100 MiB sixteen, since disk images and the like may differ in
+//! one small place. Files that agree in all are **likely** the same. Small files, up to the
 //! three pieces, are read whole and hashed as a scan would.
 //!
 //! With [`CompareOptions::confirm`], files that are likely copies are then read in full, which
-//! makes it certain or shows that they differ after all.
+//! makes it certain or shows that they differ after all. With [`CompareOptions::everything`] all
+//! other files follow, so that whatever comes later can be compared for certain at once.
 //!
 //! The largest files come first and every batch is stored, so stopping early keeps
 //! the most useful part. A file is only trusted if it is still the one the index
@@ -35,6 +37,11 @@ const PIECE: usize = 64 << 10;
 /// Up to this size the pieces are the whole file.
 const SMALL: u64 = 3 * PIECE as u64;
 
+/// Above this size sixteen pieces are read. Changing any of this needs a migration that drops the
+/// samples made before.
+const LARGE: u64 = 100 << 20;
+const MANY: u64 = 16;
+
 /// Files done between two writes to the database.
 const BATCH: usize = 256;
 
@@ -50,6 +57,8 @@ const ERRORS_NAMED: usize = 100;
 pub struct CompareOptions {
     /// Read likely copies in full.
     pub confirm: bool,
+    /// And then every file that has no SHA-256 yet.
+    pub everything: bool,
     /// Leave files smaller than this alone.
     pub min_size: u64,
     /// Reading threads; 0 for the default.
@@ -130,6 +139,10 @@ pub fn compare(
         let jobs = unconfirmed(db, opts.min_size.max(1))?;
         going = run.all(db, &jobs, true)?;
     }
+    if opts.everything && going {
+        let jobs = self::jobs(db, UNREAD, opts.min_size.max(1))?;
+        going = run.all(db, &jobs, true)?;
+    }
     let left = unconfirmed(db, opts.min_size.max(1))?;
     run.report.unconfirmed = left.len() as u64;
     run.report.unconfirmed_bytes = left.iter().map(|j| j.size).sum();
@@ -138,6 +151,72 @@ pub fn compare(
         crate::whereabouts::outdated(&db.conn)?;
     }
     Ok(run.report)
+}
+
+const UNREAD: &str = "e.content_hash IS NULL AND ?2 = ?2";
+
+/// Which files to read in full.
+#[derive(Debug, Clone)]
+pub enum Which {
+    Entries(Vec<i64>),
+    /// All that have one of these samples.
+    Samples(Vec<Vec<u8>>),
+}
+
+/// Read certain files in full, unless they were.
+pub fn read_in_full(
+    db: &mut Db,
+    which: &Which,
+    opts: &CompareOptions,
+    monitor: &dyn ScanMonitor,
+) -> Result<CompareReport> {
+    db.conn.execute_batch(
+        "DROP TABLE IF EXISTS temp.asked; CREATE TEMP TABLE asked (entry_id INTEGER PRIMARY KEY);",
+    )?;
+    match which {
+        Which::Entries(all) => {
+            let sql = "INSERT INTO asked VALUES (?1) ON CONFLICT DO NOTHING";
+            let mut stmt = db.conn.prepare(sql)?;
+            for id in all {
+                stmt.execute([id])?;
+            }
+        }
+        Which::Samples(all) => {
+            let sql = "INSERT INTO asked SELECT entry_id FROM samples WHERE sample = ?1
+                       ON CONFLICT DO NOTHING";
+            let mut stmt = db.conn.prepare(sql)?;
+            for sample in all {
+                stmt.execute([sample])?;
+            }
+        }
+    }
+    let mut run = Run {
+        mounts: volumes::mounts(db)?,
+        pool: hashing_pool(opts.threads, opts.low_priority)?,
+        monitor,
+        report: CompareReport::default(),
+        counts: Counts::default(),
+    };
+    let which = "e.content_hash IS NULL AND ?2 = ?2 AND e.entry_id IN (SELECT entry_id FROM asked)";
+    let jobs = jobs(db, which, 1)?;
+    run.report.candidates = jobs.len() as u64;
+    run.report.completed = run.all(db, &jobs, true)?;
+    if run.report.hashed > 0 {
+        crate::whereabouts::outdated(&db.conn)?;
+    }
+    Ok(run.report)
+}
+
+/// How many files were never read in full, and their size.
+pub fn unread(db: &Db) -> Result<(u64, u64)> {
+    let row: (i64, i64) = db.conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM entries
+         WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL AND +size > 0
+           AND content_hash IS NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok((row.0 as u64, row.1 as u64))
 }
 
 /// Whether [`compare`] would have files to sample.
@@ -213,7 +292,7 @@ impl Run<'_> {
                 match done {
                     Done::Sampled(sample) => {
                         self.report.sampled += 1;
-                        self.report.read_bytes += SMALL;
+                        self.report.read_bytes += pieces(job.size) * PIECE as u64;
                         tx.prepare_cached(
                             "INSERT INTO samples (entry_id, sample) VALUES (?1, ?2)
                              ON CONFLICT (entry_id) DO UPDATE SET sample = excluded.sample",
@@ -321,12 +400,24 @@ fn batch_of(jobs: &[Job], in_full: bool) -> usize {
     full.clamp(BATCH_LEAST, BATCH).min(jobs.len())
 }
 
+/// How many pieces a file of this size is sampled in.
+fn pieces(size: u64) -> u64 {
+    if size > LARGE {
+        MANY
+    } else {
+        3
+    }
+}
+
 fn sample(src: &mut (impl Read + Seek), size: u64) -> std::io::Result<[u8; 32]> {
     let mut sha = Sha256::new();
     sha.update(size.to_le_bytes());
     let mut piece = vec![0; PIECE];
     let last = size - PIECE as u64;
-    for at in [0, last / 2, last] {
+    let gaps = pieces(size) - 1;
+    for i in 0..=gaps {
+        // In this order, or a very large size would overflow.
+        let at = if i == gaps { last } else { last / gaps * i };
         src.seek(SeekFrom::Start(at))?;
         src.read_exact(&mut piece)?;
         sha.update(&piece);
@@ -337,6 +428,35 @@ fn sample(src: &mut (impl Read + Seek), size: u64) -> std::io::Result<[u8; 32]> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_file_is_sampled_in_more_places() {
+        struct Watched(u64, Vec<u64>);
+        impl Read for Watched {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(1);
+                Ok(buf.len())
+            }
+        }
+        impl Seek for Watched {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                let SeekFrom::Start(at) = to else { panic!() };
+                assert!(at + PIECE as u64 <= self.0);
+                self.1.push(at);
+                Ok(at)
+            }
+        }
+        let places = |size| {
+            let mut file = Watched(size, Vec::new());
+            sample(&mut file, size).unwrap();
+            file.1
+        };
+        assert_eq!(places(LARGE).len(), 3);
+        let many = places(LARGE + 1);
+        assert_eq!((many.len(), many[0]), (16, 0));
+        assert!(many.windows(2).all(|w| w[1] - w[0] > 6 << 20), "{many:?}");
+        assert_eq!(places(1 << 60).last(), Some(&((1 << 60) - PIECE as u64)));
+    }
 
     #[test]
     fn large_files_are_stored_a_few_at_a_time() {

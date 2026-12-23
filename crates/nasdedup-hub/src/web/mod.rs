@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nasdedup_controller::app::{AppController, AppEffect, Page};
-use nasdedup_controller::control::Control;
+use nasdedup_controller::control::{Control, Overnight};
 use nasdedup_controller::service::TimeOfDay;
 use nasdedup_controller::table::Sort;
 use nasdedup_controller::{Controller, NoNotify, PathNaming, PathStyle};
@@ -298,6 +298,23 @@ impl Web {
         };
         match path {
             "/scan/start" => control.scan_now(),
+            "/scan/full" => control.full_check_now(),
+            "/scan/overnight" => {
+                let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+                let what = match field("read").as_str() {
+                    "nothing" => Overnight::Nothing,
+                    "likely" => Overnight::Likely,
+                    "everything" => Overnight::Everything,
+                    _ => return message(400, "Choose what to read."),
+                };
+                let Ok(until) = field("until").parse() else {
+                    return message(400, "A time looks like 07:00.");
+                };
+                if let Err(f) = control.set_overnight(what, until) {
+                    log::error!("the choice could not be stored: {}", f.message);
+                    return message(500, "Your choice could not be stored. The log says why.");
+                }
+            }
             "/scan/stop" => control.stop(),
             "/scan/schedule" => {
                 let field = |name| page::query_value(&ask.body, name).unwrap_or_default();

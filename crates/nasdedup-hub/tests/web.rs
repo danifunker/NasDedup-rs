@@ -359,10 +359,19 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     let page = web.ask("GET /settings", &[&cookie], "");
     assert!(page.contains("Only when you press Check now"), "{page}");
 
+    // What is read overnight is chosen here, and a full check can be asked for.
+    assert_eq!(
+        status(&order("/scan/overnight", "read=all&until=07%3A00")),
+        "400"
+    );
+    order("/scan/overnight", "read=everything&until=06%3A30");
+    let page = web.ask("GET /settings", &[&cookie], "");
+    assert!(page.contains("value=\"everything\" checked"), "{page}");
+    assert!(page.contains("value=\"06:30\"") && page.contains("Full check"));
     let before = page.matches("1 new, 0 changed").count();
     assert_eq!(before, 1, "{page}");
     fs::write(share.join("b.txt"), "b").unwrap();
-    assert_eq!(status(&order("/scan/start", "")), "303");
+    assert_eq!(status(&order("/scan/full", "")), "303");
     wait_for("when it is asked for", 1);
     wait_for("Nothing is running", 1);
     let scans = web.ask("GET /scans", &[&cookie], "");

@@ -35,7 +35,7 @@ use nasdedup_core::platform::LocalTime;
 use nasdedup_core::reference::{reference, ReferenceQuery};
 use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
-use crate::control::Control;
+use crate::control::{Control, Overnight};
 use crate::job::{Job, JobCtx, Notify};
 use crate::link::{has_hub, sync_now};
 use crate::report;
@@ -230,6 +230,8 @@ struct Service<'a> {
     last: Option<i64>,
     /// This round was asked for, whatever the time.
     by_hand: bool,
+    /// And reads every file in full.
+    full: bool,
 }
 
 /// Watches a scan or comparison for a stop, and says now and then that it goes on.
@@ -318,6 +320,7 @@ impl<'a> Service<'a> {
             problems: 0,
             last: None,
             by_hand: req.once,
+            full: false,
         })
     }
 
@@ -376,7 +379,7 @@ impl<'a> Service<'a> {
                     Ok(Some(_alone)) => {
                         waiting = false;
                         if let Some(control) = &self.req.control {
-                            control.begin();
+                            self.full = control.begin();
                         }
                         self.guarded_round();
                         if let Some(control) = &self.req.control {
@@ -527,6 +530,10 @@ impl<'a> Service<'a> {
             }
             let path = scan.path.display().to_string();
             self.step(format!("scanning {path}"));
+            let scan = &ScanRequest {
+                quick: scan.quick && !self.full,
+                ..scan.clone()
+            };
             let result = scan_folder(scan, &self.watch(format!("scanning {path}"), None));
             match result {
                 Ok(r) if !r.completed => {
@@ -613,7 +620,7 @@ impl<'a> Service<'a> {
         let version = first.map_or(String::new(), |s| s.agent_version.clone());
         let ctx = self.ctx;
         let samples = self.req.compare.is_some();
-        match sync_now(&self.req.db, &version, samples, &|| ctx.cancelled()) {
+        match sync_now(&self.req.db, &version, samples, &[], &|| ctx.cancelled()) {
             Ok(r) => {
                 self.say(format!(
                     "sent the hub {} folders and what is in {} archives; {} files sampled for it",
@@ -631,10 +638,22 @@ impl<'a> Service<'a> {
     fn compare(&mut self, options: &CompareOptions) -> Result<(), Failure> {
         // First all samples, which are quick; then, if asked for, reading in full.
         let mut steps = vec![(false, None)];
-        if options.confirm {
+        let chosen = self.req.control.as_ref().and_then(|c| c.overnight());
+        // A choice made on the pages goes before the command line, and is for the night only.
+        let (confirm, everything, end) = match chosen {
+            _ if self.full => (true, true, None),
+            Some((_, until)) if self.by_hand => (false, false, Some(until)),
+            Some((what, until)) => (
+                what != Overnight::Nothing,
+                what == Overnight::Everything,
+                Some(until),
+            ),
+            None => (options.confirm, options.everything, self.req.until),
+        };
+        if confirm {
             let now = wall_now();
             // Started by hand, it may read until that time comes; on a schedule, only at night.
-            let left = self.req.until.map(|until| match self.at() {
+            let left = end.map(|until| match self.at() {
                 Some(at) if !self.by_hand => at.left_until(until, now),
                 _ => until.until(now),
             });
@@ -656,7 +675,11 @@ impl<'a> Service<'a> {
                 return Ok(());
             }
             let what = if confirm {
-                "reading likely copies in full"
+                if everything {
+                    "reading files in full"
+                } else {
+                    "reading likely copies in full"
+                }
             } else {
                 "comparing files of the same size"
             };
@@ -664,6 +687,7 @@ impl<'a> Service<'a> {
             let mut db = Db::open(&self.req.db)?;
             let options = CompareOptions {
                 confirm,
+                everything: confirm && everything,
                 ..options.clone()
             };
             let r = compare(&mut db, &options, &self.watch(what.into(), end))?;

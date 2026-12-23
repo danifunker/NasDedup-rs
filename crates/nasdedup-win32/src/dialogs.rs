@@ -1,19 +1,27 @@
 //! The system's own dialogs: the folder picker and task dialogs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HANDLE, HWND, POINT};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON, TDCBF_OK_BUTTON,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TD_ERROR_ICON,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
-    SIGDN_FILESYSPATH,
+    FileOpenDialog, IFileOpenDialog, ShellExecuteExW, ShellExecuteW, FOS_FORCEFILESYSTEM,
+    FOS_PICKFOLDERS, SEE_MASK_ASYNCOK, SHELLEXECUTEINFOW, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, TrackPopupMenu,
+    MB_ICONERROR, MF_STRING, SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+};
 
 /// The buttons of a question are numbered from here, clear of the system's own.
 const FIRST_CHOICE: i32 = 100;
@@ -109,4 +117,73 @@ pub fn open_page(owner: HWND, address: &str) -> bool {
         unsafe { ShellExecuteW(Some(owner), w!("open"), &address, None, None, SW_SHOWNORMAL) };
     // More than 32 is success, whatever else it says.
     done.0 as usize > 32
+}
+
+/// Show a file in its folder. The Explorer does it by itself, so that a network drive that does not
+/// answer keeps nobody waiting here.
+pub fn reveal(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let path = path.display().to_string();
+    // No name on Windows has one, and it would end the argument.
+    if path.contains('"') {
+        return;
+    }
+    let mut explorer = std::process::Command::new("explorer.exe");
+    let _ = explorer.raw_arg(format!("/select,\"{path}\"")).spawn();
+}
+
+/// Open a file with the program the user has for it.
+pub fn open_file(path: &Path) {
+    let path = HSTRING::from(path);
+    let mut what = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_ASYNCOK,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(path.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the struct and the string outlive the call. Windows itself says what went wrong.
+    let _ = unsafe { ShellExecuteExW(&mut what) };
+}
+
+/// Put a text on the clipboard.
+pub fn copy_text(owner: HWND, text: &str) {
+    let text = crate::text::wide(text);
+    // SAFETY: the clipboard owns the memory once it took it; until then it is ours and as large
+    // as what is written.
+    unsafe {
+        if OpenClipboard(Some(owner)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) {
+            let to = GlobalLock(memory) as *mut u16;
+            if !to.is_null() {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+                let _ = GlobalUnlock(memory);
+                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+/// A menu at the mouse; which line was chosen.
+pub fn menu(owner: HWND, labels: &[String]) -> Option<usize> {
+    // SAFETY: the menu is made, shown and destroyed here.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for (i, label) in labels.iter().enumerate() {
+            // An "&" would underline the next letter.
+            let label = HSTRING::from(label.replace('&', "&&"));
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, &label);
+        }
+        let mut at = POINT::default();
+        let _ = GetCursorPos(&mut at);
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, owner, None);
+        let _ = DestroyMenu(menu);
+        usize::try_from(chosen.0).ok()?.checked_sub(1)
+    }
 }

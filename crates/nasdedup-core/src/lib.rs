@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![deny(unsafe_code)]
 
+pub mod cleanup;
 pub mod compare;
 mod contents;
 pub mod db;

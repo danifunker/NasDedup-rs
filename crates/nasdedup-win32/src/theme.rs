@@ -45,6 +45,8 @@ pub struct Colors {
     /// Behind the page and its table.
     pub page: COLORREF,
     pub text: COLORREF,
+    /// Behind every other row of a table.
+    pub stripe: COLORREF,
     /// Between the lines of a screen.
     pub line: COLORREF,
     /// Descriptions, and text that cannot be used now.
@@ -61,6 +63,7 @@ pub fn colors() -> Colors {
             window: rgb(0x20, 0x20, 0x20),
             page: rgb(0x19, 0x19, 0x19),
             text: rgb(0xf0, 0xf0, 0xf0),
+            stripe: rgb(0x23, 0x23, 0x23),
             line: rgb(0x33, 0x33, 0x33),
             faint: rgb(0xa0, 0xa0, 0xa0),
         };
@@ -71,6 +74,11 @@ pub fn colors() -> Colors {
             window: COLORREF(GetSysColor(COLOR_3DFACE)),
             page: COLORREF(GetSysColor(COLOR_WINDOW)),
             text: COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+            // Another background would not go with the text of a high-contrast theme.
+            stripe: match GetSysColor(COLOR_WINDOW) {
+                0xff_ffff => rgb(0xf3, 0xf5, 0xf7),
+                other => COLORREF(other),
+            },
             line: COLORREF(GetSysColor(COLOR_3DFACE)),
             faint: COLORREF(GetSysColor(COLOR_GRAYTEXT)),
         }
@@ -199,6 +207,11 @@ fn box_of(hwnd: HWND, part: i32) {
     button(hwnd);
     // SAFETY: subclassing our own control; doing it again only replaces the same entry.
     let _ = unsafe { SetWindowSubclass(hwnd, Some(tick_proc), 1, part as usize) };
+}
+
+/// A pulldown.
+pub fn pulldown(hwnd: HWND) {
+    style(hwnd, w!("DarkMode_CFD"), w!("CFD"));
 }
 
 /// A list on `background`.

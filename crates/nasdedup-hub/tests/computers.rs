@@ -111,7 +111,13 @@ fn link(db: &Path, action: LinkAction) -> LinkEffect {
 }
 
 fn sync(db: &Path) -> Result<SyncReport, String> {
-    match link(db, LinkAction::Sync { compare: true }) {
+    match link(
+        db,
+        LinkAction::Sync {
+            compare: true,
+            confirm: Vec::new(),
+        },
+    ) {
         LinkEffect::Synced(report) => Ok(report),
         LinkEffect::Failed(f) => Err(f.message),
         other => panic!("{other:?}"),

@@ -22,12 +22,14 @@ pub mod app;
 pub mod compare;
 pub mod control;
 mod failure;
+pub mod files;
 pub mod helper;
 pub mod job;
 pub mod link;
 mod paths;
 mod report;
 pub mod scan;
+pub mod script;
 pub mod service;
 pub mod show;
 pub mod table;
@@ -37,6 +39,7 @@ pub use failure::{Failure, FailureKind};
 pub use job::{NoNotify, Notify};
 pub use paths::{PathNaming, PathStyle};
 
+pub use nasdedup_core::cleanup::{CleanupItem, CleanupList, Obstacle};
 pub use nasdedup_core::compare::{CompareOptions, CompareReport};
 pub use nasdedup_core::duplicates::{
     CopyRow, DuplicateItem, DuplicateQuery, DuplicateReport, ExtractedRow, IntentionalRow,
@@ -53,7 +56,9 @@ pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::sync::SenderRow;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
-pub use nasdedup_core::whereabouts::{Also, Found, Group, Overview, Tally, Whereabouts};
+pub use nasdedup_core::whereabouts::{
+    ending, Also, FileCopy, FileRow, Found, Group, Kept, Overview, Tally, Whereabouts,
+};
 
 /// The shape every controller shares.
 pub trait Controller {

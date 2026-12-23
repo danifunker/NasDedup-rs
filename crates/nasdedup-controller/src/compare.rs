@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use nasdedup_core::compare::{compare, CompareOptions, CompareReport};
+use nasdedup_core::compare::{compare, read_in_full, CompareOptions, CompareReport, Which};
 use nasdedup_core::{whereabouts, Db, ScanMonitor};
 
 use crate::job::{Job, JobCtx, Notify};
@@ -15,6 +15,12 @@ pub enum CompareAction {
     Start {
         db: PathBuf,
         options: CompareOptions,
+    },
+    /// Read these entries in full, unless they were.
+    ReadInFull {
+        db: PathBuf,
+        entries: Vec<i64>,
+        full_speed: bool,
     },
     /// What was done is kept, and the next run carries on from it.
     Cancel,
@@ -61,7 +67,9 @@ impl Controller for CompareController {
 
     fn apply(&mut self, action: CompareAction) -> Vec<CompareEffect> {
         match action {
-            CompareAction::Start { .. } if self.job.is_some() => {
+            CompareAction::Start { .. } | CompareAction::ReadInFull { .. }
+                if self.job.is_some() =>
+            {
                 return vec![CompareEffect::AlreadyRunning]
             }
             CompareAction::Start { db, options } => {
@@ -76,6 +84,25 @@ impl Controller for CompareController {
                     let _alone = lock(&db)?;
                     let mut db = Db::open(&db)?;
                     let done = compare(&mut db, &options, &Monitor(ctx))?;
+                    whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
+                    Ok(done)
+                }));
+            }
+            CompareAction::ReadInFull {
+                db,
+                entries,
+                full_speed,
+            } => {
+                let notify = Arc::clone(&self.notify);
+                self.job = Some(Job::start("compare", notify, move |ctx| {
+                    let _alone = lock(&db)?;
+                    let mut db = Db::open(&db)?;
+                    let options = CompareOptions {
+                        low_priority: !full_speed,
+                        ..CompareOptions::default()
+                    };
+                    let which = Which::Entries(entries);
+                    let done = read_in_full(&mut db, &which, &options, &Monitor(ctx))?;
                     whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
                     Ok(done)
                 }));

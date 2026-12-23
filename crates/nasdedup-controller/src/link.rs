@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 use nasdedup_core::compare::{compare, CompareOptions};
-use nasdedup_core::sync::{self, Findings, Hello, Reply, Say, Sent, Welcome};
+use nasdedup_core::sync::{self, Findings, Hello, Others, Reply, Say, Sent, Welcome};
 use nasdedup_core::{db, platform, whereabouts, Db, ScanMonitor};
 use nasdedup_link::{connect, pair, write_private, Channel, DeviceKey, Secret, PORT};
 use serde::{Deserialize, Serialize};
@@ -21,9 +21,6 @@ use crate::{lock, Controller, Failure, FailureKind};
 /// How long the hub may take to answer: it may be storing a large batch, or be asleep.
 const PATIENCE: Duration = Duration::from_secs(300);
 const REACH: Duration = Duration::from_secs(20);
-
-/// How long until a hub that is still comparing is asked again.
-const SOON: Duration = Duration::from_secs(20);
 
 /// What the agent keeps about its hub.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,9 +61,11 @@ pub enum LinkAction {
     /// Send what changed, and sample the files the hub asks about.
     Sync {
         compare: bool,
+        /// Entries whose copies the hub is to read in full too.
+        confirm: Vec<i64>,
     },
-    /// The same in a little while, since the hub has more to say then.
-    SyncSoon,
+    /// The same after so many seconds, since the hub has more to say then.
+    SyncSoon(u64),
     /// Which hub this computer has.
     Status,
     /// Forget the hub. It keeps what it has until it is told to forget too.
@@ -196,12 +195,13 @@ fn act(
         LinkAction::Pair { address } => {
             LinkEffect::Paired(status(Some(join(db, version, &address, ctx)?)))
         }
-        LinkAction::Sync { compare } => {
+        LinkAction::Sync { compare, confirm } => {
             let _alone = lock(db)?;
-            LinkEffect::Synced(sync_now(db, version, compare, &|| ctx.cancelled())?)
+            let stopped = || ctx.cancelled();
+            LinkEffect::Synced(sync_now(db, version, compare, &confirm, &stopped)?)
         }
-        LinkAction::SyncSoon => {
-            let until = std::time::Instant::now() + SOON;
+        LinkAction::SyncSoon(seconds) => {
+            let until = std::time::Instant::now() + Duration::from_secs(seconds);
             while std::time::Instant::now() < until {
                 if ctx.cancelled() {
                     return Ok(LinkEffect::Status(status(hub_of(db)?)));
@@ -209,7 +209,7 @@ fn act(
                 std::thread::sleep(Duration::from_millis(100));
             }
             let _alone = lock(db)?;
-            LinkEffect::Synced(sync_now(db, version, false, &|| ctx.cancelled())?)
+            LinkEffect::Synced(sync_now(db, version, false, &[], &|| ctx.cancelled())?)
         }
         LinkAction::Status | LinkAction::Cancel => LinkEffect::Status(status(hub_of(db)?)),
         LinkAction::Leave => {
@@ -354,6 +354,7 @@ pub(crate) fn sync_now(
     path: &Path,
     version: &str,
     and_compare: bool,
+    confirm: &[i64],
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<SyncReport, Failure> {
     let hub = hub_of(path)?.ok_or_else(|| {
@@ -361,7 +362,8 @@ pub(crate) fn sync_now(
         Failure::new(FailureKind::BadRequest, text.to_string())
     })?;
     let mut db = Db::open(path)?;
-    let (first, found) = once(&mut db, &hub, version, stopped)?;
+    let confirm = &whereabouts::samples_to_confirm(&db, confirm)?;
+    let (first, found) = once(&mut db, &hub, version, confirm, stopped)?;
     let mut report = SyncReport {
         address: hub.address.clone(),
         folders: first.folders,
@@ -380,7 +382,7 @@ pub(crate) fn sync_now(
         let done = compare(&mut db, &options, &Until(stopped))?;
         report.sampled = done.sampled + done.hashed;
         if report.sampled > 0 && !stopped() {
-            let (more, found) = once(&mut db, &hub, version, stopped)?;
+            let (more, found) = once(&mut db, &hub, version, &[], stopped)?;
             report.folders += more.folders;
             report.entries += more.entries;
             report.more_soon = found.more_soon;
@@ -402,6 +404,7 @@ fn once(
     db: &mut Db,
     hub: &Hub,
     version: &str,
+    confirm: &[Vec<u8>],
     stopped: &dyn Fn() -> bool,
 ) -> anyhow::Result<(Sent, Findings)> {
     let mut channel = connect(reach(&hub.address)?, &hub.public, &hub.key)?;
@@ -421,20 +424,38 @@ fn once(
     let mut deliver = |batch| match ask(&mut channel, &Say::Batch(batch))? {
         Reply::Done(done) => Ok(done),
         Reply::Failed(why) => bail!("the hub could not store it: {why}"),
-        Reply::Finished(_) => bail!("the hub answered something else"),
+        _ => bail!("the hub answered something else"),
     };
     let sent = sync::send(db, &index, received, &mut deliver, stopped)?;
-    match ask(&mut channel, &Say::Finished)? {
-        Reply::Finished(found) => {
-            sync::want(db, &found.sizes)?;
-            if let Some(known) = &found.whereabouts {
-                whereabouts::keep_answer(db, known)?;
-            }
-            Ok((sent, *found))
-        }
+    let finished = Say::Finished {
+        others: sync::others_known(db)?,
+        confirm: confirm
+            .iter()
+            .map(|s| nasdedup_core::hash::hex(s))
+            .collect(),
+    };
+    let found = match ask(&mut channel, &finished)? {
+        Reply::Finished(found) => *found,
         Reply::Failed(why) => bail!("the hub failed: {why}"),
-        Reply::Done(_) => bail!("the hub answered something else"),
+        _ => bail!("the hub answered something else"),
+    };
+    sync::want(db, &found.sizes)?;
+    if found.others {
+        let mut others = Others::default();
+        loop {
+            match channel.receive().context("the hub hung up")? {
+                Reply::Others(more) if more.copies.is_empty() && more.sizes.is_empty() => break,
+                Reply::Others(more) => {
+                    others.copies.extend(more.copies);
+                    others.sizes.extend(more.sizes);
+                }
+                _ => bail!("the hub answered something else"),
+            }
+        }
+        sync::keep_others(db, &others)?;
+        whereabouts::refresh(db, false, stopped)?;
     }
+    Ok((sent, found))
 }
 
 fn ask(channel: &mut Channel<TcpStream>, say: &Say) -> anyhow::Result<Reply> {

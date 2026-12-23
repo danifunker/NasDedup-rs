@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
-use nasdedup_controller::show::{Known, ShowAction, ShowController, ShowEffect, VersionInfo};
+use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, FlagRow, Group, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow,
-    SenderRow, SiblingReport, Side, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
+    ExtractedRow, FlagRow, Group, ItemKind, Overview, ReferenceQuery, ReferenceReport, Role,
+    ScanRow, SenderRow, SiblingReport, Side, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -166,16 +166,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
     Ok(exit::SUCCESS)
 }
 
-fn print_whereabouts(known: &Known) {
-    let from_hub = known.from_hub.iter();
-    let own = known.overview.computers.iter();
-    let own = own.filter(|c| {
-        known
-            .from_hub
-            .as_ref()
-            .is_none_or(|h| h.machine_id != c.machine_id)
-    });
-    for c in from_hub.chain(own) {
+fn print_whereabouts(known: &Overview) {
+    for c in &known.computers {
         println!("{}", c.hostname);
         for group in Group::ALL {
             let what = match group {
@@ -189,9 +181,9 @@ fn print_whereabouts(known: &Known) {
         }
         print_tally("not compared", &c.not_known);
     }
-    if known.overview.between.files > 0 {
+    if known.between.files > 0 {
         println!("On two computers, not on the hub");
-        print_tally("each once", &known.overview.between);
+        print_tally("each once", &known.between);
     }
 }
 

@@ -13,12 +13,14 @@ use serde::{Deserialize, Serialize};
 use super::{counted, left, native, right, text, AppController, AppEffect, Listing, Question};
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
-use crate::{local_time_at, paths, Also, Found, Group, PathNaming, PathStyle, Tally, Whereabouts};
+use crate::{
+    local_time_at, paths, Also, Found, Group, Kept, PathNaming, PathStyle, Tally, Whereabouts,
+};
 
 const DAY: i64 = 24 * 60 * 60;
 
 /// How often a hub that is still comparing is asked again.
-const PATIENCE: u32 = 60;
+const PATIENCE: u32 = 200;
 
 /// One screen, whichever it is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -79,6 +81,21 @@ pub enum Act {
     Stop,
     /// A computer's ID, and which of its files.
     Review(String, Group),
+    /// Every folder again, not only one.
+    AllFolders,
+    CompareFully,
+    KeepBoth,
+    /// Want one of the things kept twice no more.
+    Unkeep(usize),
+    KeptScreen,
+    Lists,
+    /// A cleanup list, or the one files are picked for now.
+    OpenList(Option<i64>),
+    NewList,
+    CreateScript,
+    TakeOff,
+    DeleteList,
+    FullCheck,
     /// What is on two computers and not on the hub.
     Between,
     Computers,
@@ -100,6 +117,10 @@ pub(super) enum Step {
     Home,
     Review(Group),
     Settings,
+    Lists,
+    /// The files on one cleanup list.
+    List,
+    Kept,
 }
 
 /// What the user chose.
@@ -147,6 +168,8 @@ pub(super) struct Home {
     pub(super) offers: Vec<Offer>,
     /// Folders this check has still to scan; `None` when none runs.
     left: Option<Vec<PathBuf>>,
+    /// And reads everything in full.
+    full: bool,
     /// A check is due since the last one is a day old.
     due: bool,
     /// The user stopped waiting for the hub, so its end is no news.
@@ -182,10 +205,15 @@ impl Home {
             address: String::new(),
             offers: Vec::new(),
             left: None,
+            full: false,
             gave_up: false,
             soon: false,
             asked: 0,
         }
+    }
+
+    pub(super) fn at_full_speed(&self) -> bool {
+        self.choices.full_speed
     }
 
     pub(super) fn checking(&self) -> bool {
@@ -193,7 +221,7 @@ impl Home {
     }
 }
 
-fn line(title: impl Into<String>, detail: impl Into<String>) -> Line {
+pub(super) fn line(title: impl Into<String>, detail: impl Into<String>) -> Line {
     Line {
         title: title.into(),
         detail: detail.into(),
@@ -204,7 +232,7 @@ fn line(title: impl Into<String>, detail: impl Into<String>) -> Line {
 }
 
 impl Line {
-    fn with(self, control: Control, act: Act) -> Self {
+    pub(super) fn with(self, control: Control, act: Act) -> Self {
         Line {
             control,
             act: Some(act),
@@ -220,7 +248,7 @@ impl Line {
     }
 }
 
-fn press(label: &'static str, act: Act) -> Press {
+pub(super) fn press(label: &'static str, act: Act) -> Press {
     Press {
         label,
         enabled: true,
@@ -229,7 +257,7 @@ fn press(label: &'static str, act: Act) -> Press {
     }
 }
 
-fn first(label: &'static str, act: Act) -> Press {
+pub(super) fn first(label: &'static str, act: Act) -> Press {
     Press {
         primary: true,
         ..press(label, act)
@@ -249,7 +277,7 @@ fn detail(what: &str, tally: &Tally) -> String {
 }
 
 /// A group on the computer it is about: its name, and what it means.
-fn group_words(group: Group) -> (&'static str, &'static str) {
+pub(super) fn group_words(group: Group) -> (&'static str, &'static str) {
     match group {
         Group::OnHub => (
             "Already on your NAS",
@@ -300,6 +328,9 @@ impl AppController {
             Step::Home => self.home_screen(),
             Step::Review(group) => self.review_screen(group),
             Step::Settings => self.settings_screen(),
+            Step::Lists => self.lists_screen(),
+            Step::List => self.list_screen(),
+            Step::Kept => self.kept_screen(),
         })
     }
 
@@ -377,7 +408,7 @@ impl AppController {
     }
 
     fn home_screen(&self) -> Screen {
-        let known = self.data.known.own();
+        let known = self.data.known.of(&self.data.known.own);
         let none = Whereabouts::default();
         let own = known.unwrap_or(&none);
         let of = |g| own.part(g).tally;
@@ -436,30 +467,49 @@ impl AppController {
                 lines.push(line("Not compared yet", files).size(&own.not_known));
             }
         }
-        let main = match working {
-            true => press("Stop", Act::Stop),
-            false => first("Check now", Act::CheckNow),
+        let picked: u64 = self.review.lists.iter().map(|l| l.files).sum();
+        if picked > 0 {
+            let bytes = self.review.lists.iter().map(|l| l.bytes).sum();
+            let mut one = line("Cleanup lists", counted(picked, "file"));
+            one.amount = format_size(bytes);
+            lines.push(one.with(Control::Button("Open"), Act::Lists));
+        }
+        let mut main = match working {
+            true => vec![press("Stop", Act::Stop)],
+            false => vec![
+                first("Check now", Act::CheckNow),
+                press("Full check...", Act::FullCheck),
+            ],
         };
+        main.push(press("Settings", Act::Settings));
+        main.push(press("Advanced", Act::Advanced));
         Screen {
             title,
             about,
             lines,
-            buttons: vec![
-                main,
-                press("Settings", Act::Settings),
-                press("Advanced", Act::Advanced),
-            ],
+            buttons: main,
             ..Screen::default()
         }
     }
 
-    fn review_screen(&self, group: Group) -> Screen {
-        let (title, about) = group_words(group);
+    /// What the user wants in both places, each with a way to change that.
+    fn kept_screen(&self) -> Screen {
+        let lines = self.review.kept.iter().enumerate().map(|(i, k)| {
+            let (title, detail) = match k {
+                Kept::File { volume_id, path } => (self.whole(volume_id, path), "This file"),
+                Kept::Folder { volume_id, path } => {
+                    (self.whole(volume_id, path), "Everything in this folder")
+                }
+                Kept::Type(end) => (format!(".{end}"), "All files with this ending"),
+            };
+            line(title, detail).with(Control::Button("Remove"), Act::Unkeep(i))
+        });
         Screen {
-            title: title.into(),
-            about: format!("{about} Nothing is deleted from here."),
-            table: true,
-            buttons: vec![first("Back", Act::Home)],
+            title: "Kept in both places".into(),
+            about: "These are meant to be there twice, so they are not listed as extra copies."
+                .into(),
+            lines: lines.collect(),
+            buttons: vec![first("Back", Act::Settings)],
             ..Screen::default()
         }
     }
@@ -479,6 +529,14 @@ impl AppController {
             hub,
             line("What it checks", folders.join("; "))
                 .with(Control::Button("Change"), Act::ChooseFolders),
+            line(
+                "Kept in both places",
+                match self.review.kept.len() {
+                    0 => "Nothing yet".to_string(),
+                    n => counted(n as u64, "choice"),
+                },
+            )
+            .with(Control::Button("Change"), Act::KeptScreen),
             line("Check again when I open this app, once a day", "")
                 .with(Control::Tick(c.on_open), Act::CheckOnOpen),
             line(
@@ -494,7 +552,7 @@ impl AppController {
         ];
         if !idle {
             // What runs now goes on as it began.
-            lines.truncate(2);
+            lines.truncate(3);
             for l in &mut lines {
                 (l.control, l.act) = (Control::Nothing, None);
             }
@@ -509,7 +567,7 @@ impl AppController {
 
     /// What the hub's first page says of the hub and all computers.
     pub fn hub_overview(&self) -> Vec<Line> {
-        let all = &self.data.known.overview;
+        let all = &self.data.known;
         let Some(own) = all.of(&all.own) else {
             return Vec::new();
         };
@@ -561,7 +619,7 @@ impl AppController {
 
     /// One group of a computer, for the hub's pages: its name, what it means, and the table.
     pub fn hub_review(&self, computer: &str, group: Group) -> Option<(String, String, Table)> {
-        let all = &self.data.known.overview;
+        let all = &self.data.known;
         let c = all.of(computer)?;
         let (title, about) = if c.machine_id == all.own {
             let (title, about) = hub_words(group);
@@ -578,7 +636,7 @@ impl AppController {
     pub fn hub_between(&self) -> Table {
         let mut said = HashSet::new();
         let mut rows = Vec::new();
-        for c in &self.data.known.overview.computers {
+        for c in &self.data.known.computers {
             for f in &c.part(Group::Elsewhere).found {
                 let Some(also) = &f.also else { continue };
                 let mut pair = [
@@ -595,11 +653,6 @@ impl AppController {
         self.found_table(Group::Elsewhere, rows.into_iter())
     }
 
-    pub(super) fn review_table(&self, group: Group) -> Table {
-        let found = self.data.known.own().map(|o| o.part(group).found.iter());
-        self.found_table(group, found.unwrap_or_default())
-    }
-
     fn found_table<'a>(&self, group: Group, found: impl Iterator<Item = &'a Found>) -> Table {
         let row = |f: &Found| {
             let mut cells = vec![
@@ -609,8 +662,8 @@ impl AppController {
             ];
             if let Some(also) = &f.also {
                 cells.push(text(match f.tally.alike_bytes {
-                    0 => "Same contents",
-                    n if n == f.tally.bytes => "Looks the same",
+                    0 => "Full match (SHA-256)",
+                    n if n == f.tally.bytes => "Size and samples match",
                     _ => "Partly certain",
                 }));
                 cells.push(text(self.also(also)));
@@ -628,7 +681,7 @@ impl AppController {
             right("Size", 11),
         ];
         if group != Group::Only {
-            columns.push(left("How sure", 16));
+            columns.push(left("Compared by", 24));
             columns.push(left("Also in", 62));
         }
         Table {
@@ -638,14 +691,14 @@ impl AppController {
     }
 
     /// A path with its drive in front, where that is known.
-    fn whole(&self, volume: &str, path: &str) -> String {
+    pub(super) fn whole(&self, volume: &str, path: &str) -> String {
         let v = self.volume(volume).filter(|v| v.computer.is_none());
         v.and_then(|v| paths::elsewhere(v, path))
             .unwrap_or_else(|| self.place(volume, path))
     }
 
     /// Where another copy is, as somebody at this computer would open it.
-    fn also(&self, a: &Also) -> String {
+    pub(super) fn also(&self, a: &Also) -> String {
         if a.computer.is_none() || self.volume(&a.volume_id).is_some() {
             return self.whole(&a.volume_id, &a.path);
         }
@@ -726,11 +779,33 @@ impl AppController {
                 self.home.choices.done = true;
                 self.home.step = Step::Home;
                 out.extend(self.save());
-                out.extend(self.check());
+                out.extend(self.check(false));
             }
-            Act::CheckNow => out.extend(self.check()),
+            Act::CheckNow => out.extend(self.check(false)),
+            Act::FullCheck => {
+                let text = "Every new or changed file is read from beginning to end, and archives \
+                            are opened. That makes every comparison certain, and can take hours. Your \
+                            NAS reads its copies too. You can stop at any time: what was read is kept.";
+                let choices = vec!["Start", "Cancel"];
+                let title = "Read everything in full?";
+                out.extend(self.ask_user(Question::FullCheck, title, text.into(), choices, 1));
+            }
+            Act::AllFolders => self.all_folders(),
+            Act::CompareFully => out.extend(self.compare_fully(false)),
+            Act::KeepBoth => out.extend(self.keep_both()),
+            Act::Unkeep(which) => self.unkeep(which),
+            Act::KeptScreen => self.home.step = Step::Kept,
+            Act::Lists => {
+                self.store_name();
+                self.open_lists();
+            }
+            Act::OpenList(which) => self.open_list(which),
+            Act::NewList => self.new_list(),
+            Act::CreateScript => out.extend(self.create_script()),
+            Act::TakeOff => self.take_off(),
+            Act::DeleteList => out.extend(self.delete_list()),
             Act::Stop => self.stop(),
-            Act::Review(_, group) => self.home.step = Step::Review(group),
+            Act::Review(_, group) => self.open_review(group),
             Act::AskForHub => self.home.step = Step::Hub,
             Act::LeaveHub => {
                 let hub = self.hub.clone().unwrap_or_default();
@@ -808,13 +883,14 @@ impl AppController {
     }
 
     /// Look at all chosen folders again, then compare, then ask the hub.
-    fn check(&mut self) -> Vec<AppEffect> {
+    pub(super) fn check(&mut self, full: bool) -> Vec<AppEffect> {
         if self.working() {
             return Vec::new();
         }
         let mut folders = self.home.choices.folders.clone();
         folders.reverse();
         self.home.left = Some(folders);
+        self.home.full = full;
         self.home.asked = 0;
         self.next_folder()
     }
@@ -822,7 +898,7 @@ impl AppController {
     /// The check is due, now that the app is open.
     pub(super) fn check_if_due(&mut self) -> Vec<AppEffect> {
         match std::mem::take(&mut self.home.due) {
-            true => self.check(),
+            true => self.check(false),
             false => Vec::new(),
         }
     }
@@ -833,7 +909,7 @@ impl AppController {
         };
         match left.pop() {
             Some(folder) => {
-                let quick = !self.home.choices.thorough;
+                let quick = !self.home.choices.thorough && !self.home.full;
                 // Files that are only online are never read, and neither is the rest of those folders.
                 let clouds = platform::sync_roots().into_iter().map(|r| r.path);
                 self.scan_with(
@@ -843,7 +919,7 @@ impl AppController {
                     clouds.collect(),
                 )
             }
-            None => self.start_compare(false),
+            None => self.start_compare(self.home.full),
         }
     }
 
@@ -856,6 +932,11 @@ impl AppController {
         self.home.left = None;
         self.home.choices.last_check = Some(now());
         let mut out = self.save();
+        if std::mem::take(&mut self.home.full) {
+            let db = nasdedup_core::Db::open(&self.db);
+            let alike = db.and_then(|db| nasdedup_core::whereabouts::alike_on_hub(&db));
+            self.confirm = alike.unwrap_or_default();
+        }
         out.extend(self.sync());
         out
     }
@@ -866,13 +947,16 @@ impl AppController {
         if self.home.soon {
             self.home.asked += 1;
             use crate::Controller;
-            self.link.apply(LinkAction::SyncSoon);
+            // It may be reading large files, so it is asked less and less often.
+            let wait = (15 * u64::from(self.home.asked)).min(300);
+            self.link.apply(LinkAction::SyncSoon(wait));
         }
     }
 
     pub(super) fn listing(&self) -> Listing {
         match self.home.step {
             Step::Review(group) if !self.home.advanced => Listing::Review(group),
+            Step::List if !self.home.advanced => Listing::Cleanup,
             _ => Listing::Page(self.page),
         }
     }

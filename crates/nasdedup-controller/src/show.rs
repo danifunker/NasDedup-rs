@@ -12,7 +12,7 @@ use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
     Failure, FailureKind, FlagRow, Overview, ReferenceQuery, ReferenceReport, ScanRow, SenderRow,
-    SiblingReport, SpaceReport, UsageRow, VolumeStatus, Whereabouts,
+    SiblingReport, SpaceReport, UsageRow, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,30 +75,12 @@ pub enum ShowEffect {
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
     Computers(Vec<SenderRow>),
-    Whereabouts(Box<Known>),
+    Whereabouts(Overview),
     Containers(Vec<ContainerRow>),
     Contents(Contents),
     Rules(RulesInfo),
     Version(VersionInfo),
     Failed(Failure),
-}
-
-/// Where else files are, as far as this index and its hub know.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Known {
-    pub overview: Overview,
-    /// What the hub said of this computer, if it has one.
-    pub from_hub: Option<Whereabouts>,
-}
-
-impl Known {
-    /// What is known of this computer itself: from the hub if possible, which sees more.
-    pub fn own(&self) -> Option<&Whereabouts> {
-        let own = self.overview.of(&self.overview.own);
-        // A hub that took none of its volumes knows nothing of its files.
-        let says = |w: &&Whereabouts| w.files() > 0;
-        self.from_hub.as_ref().filter(says).or(own)
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,12 +186,9 @@ impl Controller for ShowController {
             ShowAction::Computers => {
                 self.query(|db| Ok(ShowEffect::Computers(sync::senders(db)?)));
             }
-            ShowAction::Whereabouts => self.query(|db| {
-                Ok(ShowEffect::Whereabouts(Box::new(Known {
-                    overview: whereabouts::overview(db)?,
-                    from_hub: whereabouts::answer(db)?,
-                })))
-            }),
+            ShowAction::Whereabouts => {
+                self.query(|db| Ok(ShowEffect::Whereabouts(whereabouts::overview(db)?)));
+            }
             ShowAction::Containers => {
                 self.query(|db| Ok(ShowEffect::Containers(query::containers(db)?)));
             }

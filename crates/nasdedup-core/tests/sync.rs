@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 
-use nasdedup_core::compare::{compare, CompareOptions};
+use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
 use nasdedup_core::sync::{
     abandon, combine, purge, send, senders, take, want, wanted, welcome, Batch, Hello, Sent,
@@ -453,4 +453,114 @@ fn what_was_not_compared_is_not_known() {
     assert_eq!(figures(&pc), (1, 2));
     pc.compare();
     assert_eq!(figures(&pc), (3, 0));
+}
+
+// What the hub tells a computer: every copy of its files elsewhere, and nothing else. With it the
+// computer sorts its files the way the hub would.
+#[test]
+fn a_computer_learns_where_its_files_are_and_of_no_others() {
+    use nasdedup_core::sync::{keep_others, others, others_known};
+    let (mut nas, mut pc) = (Machine::new("nas"), Machine::new("pc"));
+    nas.write("Photos/a.jpg", &[1; 5000]);
+    nas.write("Private/secret.txt", &[2; 777]);
+    nas.write("Big/film.mkv", &vec![3; 300_000]);
+    pc.write("a.jpg", &[1; 5000]);
+    pc.write("film.mkv", &vec![3; 300_000]);
+    pc.write("own.txt", &[4; 60]);
+    nas.scan(2);
+    pc.scan(1);
+    let ids = [&nas, &pc].map(|m| m.hello().machine_id);
+    let mut hub = Db::open_in_memory().unwrap();
+    combine(&mut nas.db, &ids[0], true, &mut hub, &|| false).unwrap();
+    combine(&mut pc.db, &ids[1], false, &mut hub, &|| false).unwrap();
+    // Both sides sample what the other has some of the same size of.
+    want(&mut pc.db, &wanted(&hub, &ids[1]).unwrap()).unwrap();
+    want(&mut nas.db, &wanted(&hub, &ids[0]).unwrap()).unwrap();
+    pc.compare();
+    nas.compare();
+    combine(&mut nas.db, &ids[0], true, &mut hub, &|| false).unwrap();
+    combine(&mut pc.db, &ids[1], false, &mut hub, &|| false).unwrap();
+    let told = others(&hub, &ids[1]).unwrap();
+    let paths: Vec<&str> = told.copies.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(told
+        .copies
+        .iter()
+        .all(|c| c.on_hub && !c.path.contains("secret")));
+
+    keep_others(&mut pc.db, &told).unwrap();
+    assert_eq!(others_known(&pc.db).unwrap(), told.digest().unwrap());
+    whereabouts::refresh(&pc.db, false, &|| false).unwrap();
+    let there = whereabouts::files(&pc.db, Group::OnHub, 10).unwrap();
+    let names: Vec<(&str, bool)> = there.iter().map(|f| (f.name.as_str(), f.alike)).collect();
+    // The small one was read whole, the large one only sampled here.
+    assert_eq!(names, [("film.mkv", true), ("a.jpg", false)]);
+    let copies = whereabouts::copies(&pc.db, there[0].entry_id).unwrap();
+    assert_eq!(copies.len(), 2);
+    assert!(copies[0].also.is_none() && copies[1].on_hub);
+    let only = whereabouts::files(&pc.db, Group::Only, 10).unwrap();
+    assert_eq!(only.len(), 1);
+
+    // Read in full here too, it is certain.
+    let which = Which::Entries(vec![there[0].entry_id]);
+    let done = read_in_full(&mut pc.db, &which, &CompareOptions::default(), &Never).unwrap();
+    assert_eq!(done.hashed, 1);
+    let there = whereabouts::files(&pc.db, Group::OnHub, 10).unwrap();
+    assert!(there.iter().all(|f| !f.alike));
+
+    // What is wanted in both places is listed no more, until it is not wanted.
+    let films = [whereabouts::Kept::Type("mkv".into())];
+    whereabouts::set_kept(&pc.db, &films, true).unwrap();
+    assert_eq!(
+        whereabouts::files(&pc.db, Group::OnHub, 10).unwrap().len(),
+        1
+    );
+    whereabouts::set_kept(&pc.db, &films, false).unwrap();
+    assert_eq!(
+        whereabouts::files(&pc.db, Group::OnHub, 10).unwrap().len(),
+        2
+    );
+}
+
+// A cleanup never takes the last copy, and nothing that is not certain.
+#[test]
+fn a_cleanup_list_names_a_copy_that_stays_for_every_file_that_goes() {
+    use nasdedup_core::cleanup::{self, Obstacle};
+    let mut pc = Machine::new("pc");
+    for name in ["one/x.bin", "two/x.bin", "three/x.bin"] {
+        pc.write(name, &[7; 4000]);
+    }
+    for name in ["one/big.bin", "two/big.bin"] {
+        pc.write(name, &vec![8; 400_000]);
+    }
+    pc.scan(1);
+    pc.compare();
+    whereabouts::refresh(&pc.db, true, &|| false).unwrap();
+    let files = whereabouts::files(&pc.db, Group::Twice, 10).unwrap();
+    assert_eq!(files.len(), 3);
+    let place = |f: &whereabouts::FileRow| (f.volume_id.clone(), f.path());
+    let all: Vec<_> = files.iter().map(place).collect();
+    let list = cleanup::create(&pc.db, "December").unwrap();
+    cleanup::pick(&mut pc.db, list, &all, true).unwrap();
+    let items = cleanup::items(&pc.db, list).unwrap();
+    assert_eq!(items[0].go.as_ref().unwrap_err(), &Obstacle::NotCertain);
+    let kept: Vec<&str> = items[1..]
+        .iter()
+        .map(|i| i.go.as_ref().unwrap().1[0].path.as_str())
+        .collect();
+    assert_eq!(kept[0], kept[1]);
+    // The one that was to stay is picked as well: now none may go.
+    let last = (all[0].0.clone(), kept[0].to_string());
+    cleanup::pick(&mut pc.db, list, &[last], true).unwrap();
+    let items = cleanup::items(&pc.db, list).unwrap();
+    let small = items.iter().filter(|i| i.path.ends_with("x.bin"));
+    assert!(small.clone().count() == 3);
+    for i in small {
+        assert_eq!(i.go.as_ref().unwrap_err(), &Obstacle::LastCopy);
+    }
+    let known = cleanup::lists(&pc.db).unwrap();
+    assert_eq!((known[0].name.as_str(), known[0].files), ("December", 4));
+    assert!(known[0].bytes > 400_000);
+    cleanup::remove(&mut pc.db, list).unwrap();
+    assert!(cleanup::lists(&pc.db).unwrap().is_empty());
 }

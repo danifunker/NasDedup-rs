@@ -22,6 +22,7 @@
 //!   samples its files of these.
 
 mod incoming;
+mod others;
 mod outgoing;
 
 use anyhow::{bail, Result};
@@ -29,13 +30,13 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::whereabouts::Whereabouts;
 
 pub use incoming::{abandon, purge, senders, take, wanted, welcome, SenderRow};
+pub use others::{keep_others, others, others_known, OtherCopy, OtherSize, Others};
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// In the hub's combined index: which of the machines is the hub itself.
 pub(crate) const OWN: &str = "own_machine";
@@ -109,7 +110,12 @@ pub enum Welcome {
 pub enum Say {
     Batch(Batch),
     /// Nothing is left to send.
-    Finished,
+    Finished {
+        /// The digest of what the agent knows of other machines' copies.
+        others: String,
+        /// Samples of files it wants to be certain of: the hub reads its own ones in full.
+        confirm: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +124,9 @@ pub enum Reply {
     Done(Done),
     /// To [`Say::Finished`].
     Finished(Box<Findings>),
+    /// Copies on other machines, if [`Findings::others`] said so: several times, and an empty one
+    /// last.
+    Others(Box<Others>),
     Failed(String),
 }
 
@@ -126,8 +135,8 @@ pub enum Reply {
 pub struct Findings {
     /// Sizes of which it has files elsewhere: the agent samples its own of them.
     pub sizes: Vec<u64>,
-    /// Where else that computer's files are. It names nothing the computer has no copy of.
-    pub whereabouts: Option<Whereabouts>,
+    /// What the agent knows of other copies is old: they follow.
+    pub others: bool,
     /// It still compares files of its own, so there may be more to say soon.
     pub more_soon: bool,
 }

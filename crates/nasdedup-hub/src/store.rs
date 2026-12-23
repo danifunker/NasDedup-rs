@@ -10,13 +10,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use nasdedup_core::compare::{compare, CompareOptions};
+use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
-use nasdedup_core::whereabouts::Whereabouts;
+use nasdedup_core::sync::Others;
 use nasdedup_core::{siblings, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
@@ -29,6 +29,8 @@ pub struct Store {
     computers: PathBuf,
     /// The hub's own files are being compared with a computer's.
     looking: Arc<AtomicBool>,
+    /// Samples of files a computer wants to be certain of.
+    asked: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 struct Unwatched;
@@ -64,6 +66,7 @@ impl Store {
             own,
             all,
             looking: Arc::default(),
+            asked: Arc::default(),
         }
     }
 
@@ -183,10 +186,35 @@ impl Store {
         whereabouts::refresh(&all, false, &|| false)
     }
 
-    /// Where else the files of a computer are.
-    pub fn whereabouts(&self, machine: &str) -> Result<Option<Whereabouts>> {
-        let all = whereabouts::overview(&Db::open(&self.all)?)?;
-        Ok(all.of(machine).cloned())
+    /// What to tell a computer of copies elsewhere.
+    pub fn others(&self, machine: &str) -> Result<Others> {
+        sync::others(&Db::open(&self.all)?, machine)
+    }
+
+    /// A computer wants to be certain of files with these samples. Only of those it has itself.
+    pub fn ask_for(&self, machine: &str, samples: &[String]) -> Result<()> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let db = self.open(machine)?;
+        let mut has = db.conn.prepare(
+            "SELECT EXISTS (SELECT 1 FROM samples s JOIN entries e ON e.entry_id = s.entry_id
+             WHERE s.sample = ?1 AND e.deleted_in_scan IS NULL)",
+        )?;
+        for text in samples {
+            let byte = |i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok();
+            let sample: Option<Vec<u8>> = (0..64).step_by(2).map(byte).collect();
+            let Some(sample) = sample.filter(|_| text.len() == 64) else {
+                bail!("not a sample");
+            };
+            if has.query_row([&sample], |r| r.get(0))? {
+                let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                if !asked.contains(&sample) {
+                    asked.push(sample);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Sample those of the hub's own files a computer has some of the same size of, on a thread
@@ -198,14 +226,10 @@ impl Store {
         }
         let store = self.clone();
         let look = move || {
-            let more = store.sample_own().and_then(|more| match more {
-                true => store.combine(),
-                false => Ok(()),
-            });
-            store.looking.store(false, Ordering::Release);
-            if let Err(e) = more {
+            if let Err(e) = store.look() {
                 log::warn!("the hub's own files were not compared: {e:#}");
             }
+            store.looking.store(false, Ordering::Release);
         };
         match self.left_to_sample() {
             Ok(true) if std::thread::Builder::new().spawn(look).is_ok() => return true,
@@ -217,19 +241,44 @@ impl Store {
     }
 
     fn left_to_sample(&self) -> Result<bool> {
-        Ok(self.own.exists() && nasdedup_core::compare::left_to_sample(&Db::open(&self.own)?)?)
+        let asked = !self
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        Ok(self.own.exists()
+            && (asked || nasdedup_core::compare::left_to_sample(&Db::open(&self.own)?)?))
     }
 
-    fn sample_own(&self) -> Result<bool> {
-        let Some(_alone) = WorkLock::take(&self.own)? else {
-            return Ok(false);
-        };
+    /// Sample, and read what was asked for, until nothing is left. Waits for a scan to end.
+    fn look(&self) -> Result<()> {
         let options = CompareOptions {
             low_priority: true,
             ..CompareOptions::default()
         };
-        let done = compare(&mut Db::open(&self.own)?, &options, &Unwatched)?;
-        Ok(done.sampled + done.hashed > 0)
+        while self.left_to_sample()? {
+            let Some(alone) = WorkLock::take(&self.own)? else {
+                std::thread::sleep(Duration::from_secs(5));
+                continue;
+            };
+            let mut own = Db::open(&self.own)?;
+            let mut read = compare(&mut own, &options, &Unwatched)?;
+            let asked = {
+                let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                std::mem::take(&mut *asked)
+            };
+            if !asked.is_empty() {
+                let more = read_in_full(&mut own, &Which::Samples(asked), &options, &Unwatched)?;
+                read.hashed += more.hashed;
+            }
+            drop((own, alone));
+            if read.sampled + read.hashed == 0 {
+                // Files that are gone or cannot be read: the next scan sees to them.
+                break;
+            }
+            self.combine()?;
+        }
+        Ok(())
     }
 
     /// The sizes to ask a computer about.

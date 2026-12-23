@@ -35,6 +35,8 @@ That prints a new password and signs every browser out. `nasdedup-hub sign-out` 
 
 On the page **Settings** you start a check, stop one, see how far it is, and choose the time it starts every day, or that it starts only when you ask. The shared folders are changed there too, and the detailed pages are behind **Advanced**. What you choose there goes before `--at` in `compose.yml`.
 
+**Full check** there reads every file from beginning to end, and says beforehand how much that is. **Reading overnight** spreads it: after the nightly check, files that look the same are read in full, or everything, until the time you set, and the next night goes on. What is chosen there goes before `--confirm` and `--until`.
+
 Paths can be shown as you would type them on the NAS itself, on Windows, a Mac or Linux: **Show paths as**, above each table. Click a duplicate to see all of them at once. The NAS's name in them is its own, from `/etc/hostname`, with `.local` behind it; `--nas-name=...` in the command sets another.
 
 Nothing on them changes your files. They speak plain HTTP, so what crosses your network can be read there: do not forward the port to the internet. Away from home, use a VPN. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add its address to the command: `--url=https://nas.example`.

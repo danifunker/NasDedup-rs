@@ -14,6 +14,7 @@
 //! console, which shows the index and sees none of the disks.
 
 mod home;
+mod review;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,22 +23,25 @@ use std::sync::Arc;
 use nasdedup_core::platform;
 
 use crate::compare::{CompareAction, CompareController, CompareEffect};
+use crate::files::{FilesAction, FilesController};
 use crate::link::{LinkAction, LinkController, LinkEffect};
 use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
-use crate::show::{Known, ShowAction, ShowController, ShowEffect};
+use crate::show::{ShowAction, ShowController, ShowEffect};
 
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
-    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, Mark, Notify, PathNaming,
-    PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow,
-    SenderRow, SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify,
+    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, Mark, Notify, Overview,
+    PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport,
+    ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify,
     VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
+use review::Review;
+pub use review::{FileCells, FileKind, FilesView, KindSum, SIZES};
 
 /// How many past scans the app lists.
 const SCANS_SHOWN: u32 = 500;
@@ -206,7 +210,10 @@ pub struct Button {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Listing {
     Page(Page),
+    /// Its rows are asked for one by one.
     Review(Group),
+    /// What is on a cleanup list.
+    Cleanup,
 }
 
 /// Everything a shell draws.
@@ -219,6 +226,8 @@ pub struct View {
     pub about: &'static str,
     pub buttons: Vec<Button>,
     pub table: Table,
+    /// The list of files, on the screens that have one.
+    pub files: Option<FilesView>,
     pub sort: Option<Sort>,
     /// The selected row of `table`.
     pub selected: Option<usize>,
@@ -256,6 +265,26 @@ pub enum AppAction {
     Press(usize),
     /// What is in the screen's field now.
     Typed(String),
+    /// Tick or untick a file, or all that are listed.
+    Pick(usize),
+    PickAll,
+    /// A row of the list of a file's copies.
+    SelectCopy(Option<usize>),
+    /// What the files' names or folders have to contain.
+    Filter(String),
+    /// One of [`SIZES`].
+    LeastSize(usize),
+    /// Show or hide the files of a type, by its place in [`FilesView::kinds`].
+    Kind(usize),
+    FullPaths,
+    /// The right mouse button, on a file or on one of its copies.
+    Context {
+        copy: bool,
+    },
+    /// The answer to [`AppEffect::Menu`].
+    Menu(Option<usize>),
+    /// A double click on a copy.
+    ActivateCopy,
     /// The answer to [`AppEffect::Ask`]: the place of the button, `None` when it was dismissed.
     Answer(Option<usize>),
     /// The user wants the window closed.
@@ -270,6 +299,14 @@ pub enum AppEffect {
     PickFolder {
         title: &'static str,
     },
+    /// Show a menu at the mouse; answer with [`AppAction::Menu`].
+    Menu(Vec<String>),
+    /// Open a file with the program for it. Never one that would run.
+    OpenFile(PathBuf),
+    /// Show a file in its folder.
+    Reveal(PathBuf),
+    /// Put a text on the clipboard.
+    CopyText(String),
     /// Open a web page in the user's browser. Always `http://` or `https://`.
     OpenPage(String),
     /// Tell the user something went wrong.
@@ -300,7 +337,7 @@ struct Data {
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
     computers: Vec<SenderRow>,
-    known: Known,
+    known: Overview,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -312,6 +349,11 @@ enum Question {
     NetworkScan(PathBuf),
     ConfirmCopies,
     LeaveHub,
+    /// Where the script is that was made.
+    Script(PathBuf),
+    DeleteList(i64),
+    /// Read every file in full.
+    FullCheck,
     Close,
 }
 
@@ -326,6 +368,10 @@ pub struct AppController {
     show: ShowController,
     marks: VolumesController,
     link: LinkController,
+    files: FilesController,
+    review: Review,
+    /// Entries to ask the hub about once they were read here.
+    confirm: Vec<i64>,
     /// The hub this computer has.
     hub: Option<String>,
     home: Home,
@@ -367,7 +413,10 @@ impl AppController {
             compare: CompareController::new(Arc::clone(&notify)),
             show: ShowController::new(Arc::clone(&notify), db.clone(), version),
             marks: VolumesController::new(Arc::clone(&notify), db.clone(), version),
-            link: LinkController::new(notify, db.clone(), version),
+            link: LinkController::new(Arc::clone(&notify), db.clone(), version),
+            files: FilesController::new(notify, db.clone()),
+            review: Review::default(),
+            confirm: Vec::new(),
             hub: None,
             home: Home::new(&db, viewer),
             linking: false,
@@ -399,6 +448,7 @@ impl AppController {
         View {
             screen: self.screen(),
             listing: self.listing(),
+            files: self.files_view(),
             page: self.page,
             about: match self.page {
                 Page::Volumes if self.viewer => "Every drive and share in the index.",
@@ -412,8 +462,10 @@ impl AppController {
             selected: selected.and_then(|key| table.rows.iter().position(|r| r.key == *key)),
             empty: if self.loading > 0 {
                 ""
+            } else if self.listing() == Listing::Cleanup {
+                "Nothing is on this list. Tick files where they are listed."
             } else if matches!(self.listing(), Listing::Review(_)) {
-                "There is nothing here any more."
+                "No file passes the filters."
             } else if self.viewer && self.page == Page::Volumes {
                 Page::Usage.when_empty()
             } else {
@@ -574,6 +626,9 @@ impl AppController {
         }
         if self.loading > 0 {
             return "Reading the index...".into();
+        }
+        if matches!(self.listing(), Listing::Review(_)) {
+            return self.review_status();
         }
         if !self.home.advanced {
             return self.last_result.clone();
@@ -766,7 +821,8 @@ impl AppController {
             Page::Problems => self.problems_table(),
         };
         let mut table = match self.listing() {
-            Listing::Review(group) => self.review_table(group),
+            Listing::Review(group) => self.files_columns(group),
+            Listing::Cleanup => self.list_table(),
             Listing::Page(_) => of_page(),
         };
         if let Some(sort) = self.sorts.get(&self.listing()) {
@@ -1205,6 +1261,10 @@ impl AppController {
         self.ask(ShowAction::Extracted);
         self.ask(ShowAction::Computers);
         self.ask(ShowAction::Whereabouts);
+        if !self.viewer {
+            self.files.apply(FilesAction::Lists);
+            self.files.apply(FilesAction::Kept);
+        }
         self.ask(ShowAction::Siblings {
             limit: DUPLICATES_SHOWN,
         });
@@ -1291,7 +1351,11 @@ impl AppController {
                 CompareEffect::Finished(r) => {
                     self.last_result = compared(&r);
                     self.reload();
-                    if !self.home.checking() {
+                    if !self.home.checking() && !self.confirm.is_empty() {
+                        out.extend(not_compared(&r));
+                        self.files_changed();
+                        out.extend(self.ask_hub_to_confirm());
+                    } else if !self.home.checking() {
                         out.extend(not_compared(&r));
                     } else if r.completed {
                         out.extend(self.check_done());
@@ -1322,6 +1386,12 @@ impl AppController {
             (Some(Question::NetworkScan(path)), Some(1)) => self.start_scan(path, false),
             (Some(Question::ConfirmCopies), Some(0)) => self.start_compare(true),
             (Some(Question::LeaveHub), Some(0)) => self.talk(LinkAction::Leave),
+            (Some(Question::Script(path)), Some(0)) => vec![AppEffect::Reveal(path)],
+            (Some(Question::DeleteList(list)), Some(0)) => {
+                self.list_deleted(list);
+                vec![AppEffect::Redraw]
+            }
+            (Some(Question::FullCheck), Some(0)) => self.check(true),
             (Some(Question::Close), Some(0)) => {
                 if !self.working() {
                     return vec![AppEffect::Quit];
@@ -1357,10 +1427,14 @@ impl AppController {
 
     /// Send the hub what changed, if there is one.
     fn sync(&mut self) -> Vec<AppEffect> {
-        match self.hub.is_some() && !self.working() && !self.closing {
-            true => self.talk(LinkAction::Sync { compare: true }),
-            false => Vec::new(),
+        if self.hub.is_none() || self.working() || self.closing {
+            return Vec::new();
         }
+        let confirm = std::mem::take(&mut self.confirm);
+        self.talk(LinkAction::Sync {
+            compare: true,
+            confirm,
+        })
     }
 
     fn link_effects(&mut self, effects: Vec<LinkEffect>) -> Vec<AppEffect> {
@@ -1395,6 +1469,7 @@ impl AppController {
                 LinkEffect::Synced(r) => {
                     self.linking = false;
                     self.hub_answered(r.more_soon);
+                    self.files_changed();
                     self.last_result = match r.folders {
                         0 => "The comparison with your NAS is up to date".into(),
                         n => format!("Sent your NAS {} that changed", counted(n, "folder")),
@@ -1587,7 +1662,7 @@ impl AppController {
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
             ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Computers(rows) => self.data.computers = rows,
-            ShowEffect::Whereabouts(known) => self.data.known = *known,
+            ShowEffect::Whereabouts(known) => self.data.known = known,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
             ShowEffect::Rules(_)
@@ -1626,14 +1701,31 @@ impl Controller for AppController {
             }
             // The shell shows it already.
             AppAction::Typed(text) => {
-                self.typed(text);
+                if self.home.step == Step::List {
+                    self.list_name(text);
+                } else {
+                    self.typed(text);
+                }
                 return Vec::new();
             }
+            AppAction::Pick(row) => self.pick(vec![row]),
+            AppAction::PickAll => self.pick_all(),
+            AppAction::SelectCopy(row) => self.select_copy(row),
+            AppAction::Filter(words) => self.filter(words),
+            AppAction::LeastSize(which) => self.least_size(which),
+            AppAction::Kind(which) => self.show_kind(which),
+            AppAction::FullPaths => self.full_paths(),
+            AppAction::Context { copy } => return self.context(copy),
+            AppAction::Menu(which) => return self.chosen(which),
+            AppAction::ActivateCopy => return self.reveal(true),
             AppAction::Key(key) => {
                 let everywhere = [Command::Refresh, Command::Stop];
                 let here = |c: &Command| self.home.advanced || everywhere.contains(c);
                 let bound = KEYS.iter().find(|(k, c)| *k == key && here(c));
                 return bound.map_or(Vec::new(), |(_, command)| self.command(*command));
+            }
+            AppAction::Select(row) if matches!(self.listing(), Listing::Review(_)) => {
+                self.select_file(row);
             }
             AppAction::Select(row) => {
                 let key = row
@@ -1660,12 +1752,18 @@ impl Controller for AppController {
                 };
                 self.sorts
                     .insert(self.listing(), Sort { column, descending });
+                if matches!(self.listing(), Listing::Review(_)) {
+                    self.sift();
+                }
             }
             AppAction::Activate => {
+                if matches!(self.listing(), Listing::Review(_)) {
+                    return self.reveal(false);
+                }
                 return match self.page {
                     Page::Scans => self.command(Command::ShowProblems),
                     _ => Vec::new(),
-                }
+                };
             }
             AppAction::FolderPicked(None) => return Vec::new(),
             AppAction::FolderPicked(Some(path)) if !self.home.advanced => {
@@ -1696,6 +1794,8 @@ impl Controller for AppController {
         if self.loading == 0 && std::mem::take(&mut self.reload_after) {
             self.reload();
         }
+        let answered = self.files.tick();
+        out.extend(self.files_effects(answered));
         for effect in self.marks.tick() {
             match effect {
                 VolumesEffect::Marked(v) => {
@@ -1930,7 +2030,7 @@ mod tests {
             let mut out = Vec::new();
             loop {
                 out.extend(self.app.tick());
-                if !self.app.working() && self.app.loading == 0 {
+                if !self.app.working() && self.app.loading == 0 && !self.app.files.working() {
                     assert!(!self.app.reload_after);
                     out.retain(|e| *e != AppEffect::Redraw);
                     return out;
@@ -2111,14 +2211,91 @@ mod tests {
         );
 
         fx.press("Review");
+        assert!(fx.settle().is_empty());
         let view = fx.app.view();
         assert!(view.screen.unwrap().table);
         assert_eq!(view.listing, Listing::Review(Group::Twice));
-        assert_eq!(view.table.rows.len(), 1);
-        assert_eq!(view.table.rows[0].cells.len(), view.table.columns.len());
+        let files = view.files.unwrap();
+        assert_eq!((files.count, files.kinds.len()), (1, 1));
+        let row = fx.app.file_row(0).unwrap();
+        assert_eq!(row.cells.len(), view.table.columns.len());
+        assert_eq!((row.kind, row.picked), (FileKind::Documents, false));
+        // Both are small, so they were read whole.
+        assert_eq!(row.cells[3], text("Full match (SHA-256)"));
         fx.app.apply(AppAction::Sort(2));
         assert_eq!(fx.app.view().sort.unwrap().column, 2);
+        // The filters, and back.
+        let count = |fx: &Fixture| fx.app.view().files.unwrap().count;
+        for (action, undo) in [
+            (
+                AppAction::Filter("zebra".into()),
+                AppAction::Filter("".into()),
+            ),
+            (AppAction::LeastSize(1), AppAction::LeastSize(0)),
+            (AppAction::Kind(0), AppAction::Kind(0)),
+        ] {
+            fx.app.apply(action);
+            assert_eq!(count(&fx), 0);
+            fx.app.apply(undo);
+            assert_eq!(count(&fx), 1);
+        }
+        // Every copy of the file, and what can be done with it.
+        fx.app.apply(AppAction::Select(Some(0)));
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.app.view().files.unwrap().copies.rows.len(), 2);
+        let menu = fx.app.apply(AppAction::Context { copy: false });
+        let AppEffect::Menu(labels) = &menu[0] else {
+            panic!("{menu:?}");
+        };
+        assert!(labels.contains(&"Show in folder".to_string()), "{labels:?}");
+        let keep = labels.iter().position(|l| l.contains("all .txt files"));
+        // Wanted twice, it is no extra copy; and the other way round.
+        fx.app.apply(AppAction::Menu(keep));
+        assert!(fx.settle().is_empty());
+        assert_eq!(count(&fx), 0);
         fx.press("Back");
+        assert!(fx.screen().title.starts_with("No extra copies"));
+        fx.press("Settings");
+        fx.press("Change");
+        fx.app.press(Act::KeptScreen);
+        fx.press("Remove");
+        assert!(fx.settle().is_empty());
+        assert!(fx.screen().lines.is_empty());
+        fx.app.press(Act::Home);
+
+        // A file is picked, and the list becomes a script.
+        fx.press("Review");
+        assert!(fx.settle().is_empty());
+        fx.app.apply(AppAction::Pick(0));
+        assert!(fx.settle().is_empty());
+        assert!(fx.app.file_row(0).unwrap().picked);
+        fx.press("Open cleanup list");
+        assert!(fx.settle().is_empty());
+        let view = fx.app.view();
+        assert_eq!(view.listing, Listing::Cleanup);
+        assert_eq!(view.table.rows[0].cells[2], text("Ready"));
+        fx.app.apply(AppAction::Typed("My list".into()));
+        if cfg!(windows) {
+            fx.press("Create script");
+            let told = fx.settle();
+            let AppEffect::Ask { text, .. } = &told[0] else {
+                panic!("{told:?}");
+            };
+            assert!(text.contains("It has 1 file."), "{text}");
+            let shown = fx.app.apply(AppAction::Answer(Some(0)));
+            let AppEffect::Reveal(path) = &shown[0] else {
+                panic!("{shown:?}");
+            };
+            let script = std::fs::read_to_string(path).unwrap();
+            assert!(path.ends_with("My list.ps1") && script.contains("copy.txt"));
+        }
+        // Nothing but that text was made.
+        assert!(fx.tmp.path().join("tree/copy.txt").exists());
+        fx.press("Back");
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.screen().lines[0].title, "My list");
+        fx.press("Back");
+        let home = fx.screen();
 
         // The old pages are one press away, and so is the way back.
         fx.press("Advanced");
@@ -2137,7 +2314,7 @@ mod tests {
         let settings = fx.screen();
         assert!(settings.lines[1].detail.ends_with("tree"), "{settings:?}");
         fx.press("Read files in full, to be certain they are the same");
-        assert!(fx.screen().lines[3].control == Control::Tick(true));
+        assert!(fx.screen().lines[4].control == Control::Tick(true));
     }
 
     #[test]

@@ -13,7 +13,10 @@
 //!   may share blocks or be held by a snapshot. `duplicates` has the careful ones.
 //!
 //! Files are listed by folder, and by where the first other copy is. Memory grows with the number of
-//! folders and not of files. Worked out after a scan and kept in `results`.
+//! folders and not of files. Worked out after a scan and kept in `results`; on a computer that
+//! is no hub also file by file, in `findings`.
+//!
+//! What the user wants in both places (`keep_both`) is in no group: it is meant to be there.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -28,8 +31,8 @@ use crate::tree::{join, Tree};
 /// Folders named in each group; the figures are of all.
 const NAMED: usize = 300;
 const NAME: &str = "whereabouts";
-/// What the hub said of this computer's files.
-const ANSWER: &str = "whereabouts-from-hub";
+/// Set when `findings` is filled.
+const LISTED: &str = "whereabouts_listed";
 const OUTDATED: &str = "whereabouts_outdated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -150,20 +153,6 @@ pub fn overview(db: &Db) -> Result<Overview> {
     }
 }
 
-/// Keep what the hub said of this computer.
-pub fn keep_answer(db: &Db, answer: &Whereabouts) -> Result<()> {
-    keep(db, ANSWER, answer.made_at, answer)
-}
-
-pub fn answer(db: &Db) -> Result<Option<Whereabouts>> {
-    stored(db, ANSWER)
-}
-
-pub(crate) fn forget_answer(conn: &Connection) -> Result<()> {
-    conn.execute("DELETE FROM results WHERE name = ?1", params![ANSWER])?;
-    Ok(())
-}
-
 pub(crate) fn outdated(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT (key) DO NOTHING",
@@ -213,6 +202,9 @@ fn stored<T: serde::de::DeserializeOwned>(db: &Db, name: &str) -> Result<Option<
 }
 
 struct Copy {
+    entry_id: i64,
+    hash: Option<Vec<u8>>,
+    sample: Option<Vec<u8>>,
     folder: usize,
     name: String,
     allocated: u64,
@@ -252,7 +244,25 @@ struct Work<'a> {
     /// How many files have a size, how many of them nothing is known of, how many are only
     /// hashed and how many only sampled.
     sizes: rusqlite::CachedStatement<'a>,
+    /// Copies the hub told of. `None` when there are none, or this is the hub's index.
+    others: Option<rusqlite::CachedStatement<'a>>,
+    kept: Vec<Kept>,
+    /// Where the finding for each file goes, unless this is the hub's index.
+    findings: Option<rusqlite::CachedStatement<'a>>,
+    /// The number of the group of same files.
+    same: i64,
 }
+
+/// A copy on another machine: whether that is the hub, and whether both were read in full.
+struct There {
+    hub: bool,
+    sure: bool,
+}
+
+/// Parts of `findings` besides the groups.
+const STAYS: i64 = 5;
+const NOT_KNOWN: i64 = 6;
+const KEPT: i64 = 7;
 
 fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Overview> {
     db.large_cache()?;
@@ -277,13 +287,21 @@ fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Overview> {
                  SUM(e.content_hash IS NOT NULL AND s.sample IS NULL),
                  SUM(e.content_hash IS NULL AND s.sample IS NOT NULL)
              FROM entries e LEFT JOIN samples s ON s.entry_id = e.entry_id
-             WHERE {LIVE} GROUP BY e.size;"
+             WHERE {LIVE} GROUP BY e.size;
+         INSERT INTO sizes SELECT size, files, unread, only_hashed, only_sampled FROM other_sizes
+             WHERE true ON CONFLICT (size) DO UPDATE SET files = files + excluded.files,
+                 unread = unread + excluded.unread,
+                 only_hashed = only_hashed + excluded.only_hashed,
+                 only_sampled = only_sampled + excluded.only_sampled;"
     ))?;
+    // All findings or none: a reader must not see half of them.
+    let tx = conn.unchecked_transaction()?;
+    conn.execute("DELETE FROM findings", [])?;
     let mut work = Work::load(db, hub.as_deref(), &own)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT COALESCE(e.content_hash, k.hash, s.sample), e.size,
                 COALESCE(e.allocated_size, e.size), e.dir_id, e.name, COALESCE(e.nlink, 1),
-                e.file_id, e.mtime_ns, e.content_hash IS NOT NULL, s.sample IS NOT NULL
+                e.file_id, e.mtime_ns, e.content_hash, s.sample, e.entry_id
          FROM entries e LEFT JOIN samples s ON s.entry_id = e.entry_id
          LEFT JOIN temp.read_as k ON e.content_hash IS NULL AND k.sample = s.sample
          WHERE {LIVE}
@@ -311,8 +329,11 @@ fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Overview> {
             name: r.get(4)?,
             allocated: r.get::<_, i64>(2)?.max(0) as u64,
             size: r.get(1)?,
-            hashed: r.get(8)?,
-            sampled: r.get(9)?,
+            hashed: r.get_ref(8)? != rusqlite::types::ValueRef::Null,
+            sampled: r.get_ref(9)? != rusqlite::types::ValueRef::Null,
+            hash: r.get(8)?,
+            sample: r.get(9)?,
+            entry_id: r.get(10)?,
             links: r.get(5)?,
             file_id: r.get(6)?,
             mtime_ns: r.get(7)?,
@@ -322,6 +343,11 @@ fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Overview> {
     let made = work.finish(own);
     drop(rows);
     drop(stmt);
+    if hub.is_none() {
+        let done = "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT DO NOTHING";
+        conn.execute(done, params![LISTED])?;
+    }
+    tx.commit()?;
     conn.execute_batch("DROP TABLE temp.read_as; DROP TABLE temp.sizes;")?;
     Ok(made)
 }
@@ -352,7 +378,25 @@ impl<'a> Work<'a> {
                 filesystem: r.get(2)?,
             });
         }
+        let told: bool =
+            db.conn
+                .query_row("SELECT EXISTS (SELECT 1 FROM other_copies)", [], |r| {
+                    r.get(0)
+                })?;
+        let others = "SELECT hash, on_hub FROM other_copies WHERE hash = ?1
+                      UNION ALL SELECT hash, on_hub FROM other_copies WHERE sample = ?2";
+        let finding = "INSERT INTO findings (entry_id, part, same, alike) VALUES (?1, ?2, ?3, ?4)";
         Ok(Work {
+            others: match told && hub.is_none() {
+                true => Some(db.conn.prepare_cached(others)?),
+                false => None,
+            },
+            findings: match hub {
+                None => Some(db.conn.prepare_cached(finding)?),
+                Some(_) => None,
+            },
+            kept: kept(db)?,
+            same: 0,
             not_known: vec![Tally::default(); machines.len()],
             sizes: db.conn.prepare_cached(
                 "SELECT files, unread, only_hashed, only_sampled FROM temp.sizes WHERE size = ?1",
@@ -392,12 +436,55 @@ impl<'a> Work<'a> {
         out
     }
 
+    /// The copies on other machines the hub told of.
+    fn there(&mut self, copies: &[Copy]) -> Result<Vec<There>> {
+        let Some(others) = &mut self.others else {
+            return Ok(Vec::new());
+        };
+        let hash = copies.iter().find_map(|c| c.hash.as_ref());
+        let sample = copies.iter().find_map(|c| c.sample.as_ref());
+        let mut out = Vec::new();
+        let mut rows = others.query(params![hash, sample])?;
+        while let Some(r) = rows.next()? {
+            let theirs: Option<Vec<u8>> = r.get(0)?;
+            // The same sample and another SHA-256: they differ after all.
+            if hash.is_some() && theirs.is_some() && hash != theirs.as_ref() {
+                continue;
+            }
+            out.push(There {
+                hub: r.get(1)?,
+                sure: theirs.is_some(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Whether the user wants this file wherever it is.
+    fn is_kept(&self, c: &Copy) -> bool {
+        if self.kept.is_empty() {
+            return false;
+        }
+        let folder = &self.tree.folders[c.folder];
+        let volume = &self.tree.volumes[folder.volume].id;
+        let path = join(&folder.path, &c.name);
+        self.kept.iter().any(|k| k.has(volume, &path))
+    }
+
+    fn finding(&mut self, c: &Copy, part: i64, alike: bool) -> Result<()> {
+        if let Some(insert) = &mut self.findings {
+            insert.execute(params![c.entry_id, part, self.same, alike])?;
+        }
+        Ok(())
+    }
+
     /// Files with the same contents, as far as is known.
     fn group(&mut self, copies: Vec<Copy>) -> Result<()> {
         let mut copies = self.one_per_file(copies);
         if copies.is_empty() {
             return Ok(());
         }
+        let there = self.there(&copies)?;
+        self.same += 1;
         // Those the user is likeliest to keep first: the reference set, then the shortest path.
         copies.sort_by_cached_key(|c| {
             let folder = &self.tree.folders[c.folder];
@@ -412,7 +499,14 @@ impl<'a> Work<'a> {
             };
             found(true).or_else(|| found(false))
         };
-        let mut said: Vec<(usize, Group, usize, Option<usize>)> = Vec::new();
+        // With what is known of the other one, when that is not in this index.
+        type Said = (usize, Group, usize, Option<usize>, Option<bool>);
+        let mut said: Vec<Said> = Vec::new();
+        let mut stay: Vec<usize> = Vec::new();
+        let known_there = |of: &Copy, hub: bool| {
+            let all = there.iter().filter(|t| t.hub == hub);
+            all.map(|t| t.sure && of.hashed).max()
+        };
         let mut owners: Vec<usize> = Vec::new();
         for (at, c) in copies.iter().enumerate() {
             let volume = self.volume(c);
@@ -424,7 +518,11 @@ impl<'a> Work<'a> {
             }
             if !volume.hub {
                 if let Some(there) = witness(c, &|o| self.volume(o).hub) {
-                    said.push((machine, Group::OnHub, at, Some(there)));
+                    said.push((machine, Group::OnHub, at, Some(there), None));
+                    continue;
+                }
+                if let Some(sure) = known_there(c, true) {
+                    said.push((machine, Group::OnHub, at, None, Some(sure)));
                     continue;
                 }
             }
@@ -435,15 +533,17 @@ impl<'a> Work<'a> {
                 .position(|o| ours(o) && self.tree.place(o.folder) == place);
             let first = copies.iter().position(ours);
             if first_here != Some(at) {
-                said.push((machine, Group::Twice, at, first_here));
+                said.push((machine, Group::Twice, at, first_here, None));
             } else if first != Some(at) {
-                said.push((machine, Group::OtherDrive, at, first));
+                said.push((machine, Group::OtherDrive, at, first, None));
             } else if copies.iter().filter(|o| ours(o)).count() > 1 {
-                // This is the one that stays.
+                stay.push(at);
             } else if let Some(there) = witness(c, &|o| !ours(o)) {
-                said.push((machine, Group::Elsewhere, at, Some(there)));
+                said.push((machine, Group::Elsewhere, at, Some(there), None));
+            } else if let Some(sure) = known_there(c, false) {
+                said.push((machine, Group::Elsewhere, at, None, Some(sure)));
             } else {
-                said.push((machine, Group::Only, at, None));
+                said.push((machine, Group::Only, at, None, None));
             }
         }
         let on_hub = copies.iter().any(|c| self.volume(c).hub);
@@ -451,14 +551,23 @@ impl<'a> Work<'a> {
             let sure = copies.iter().all(|c| c.hashed);
             self.between.add(copies[0].allocated, sure);
         }
-        for (machine, group, at, other) in said {
+        for at in stay {
+            self.finding(&copies[at], STAYS, false)?;
+        }
+        for (machine, group, at, other, told) in said {
             let c = &copies[at];
+            if group != Group::Only && self.is_kept(c) {
+                self.finding(c, KEPT, false)?;
+                continue;
+            }
             if group == Group::Only && !self.is_alone(c)? {
                 self.not_known[machine].add(c.allocated, true);
+                self.finding(c, NOT_KNOWN, false)?;
                 continue;
             }
             let other = other.map(|i| &copies[i]);
-            let sure = other.is_none_or(|o| o.hashed && c.hashed);
+            let sure = told.unwrap_or(other.is_none_or(|o| o.hashed && c.hashed));
+            self.finding(c, group as i64, !sure)?;
             let key = (machine, group, c.folder, other.map(|o| o.folder));
             let row = self.rows.entry(key).or_default();
             row.one =
@@ -547,4 +656,238 @@ impl<'a> Work<'a> {
             between: self.between,
         }
     }
+}
+
+/// What the user wants in both places.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kept {
+    File {
+        volume_id: String,
+        path: String,
+    },
+    Folder {
+        volume_id: String,
+        path: String,
+    },
+    /// Every file with this ending, in small letters and without the dot.
+    Type(String),
+}
+
+/// The ending of a file's name in small letters, without the dot.
+pub fn ending(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((before, end)) if !before.is_empty() => end.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+impl Kept {
+    fn has(&self, volume: &str, file: &str) -> bool {
+        match self {
+            Kept::File { volume_id, path } => volume_id == volume && path == file,
+            Kept::Folder { volume_id, path } => {
+                let inside = file.strip_prefix(path.as_str());
+                let below = |rest: &str| path.is_empty() || rest.starts_with('/');
+                volume_id == volume && inside.is_some_and(below)
+            }
+            Kept::Type(end) => ending(file) == *end,
+        }
+    }
+
+    fn row(&self) -> (&'static str, &str, &str) {
+        match self {
+            Kept::File { volume_id, path } => ("file", volume_id, path),
+            Kept::Folder { volume_id, path } => ("folder", volume_id, path),
+            Kept::Type(end) => ("type", "", end),
+        }
+    }
+}
+
+pub fn kept(db: &Db) -> Result<Vec<Kept>> {
+    let sql = "SELECT kind, volume_id, path FROM keep_both ORDER BY kind, volume_id, path";
+    let mut stmt = db.conn.prepare(sql)?;
+    let rows = stmt.query_map([], |r| {
+        let (kind, volume_id, path): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        Ok(match kind.as_str() {
+            "file" => Kept::File { volume_id, path },
+            "folder" => Kept::Folder { volume_id, path },
+            _ => Kept::Type(path),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Keep these in both places from now on, or no more. [`refresh`] then has something to do.
+pub fn set_kept(db: &Db, which: &[Kept], on: bool) -> Result<()> {
+    let sql = match on {
+        true => {
+            "INSERT INTO keep_both (kind, volume_id, path) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO NOTHING"
+        }
+        false => "DELETE FROM keep_both WHERE kind = ?1 AND volume_id = ?2 AND path = ?3",
+    };
+    for one in which {
+        let (kind, volume, path) = one.row();
+        db.conn.execute(sql, params![kind, volume, path])?;
+    }
+    outdated(&db.conn)
+}
+
+/// One file of a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRow {
+    pub entry_id: i64,
+    pub volume_id: String,
+    /// Its folder, and its name.
+    pub folder: std::sync::Arc<str>,
+    pub name: String,
+    pub bytes: u64,
+    /// Its copies have the same size and samples, and were not all read in full.
+    pub alike: bool,
+}
+
+impl FileRow {
+    pub fn path(&self) -> String {
+        join(&self.folder, &self.name)
+    }
+}
+
+/// The files of a group on this computer, largest first, at most `limit`. Not for a hub's index.
+pub fn files(db: &Db, group: Group, limit: usize) -> Result<Vec<FileRow>> {
+    if db.meta(LISTED)?.is_none() || db.meta(OUTDATED)?.is_some() {
+        refresh(db, true, &|| false)?;
+    }
+    let mut stmt = db.conn.prepare(
+        "SELECT e.entry_id, e.volume_id, d.path, e.name, COALESCE(e.allocated_size, e.size), f.alike
+         FROM findings f JOIN entries e ON e.entry_id = f.entry_id
+         JOIN dirs d ON d.dir_id = e.dir_id
+         WHERE f.part = ?1 AND e.deleted_in_scan IS NULL
+         ORDER BY 5 DESC, e.volume_id, d.path, e.name LIMIT ?2",
+    )?;
+    let mut rows = stmt.query(params![group as i64, limit as i64])?;
+    // Most files are in a folder with others; its path is kept once.
+    let mut folders: HashMap<String, std::sync::Arc<str>> = HashMap::new();
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let folder = r.get_ref(2)?.as_str()?;
+        let folder = match folders.get(folder) {
+            Some(known) => known.clone(),
+            None => {
+                let new: std::sync::Arc<str> = folder.into();
+                folders.insert(folder.to_string(), new.clone());
+                new
+            }
+        };
+        out.push(FileRow {
+            entry_id: r.get(0)?,
+            volume_id: r.get(1)?,
+            folder,
+            name: r.get(3)?,
+            bytes: r.get::<_, i64>(4)?.max(0) as u64,
+            alike: r.get(5)?,
+        });
+    }
+    Ok(out)
+}
+
+/// One place of a file, on this computer or another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileCopy {
+    /// `None` when it is on this computer.
+    pub also: Option<Also>,
+    pub on_hub: bool,
+    pub volume_id: String,
+    pub path: String,
+    pub size: u64,
+    pub mtime_ns: Option<i64>,
+    pub hash: Option<Vec<u8>>,
+    pub sample: Option<Vec<u8>>,
+    pub entry_id: Option<i64>,
+}
+
+/// Every known place of a file, itself first, then the hub's.
+pub fn copies(db: &Db, entry_id: i64) -> Result<Vec<FileCopy>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT e.volume_id, d.path, e.name, e.size, e.mtime_ns, e.content_hash, s.sample, e.entry_id
+         FROM findings f JOIN findings o ON o.same = f.same JOIN entries e ON e.entry_id = o.entry_id
+         JOIN dirs d ON d.dir_id = e.dir_id LEFT JOIN samples s ON s.entry_id = e.entry_id
+         WHERE f.entry_id = ?1 AND e.deleted_in_scan IS NULL
+         ORDER BY e.entry_id <> ?1, e.volume_id, d.path, e.name LIMIT 200",
+    )?;
+    let rows = stmt.query_map([entry_id], |r| {
+        let folder: String = r.get(1)?;
+        let name: String = r.get(2)?;
+        Ok(FileCopy {
+            also: None,
+            on_hub: false,
+            volume_id: r.get(0)?,
+            path: join(&folder, &name),
+            size: r.get::<_, i64>(3)? as u64,
+            mtime_ns: r.get(4)?,
+            hash: r.get(5)?,
+            sample: r.get(6)?,
+            entry_id: r.get(7)?,
+        })
+    })?;
+    let own: Vec<FileCopy> = rows.collect::<rusqlite::Result<_>>()?;
+    let hash = own.iter().find_map(|c| c.hash.clone());
+    let sample = own.iter().find_map(|c| c.sample.clone());
+    let mut stmt = db.conn.prepare(
+        "SELECT computer, volume_id, mount_point, filesystem, path, on_hub, size, mtime_ns, hash,
+                sample
+         FROM other_copies WHERE hash = ?1 OR sample = ?2 ORDER BY on_hub DESC, computer, path",
+    )?;
+    let rows = stmt.query_map(params![hash, sample], |r| {
+        let also = Also {
+            computer: Some(r.get(0)?),
+            volume_id: r.get(1)?,
+            mount_point: r.get(2)?,
+            filesystem: r.get(3)?,
+            path: r.get(4)?,
+        };
+        Ok(FileCopy {
+            volume_id: also.volume_id.clone(),
+            path: also.path.clone(),
+            also: Some(also),
+            on_hub: r.get(5)?,
+            size: r.get::<_, i64>(6)? as u64,
+            mtime_ns: r.get(7)?,
+            hash: r.get(8)?,
+            sample: r.get(9)?,
+            entry_id: None,
+        })
+    })?;
+    let mut others: Vec<FileCopy> = rows.collect::<rusqlite::Result<_>>()?;
+    others.retain(|c| hash.is_none() || c.hash.is_none() || c.hash == hash);
+    let mut own = own.into_iter();
+    let mut out: Vec<FileCopy> = own.next().into_iter().collect();
+    out.append(&mut others);
+    out.extend(own);
+    Ok(out)
+}
+
+/// The samples of these entries that the hub has files of it did not read in full.
+pub fn samples_to_confirm(db: &Db, entries: &[i64]) -> Result<Vec<Vec<u8>>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT s.sample FROM samples s WHERE s.entry_id = ?1 AND EXISTS (
+             SELECT 1 FROM other_copies o
+             WHERE o.sample = s.sample AND o.on_hub = 1 AND o.hash IS NULL)",
+    )?;
+    let mut out = Vec::new();
+    for id in entries {
+        let found: Option<Vec<u8>> = stmt.query_row([id], |r| r.get(0)).optional()?;
+        out.extend(found);
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// Files whose copies on the hub are only alike.
+pub fn alike_on_hub(db: &Db) -> Result<Vec<i64>> {
+    let sql = "SELECT entry_id FROM findings WHERE part = ?1 AND alike = 1";
+    let mut stmt = db.conn.prepare(sql)?;
+    let rows = stmt.query_map([Group::OnHub as i64], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

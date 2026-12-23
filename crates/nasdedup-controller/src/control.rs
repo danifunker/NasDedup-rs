@@ -6,6 +6,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use nasdedup_core::{platform, Db};
+use serde::{Deserialize, Serialize};
 
 use crate::scan::{folders_in, rules_of, ScanRequest};
 use crate::service::{wall_now, Line, TimeOfDay};
@@ -17,6 +18,9 @@ const NEVER: &str = "never";
 
 /// Where the folders the user left out are kept.
 const LEFT_OUT: &str = "service_left_out";
+
+/// And what is read overnight, and until when.
+const OVERNIGHT: &str = "service_overnight";
 
 /// Lines of the log a shell can ask for.
 const LINES: usize = 200;
@@ -34,6 +38,17 @@ pub struct Running {
     pub since: Instant,
     /// It was told to stop, and is finishing what it has open.
     pub stopping: bool,
+}
+
+/// What the nightly rounds read in full, once everything else is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Overnight {
+    Nothing,
+    /// Files that look the same as another one.
+    Likely,
+    /// Those first, then all others, over as many nights as it takes.
+    Everything,
 }
 
 /// A folder the service would scan, for the user to choose from.
@@ -65,6 +80,9 @@ struct State {
     /// `Some(None)`: only when asked.
     schedule: Option<Option<TimeOfDay>>,
     asked: bool,
+    /// The round that was asked for reads every file in full.
+    full: bool,
+    overnight: Option<(Overnight, TimeOfDay)>,
     running: Option<Running>,
     /// Rounds that ended, however they did.
     ended: u64,
@@ -94,17 +112,27 @@ impl Control {
     pub fn new(db: PathBuf) -> Self {
         let read = || -> anyhow::Result<_> {
             if !db.exists() {
-                return Ok((None, None, false));
+                return Ok((None, None, None, false));
             }
             let db = Db::open(&db)?;
             let older = db.meta(crate::service::LAST_ROUND)?.is_some();
-            Ok((db.meta(SCHEDULE)?, db.meta(LEFT_OUT)?, older))
+            Ok((
+                db.meta(SCHEDULE)?,
+                db.meta(LEFT_OUT)?,
+                db.meta(OVERNIGHT)?,
+                older,
+            ))
         };
-        let (kept, left_out, older) = read().unwrap_or_else(|e| {
+        let (kept, left_out, overnight, older) = read().unwrap_or_else(|e| {
             log::warn!("what was chosen on the web pages could not be read: {e:#}");
-            (None, None, false)
+            (None, None, None, false)
         });
         let left_out = left_out.and_then(|t| serde_json::from_str(&t).ok());
+        let overnight = overnight.and_then(|t: String| {
+            let (what, until) = t.split_once(' ')?;
+            let what = serde_json::from_value(what.into()).ok()?;
+            Some((what, until.parse().ok()?))
+        });
         let schedule = kept.and_then(|text| match text.as_str() {
             NEVER => Some(None),
             time => time.parse().ok().map(Some),
@@ -116,6 +144,7 @@ impl Control {
             state: Mutex::new(State {
                 schedule,
                 left_out,
+                overnight,
                 older,
                 ..State::default()
             }),
@@ -205,6 +234,35 @@ impl Control {
         self.lock().left_out.clone().unwrap_or_default()
     }
 
+    /// The same, and read every file in full that was not yet: for a large disk that takes days.
+    pub fn full_check_now(&self) {
+        self.scan_now();
+        let mut state = self.lock();
+        (state.asked, state.full) = (true, true);
+    }
+
+    /// What is read overnight, and until when no further file is begun. `None` when nobody chose,
+    /// and the command line says it.
+    pub fn overnight(&self) -> Option<(Overnight, TimeOfDay)> {
+        self.lock().overnight
+    }
+
+    pub fn set_overnight(&self, what: Overnight, until: TimeOfDay) -> Result<(), Failure> {
+        let name = serde_json::to_value(what).map_err(anyhow::Error::from)?;
+        let text = format!("{} {until}", name.as_str().unwrap_or_default());
+        Db::open(&self.db)?.set_meta(OVERNIGHT, &text)?;
+        self.lock().overnight = Some((what, until));
+        Ok(())
+    }
+
+    /// Files that were never read in full, and their size.
+    pub fn unread(&self) -> Result<(u64, u64), Failure> {
+        if !self.db.exists() {
+            return Ok((0, 0));
+        }
+        Ok(nasdedup_core::compare::unread(&Db::open(&self.db)?)?)
+    }
+
     /// Start a round as soon as none runs.
     pub fn scan_now(&self) {
         let mut state = self.lock();
@@ -215,7 +273,7 @@ impl Control {
     /// End the round that runs. What it did is kept, and the next one goes on from there.
     pub fn stop(&self) {
         let mut state = self.lock();
-        state.asked = false;
+        (state.asked, state.full) = (false, false);
         if let Some(running) = &mut state.running {
             running.stopping = true;
         }
@@ -261,9 +319,11 @@ impl Control {
 
     // --- for the service --------------------------------------------------
 
-    pub(crate) fn begin(&self) {
+    /// Whether the round is to read every file in full.
+    pub(crate) fn begin(&self) -> bool {
         let mut state = self.lock();
         state.asked = false;
+        let full = std::mem::take(&mut state.full);
         state.running = Some(Running {
             doing: "starting".into(),
             at: String::new(),
@@ -272,6 +332,7 @@ impl Control {
             since: Instant::now(),
             stopping: false,
         });
+        full
     }
 
     pub(crate) fn step(&self, doing: &str) {

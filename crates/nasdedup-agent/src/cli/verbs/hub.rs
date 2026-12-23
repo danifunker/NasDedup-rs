@@ -39,6 +39,7 @@ pub fn run(globals: &GlobalFlags, cmd: HubCommand) -> Result<i32> {
         HubCommand::Pair { address } => LinkAction::Pair { address },
         HubCommand::Sync { no_compare } => LinkAction::Sync {
             compare: !no_compare,
+            confirm: Vec::new(),
         },
         HubCommand::Status => LinkAction::Status,
         HubCommand::Leave => LinkAction::Leave,

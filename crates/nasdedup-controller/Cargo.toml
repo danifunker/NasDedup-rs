@@ -38,4 +38,5 @@ log.workspace = true
 dirs.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true

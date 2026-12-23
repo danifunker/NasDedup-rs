@@ -39,6 +39,7 @@ Find copies without reading everything: files that have the same size as another
 | Argument | Description |
 | --- | --- |
 | `--confirm` | Then read likely copies in full, to be certain of them. That can take long: run it without this first, and it says how much there is to read |
+| `--everything` | And then all other files, so that whatever comes later can be compared for certain at once |
 | `--min-size <MIB>` | Leave files smaller than this many MiB alone. Folders that hold such files are then not compared as a whole |
 | `--threads <N>` | Reading threads. Default: the CPU count, at most 4. More can help with a network share |
 | `--full-speed` | Compete with other programs for the CPU and the disk |
@@ -64,6 +65,7 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--quick` | Read names, sizes and dates only |
 | `--compare` | After the scans, look for likely copies, as `nasdedup compare` does |
 | `--confirm` | And read likely copies in full, to be certain of them |
+| `--everything` | And then all other files, over as many rounds as it takes, so that whatever comes later can be compared for certain at once |
 | `--until <HH:MM>` | Read no further file in full after this time; the next round goes on. Files being read are finished, and a scan is never stopped |
 | `--min-size <MIB>` | Leave files smaller than this many MiB out of the comparison |
 | `--report <DIR>` | Write report.html and duplicates.csv into this folder after each round. It cannot be inside a folder that is scanned |

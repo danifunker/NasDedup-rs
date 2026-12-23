@@ -16,9 +16,10 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use nasdedup_controller::app::{
-    AppAction, AppController, AppEffect, Command, Control, Key, Listing, Page, Screen, View, KEYS,
+    AppAction, AppController, AppEffect, Command, Control, FileKind, FilesView, Key, Listing, Page,
+    Screen, View, KEYS, SIZES,
 };
-use nasdedup_controller::table::Locale;
+use nasdedup_controller::table::{Locale, Table};
 use nasdedup_controller::{default_db_path, Controller, Notify};
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -42,7 +43,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE, VK_F5,
-    VK_MENU, VK_RETURN,
+    VK_MENU, VK_RETURN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -61,7 +62,14 @@ const ID_FIELD: i32 = 400;
 const ID_FOOT: i32 = 410;
 /// As many lines as fit; a longer screen has its last ones cut off.
 const LINES: usize = 14;
-const FOOT: usize = 3;
+const FOOT: usize = 5;
+/// Around the list of files: a tick box for each type, the filters, and the copies of one file.
+const ID_KINDS: i32 = 420;
+const KINDS: usize = FileKind::ALL.len();
+const ID_FILTER: i32 = 440;
+const ID_SIZES: i32 = 441;
+const ID_FULL: i32 = 442;
+const ID_COPIES: i32 = 443;
 
 /// Every command, in tab order.
 const COMMANDS: [Command; 14] = [
@@ -94,6 +102,20 @@ fn glyph(page: Page) -> char {
         Page::Siblings => '\u{E9D5}',
         Page::Scans => '\u{E81C}',
         Page::Problems => '\u{E7BA}',
+    }
+}
+
+/// The same for a type of file.
+fn kind_glyph(kind: FileKind) -> char {
+    match kind {
+        FileKind::Photos => '\u{E91B}',
+        FileKind::Videos => '\u{E714}',
+        FileKind::Music => '\u{E8D6}',
+        FileKind::Documents => '\u{E8A5}',
+        FileKind::Archives => '\u{E7B8}',
+        FileKind::Images => '\u{E958}',
+        FileKind::Programs => '\u{E756}',
+        FileKind::Other => '\u{E7C3}',
     }
 }
 
@@ -167,6 +189,14 @@ struct State {
     lines: [LineControls; LINES],
     field: HWND,
     foot: [HWND; FOOT],
+    kinds: [HWND; KINDS],
+    filter: HWND,
+    sizes: HWND,
+    full: HWND,
+    copies: HWND,
+    /// The bar of types, and the squares that say which colour is which.
+    colors: RefCell<Vec<(RECT, u32)>>,
+    kind_icons: Cell<HIMAGELIST>,
     /// Where the lines of the screen begin, for what is drawn between them.
     between: RefCell<Vec<RECT>>,
     drawing: Cell<bool>,
@@ -385,6 +415,24 @@ fn set_text(hwnd: HWND, text: &str) {
     }
 }
 
+/// Another background for every other row.
+fn stripe(draw: &mut NMLVCUSTOMDRAW) -> LRESULT {
+    let answer = match draw.nmcd.dwDrawStage {
+        CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW,
+        CDDS_ITEMPREPAINT => {
+            let c = theme::colors();
+            draw.clrTextBk = if draw.nmcd.dwItemSpec % 2 == 1 {
+                c.stripe
+            } else {
+                c.page
+            };
+            CDRF_NEWFONT
+        }
+        _ => CDRF_DODEFAULT,
+    };
+    LRESULT(answer as isize)
+}
+
 impl State {
     fn new(window: HWND, instance: HINSTANCE) -> windows::core::Result<State> {
         let make = |class, text, style, id| child(window, instance, class, text, style, id);
@@ -407,8 +455,36 @@ impl State {
             buttons[i] = make(w!("BUTTON"), "", tab | kind as u32, ID_COMMANDS + i as i32)?;
         }
         make(w!("STATIC"), "Report", SS_LEFT.0, 0)?;
+        let mut kinds = [HWND::default(); KINDS];
+        for (i, kind) in kinds.iter_mut().enumerate() {
+            let style = tab | BS_CHECKBOX as u32;
+            *kind = make(w!("BUTTON"), "", style, ID_KINDS + i as i32)?;
+        }
+        make(w!("STATIC"), "Name or folder", SS_LEFT.0, 0)?;
+        let edit = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
+        let filter = make(w!("EDIT"), "", edit, ID_FILTER)?;
+        let hint = wide("Filter by name or folder");
+        send(filter, EM_SETCUEBANNER, 1, hint.as_ptr() as isize);
+        make(w!("STATIC"), "Smallest size", SS_LEFT.0, 0)?;
+        let style = tab | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32;
+        let sizes = make(w!("COMBOBOX"), "", style, ID_SIZES)?;
+        for (label, _) in SIZES {
+            let label = wide(label);
+            send(sizes, CB_ADDSTRING, 0, label.as_ptr() as isize);
+        }
+        let full = make(
+            w!("BUTTON"),
+            "Full paths",
+            tab | BS_CHECKBOX as u32,
+            ID_FULL,
+        )?;
+        make(w!("STATIC"), "Files", SS_LEFT.0, 0)?;
         let list_style = visible | tab | rows | LVS_OWNERDATA;
         let list = make(w!("SysListView32"), "Report", list_style, ID_LIST)?;
+        make(w!("STATIC"), "Copies of the selected file", SS_LEFT.0, 0)?;
+        let copies_style = tab | rows | LVS_OWNERDATA;
+        let copies = make(w!("SysListView32"), "Copies", copies_style, ID_COPIES)?;
+        send(list, LVM_SETCALLBACKMASK, LVIS_STATEIMAGEMASK.0 as usize, 0);
         let empty = make(w!("STATIC"), "", SS_CENTER.0 | SS_NOPREFIX.0, 0)?;
         let big = make(w!("STATIC"), "", SS_LEFT.0 | SS_NOPREFIX.0, 0)?;
         let mut lines = [LineControls::default(); LINES];
@@ -435,7 +511,11 @@ impl State {
         let progress = make(w!("msctls_progress32"), "Scanning", PBS_MARQUEE, 0)?;
 
         let wide_rows = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
-        for (hwnd, extra) in [(nav, 0), (list, LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP)] {
+        for (hwnd, extra) in [
+            (nav, 0),
+            (copies, LVS_EX_LABELTIP),
+            (list, LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP),
+        ] {
             let style = (wide_rows | extra) as isize;
             send(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, style);
         }
@@ -476,6 +556,13 @@ impl State {
             lines,
             field,
             foot,
+            kinds,
+            filter,
+            sizes,
+            full,
+            copies,
+            colors: RefCell::default(),
+            kind_icons: Cell::new(HIMAGELIST::default()),
             between: RefCell::default(),
             drawing: Cell::new(false),
             fonts: Cell::new(None),
@@ -528,6 +615,16 @@ impl State {
                     ),
                 },
                 AppEffect::Alert { title, text } => dialogs::alert(window, &title, &text),
+                AppEffect::Menu(labels) => {
+                    let chosen = dialogs::menu(window, &labels);
+                    if gone() {
+                        return;
+                    }
+                    self.act(AppAction::Menu(chosen));
+                }
+                AppEffect::OpenFile(path) => dialogs::open_file(&path),
+                AppEffect::Reveal(path) => dialogs::reveal(&path),
+                AppEffect::CopyText(text) => dialogs::copy_text(window, &text),
                 AppEffect::OpenPage(address) => {
                     if !dialogs::open_page(window, &address) {
                         let text = format!("Open it in your browser: {address}");
@@ -574,8 +671,18 @@ impl State {
                 if id == ID_FIELD && wp.0 >> 16 == EN_CHANGE as usize && !self.drawing.get() {
                     self.act(AppAction::Typed(text_of(self.field)));
                 }
+                if id == ID_FILTER && wp.0 >> 16 == EN_CHANGE as usize && !self.drawing.get() {
+                    self.act(AppAction::Filter(text_of(self.filter)));
+                }
+                if id == ID_SIZES && wp.0 >> 16 == CBN_SELCHANGE as usize {
+                    let which = send(self.sizes, CB_GETCURSEL, 0, 0);
+                    self.act(AppAction::LeastSize(which.max(0) as usize));
+                }
                 if !clicked {
                     return Some(DONE);
+                }
+                if id == ID_FULL {
+                    self.act(AppAction::FullPaths);
                 }
                 let of = |first: i32, many: usize| {
                     let at = usize::try_from(id - first).ok();
@@ -585,12 +692,14 @@ impl State {
                     self.act(AppAction::Command(COMMANDS[at]));
                 } else if let Some(at) = of(ID_LINES, LINES) {
                     self.act(AppAction::Line(at));
+                } else if let Some(at) = of(ID_KINDS, KINDS) {
+                    self.act(AppAction::Kind(at));
                 } else if let Some(at) = of(ID_FOOT, FOOT) {
                     self.act(AppAction::Press(at));
                 }
             }
             WM_NOTIFY => return self.notify(lp),
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
                 return Some(self.control_color(wp, lp))
             }
             WM_GETMINMAXINFO => {
@@ -631,6 +740,19 @@ impl State {
         // SAFETY: WM_NOTIFY carries an NMHDR, and each code below the struct it documents.
         unsafe {
             let hdr = &*(lp.0 as *const NMHDR);
+            let table = hdr.hwndFrom == self.list || hdr.hwndFrom == self.copies;
+            if hdr.code == NM_CUSTOMDRAW && table {
+                return Some(stripe(&mut *(lp.0 as *mut NMLVCUSTOMDRAW)));
+            }
+            if hdr.code == LVN_GETDISPINFOW && hdr.hwndFrom == self.copies {
+                let view = self.view();
+                let info = &mut *(lp.0 as *mut NMLVDISPINFOW);
+                let rows = view.files.as_ref().map(|f| &f.copies.rows);
+                let row = rows.and_then(|r| r.get(info.item.iItem as usize));
+                let cell = row.and_then(|r| r.cells.get(info.item.iSubItem as usize));
+                self.fill_text(info, cell.map_or(String::new(), |c| c.text(&self.locale)));
+                return Some(LRESULT(0));
+            }
             if hdr.code == LVN_GETDISPINFOW && hdr.hwndFrom == self.list {
                 self.fill_cell(&mut *(lp.0 as *mut NMLVDISPINFOW));
                 return Some(LRESULT(0));
@@ -646,7 +768,10 @@ impl State {
                         return None;
                     }
                     let row = usize::try_from(change.iItem).ok();
-                    if hdr.hwndFrom == self.list {
+                    if hdr.hwndFrom == self.copies {
+                        let selected = send(self.copies, LVM_GETNEXTITEM, usize::MAX, 2);
+                        self.act(AppAction::SelectCopy(usize::try_from(selected).ok()));
+                    } else if hdr.hwndFrom == self.list {
                         let selected = send(self.list, LVM_GETNEXTITEM, usize::MAX, 2);
                         self.act(AppAction::Select(usize::try_from(selected).ok()));
                     } else if is(change.uNewState) {
@@ -659,6 +784,36 @@ impl State {
                     let click = &*(lp.0 as *const NMLISTVIEW);
                     self.act(AppAction::Sort(click.iSubItem.max(0) as usize));
                 }
+                NM_DBLCLK if hdr.hwndFrom == self.copies => self.act(AppAction::ActivateCopy),
+                NM_RCLICK if hdr.hwndFrom == self.copies => {
+                    self.act(AppAction::Context { copy: true })
+                }
+                NM_RCLICK if hdr.hwndFrom == self.list && self.lists_files() => {
+                    self.act(AppAction::Context { copy: false })
+                }
+                NM_CLICK | NM_DBLCLK if hdr.hwndFrom == self.list && self.can_pick() => {
+                    let click = &*(lp.0 as *const NMITEMACTIVATE);
+                    let mut at = LVHITTESTINFO {
+                        pt: click.ptAction,
+                        ..Default::default()
+                    };
+                    let hit = &mut at as *mut _ as isize;
+                    let row = send(self.list, LVM_SUBITEMHITTEST, 0, hit);
+                    let on_box = at.flags.0 & LVHT_ONITEMSTATEICON.0 != 0;
+                    match usize::try_from(row) {
+                        Ok(row) if on_box => self.act(AppAction::Pick(row)),
+                        _ if hdr.code == NM_DBLCLK => self.act(AppAction::Activate),
+                        _ => return None,
+                    }
+                }
+                LVN_KEYDOWN if hdr.hwndFrom == self.list && self.can_pick() => {
+                    let key = (*(lp.0 as *const NMLVKEYDOWN)).wVKey;
+                    let selected = send(self.list, LVM_GETNEXTITEM, usize::MAX, 2);
+                    match usize::try_from(selected) {
+                        Ok(row) if key == VK_SPACE.0 => self.act(AppAction::Pick(row)),
+                        _ => return None,
+                    }
+                }
                 NM_DBLCLK if hdr.hwndFrom == self.list => self.act(AppAction::Activate),
                 _ => return None,
             }
@@ -668,19 +823,49 @@ impl State {
 
     // The table is virtual: Windows asks for the cells it is about to draw.
     fn fill_cell(&self, info: &mut NMLVDISPINFOW) {
+        let view = self.view();
+        let (row, column) = (info.item.iItem as usize, info.item.iSubItem as usize);
+        if view.files.is_none() {
+            let row = view.table.rows.get(row);
+            let cell = row.and_then(|r| r.cells.get(column));
+            let text = cell.map_or(String::new(), |c| c.text(&self.locale as &dyn Locale));
+            return self.fill_text(info, text);
+        }
+        // The controller is only read, and nobody changes it while Windows draws.
+        let Some(file) = self.app.try_borrow().ok().and_then(|a| a.file_row(row)) else {
+            return self.fill_text(info, String::new());
+        };
+        if info.item.mask.contains(LVIF_IMAGE) {
+            let kind = FileKind::ALL.iter().position(|k| *k == file.kind);
+            info.item.iImage = kind.unwrap_or(0) as i32;
+        }
+        if info.item.mask.contains(LVIF_STATE) {
+            // The first picture of a box is the empty one.
+            info.item.state = LIST_VIEW_ITEM_STATE_FLAGS((1 + file.picked as u32) << 12);
+        }
+        let cell = file.cells.get(column);
+        let text = cell.map_or(String::new(), |c| c.text(&self.locale as &dyn Locale));
+        self.fill_text(info, text);
+    }
+
+    fn fill_text(&self, info: &mut NMLVDISPINFOW, text: String) {
         let item = &mut info.item;
         if !item.mask.contains(LVIF_TEXT) || item.cchTextMax <= 0 {
             return;
         }
-        let view = self.view();
-        let row = view.table.rows.get(item.iItem as usize);
-        let cell = row.and_then(|r| r.cells.get(item.iSubItem as usize));
-        let text = cell.map_or(String::new(), |c| c.text(&self.locale as &dyn Locale));
         let mut units: Vec<u16> = text.encode_utf16().collect();
         units.truncate(item.cchTextMax as usize - 1);
         units.push(0);
         // SAFETY: `pszText` is the list's own buffer of `cchTextMax` units.
         unsafe { std::ptr::copy_nonoverlapping(units.as_ptr(), item.pszText.0, units.len()) };
+    }
+
+    fn lists_files(&self) -> bool {
+        self.view().files.is_some()
+    }
+
+    fn can_pick(&self) -> bool {
+        self.view().files.as_ref().is_some_and(|f| f.can_pick)
     }
 
     // --- drawing ----------------------------------------------------------
@@ -704,12 +889,15 @@ impl State {
 
         let new_page = self.columns_of.get() != Some(view.listing);
         if new_page {
-            self.draw_columns(&view);
+            self.draw_columns(self.list, &view.table);
             self.columns_of.set(Some(view.listing));
         }
         self.draw_sort_arrow(&view);
-        let count = view.table.rows.len();
-        if new_page || before.table != view.table {
+        let files = view.files.as_ref();
+        let count = files.map_or(view.table.rows.len(), |f| f.count);
+        self.draw_files(files, new_page);
+        let version = |v: &View| v.files.as_ref().map(|f| f.version);
+        if new_page || before.table != view.table || version(&before) != version(&view) {
             let keep_place = if new_page {
                 0
             } else {
@@ -719,7 +907,8 @@ impl State {
             // SAFETY: repainting our own control.
             let _ = unsafe { InvalidateRect(Some(self.list), None, false) };
         }
-        self.select(self.list, view.selected);
+        let selected = files.map_or(view.selected, |f| f.selected);
+        self.select(self.list, selected);
 
         set_text(self.empty, view.empty);
         // An empty table's lines would run through the message, so it steps aside.
@@ -738,17 +927,20 @@ impl State {
         }
         self.show(self.progress, view.busy);
         self.lay_out();
-        self.keep_focus(&view);
+        let title = |v: &View| v.screen.as_ref().map(|s| s.title.clone());
+        self.keep_focus(&view, title(&before) != title(&view));
         self.drawing.set(false);
     }
 
-    /// The keyboard must not be left on something that is gone.
-    fn keep_focus(&self, view: &View) {
+    /// The keyboard must not be left on something that is gone, nor on a button that is another one
+    /// on this screen than where it was pressed.
+    fn keep_focus(&self, view: &View, moved: bool) {
         // SAFETY: plain focus calls on our own controls.
         unsafe {
             let now = GetFocus();
             let ours = GetAncestor(now, GA_ROOT) == self.window;
-            if !ours || now == self.window || IsWindowVisible(now).as_bool() {
+            let other = moved && self.foot.contains(&now);
+            if !ours || now == self.window || (IsWindowVisible(now).as_bool() && !other) {
                 return;
             }
             let field = IsWindowVisible(self.field).as_bool();
@@ -760,6 +952,52 @@ impl State {
             };
             let _ = SetFocus(Some(to));
         }
+    }
+
+    /// What is around the list of files, or none of it.
+    fn draw_files(&self, files: Option<&FilesView>, new_page: bool) {
+        let kinds = files.map_or(&[][..], |f| &f.kinds);
+        for (i, hwnd) in self.kinds.iter().enumerate() {
+            if let Some(k) = kinds.get(i) {
+                set_text(*hwnd, &k.label);
+                send(*hwnd, BM_SETCHECK, k.shown as usize, 0);
+            }
+            self.show(*hwnd, i < kinds.len());
+        }
+        for hwnd in [self.filter, self.sizes, self.full, self.copies] {
+            self.show(hwnd, files.is_some());
+        }
+        let boxes = files.is_some_and(|f| f.can_pick);
+        let style = if boxes { LVS_EX_CHECKBOXES as isize } else { 0 };
+        send(
+            self.list,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            LVS_EX_CHECKBOXES as usize,
+            style,
+        );
+        if !boxes {
+            // Else room for the boxes stays in front of every row.
+            send(self.list, LVM_SETIMAGELIST, LVSIL_STATE as usize, 0);
+        }
+        if new_page {
+            let icons = files.map_or(HIMAGELIST::default(), |_| self.kind_icons.get());
+            send(self.list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, icons.0);
+        }
+        let Some(f) = files else {
+            return;
+        };
+        set_text(self.filter, &f.filter);
+        if send(self.sizes, CB_GETCURSEL, 0, 0) != f.least as isize {
+            send(self.sizes, CB_SETCURSEL, f.least, 0);
+        }
+        send(self.full, BM_SETCHECK, f.full_paths as usize, 0);
+        if new_page {
+            self.draw_columns(self.copies, &f.copies);
+        }
+        send(self.copies, LVM_SETITEMCOUNT, f.copies.rows.len(), 0);
+        self.select(self.copies, f.copy);
+        // SAFETY: repainting our own control.
+        let _ = unsafe { InvalidateRect(Some(self.copies), None, false) };
     }
 
     fn draw_screen(&self, screen: Option<&Screen>) {
@@ -851,9 +1089,9 @@ impl State {
         }
     }
 
-    fn draw_columns(&self, view: &View) {
-        while send(self.list, LVM_DELETECOLUMN, 0, 0) != 0 {}
-        for (i, column) in view.table.columns.iter().enumerate() {
+    fn draw_columns(&self, list: HWND, table: &Table) {
+        while send(list, LVM_DELETECOLUMN, 0, 0) != 0 {}
+        for (i, column) in table.columns.iter().enumerate() {
             let mut title = wide(column.title);
             // The first column of a list is always on the left, whatever it is asked for.
             let format = if column.right {
@@ -868,12 +1106,7 @@ impl State {
                 pszText: PWSTR(title.as_mut_ptr()),
                 ..Default::default()
             };
-            send(
-                self.list,
-                LVM_INSERTCOLUMNW,
-                i,
-                &column as *const _ as isize,
-            );
+            send(list, LVM_INSERTCOLUMNW, i, &column as *const _ as isize);
         }
     }
 
@@ -941,6 +1174,71 @@ impl State {
         }
     }
 
+    /// The bar of types with its legend, and the filters. Returns where the list begins.
+    fn lay_out_files(&self, f: &FilesView, x: i32, top: i32, inner: i32) -> i32 {
+        let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            // SAFETY: moving our own control.
+            let _ = unsafe { SetWindowPos(hwnd, None, x, y, w.max(0), h.max(0), flags) };
+        };
+        let color = |kind: FileKind| {
+            let (r, g, b) = kind.color();
+            r as u32 | (g as u32) << 8 | (b as u32) << 16
+        };
+        let mut colors = self.colors.borrow_mut();
+        let mut y = top;
+        let shown = f.kinds.iter().filter(|k| k.shown);
+        let all: u64 = shown.clone().map(|k| k.bytes).sum();
+        let mut from = x;
+        let mut sum = 0u64;
+        for k in shown {
+            sum += k.bytes;
+            let to = x + (inner as f64 * (sum as f64 / all.max(1) as f64)) as i32;
+            let part = RECT {
+                left: from,
+                top: y,
+                right: to.max(from + self.px(2)).min(x + inner),
+                bottom: y + self.px(12),
+            };
+            from = part.right;
+            colors.push((part, color(k.kind)));
+        }
+        y += self.px(20);
+        let mut at = x;
+        for (k, hwnd) in f.kinds.iter().zip(self.kinds) {
+            let square = self.px(12);
+            let w = square + self.px(6) + self.text_width(&k.label) + self.px(28);
+            if at > x && at + w > x + inner {
+                at = x;
+                y += self.px(26);
+            }
+            let top = y + self.px(5);
+            let legend = RECT {
+                left: at,
+                top,
+                right: at + square,
+                bottom: top + square,
+            };
+            colors.push((legend, color(k.kind)));
+            place(
+                hwnd,
+                at + square + self.px(6),
+                y,
+                w - square - self.px(6),
+                self.px(22),
+            );
+            at += w + self.px(12);
+        }
+        y += self.px(30);
+        let (filter, sizes) = (self.px(260), self.px(130));
+        place(self.filter, x, y, filter, self.px(26));
+        // Of a pulldown the height is that of the open one.
+        place(self.sizes, x + filter + self.px(12), y, sizes, self.px(200));
+        let full = x + filter + sizes + self.px(28);
+        place(self.full, full, y + self.px(2), self.px(140), self.px(22));
+        y + self.px(36)
+    }
+
     /// The simple screens: a column in the middle, or all of the width for a table.
     fn lay_out_screen(&self, s: &Screen, width: i32, bottom: i32) {
         let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
@@ -961,17 +1259,10 @@ impl State {
             y += self.px(46);
         }
         let foot = bottom - self.px(50);
-        if s.table {
-            let table = x - self.px(6);
-            place(
-                self.list,
-                table,
-                y,
-                width - table - self.px(8),
-                foot - y - self.px(12),
-            );
-            self.fill_width(&self.view(), width - table - self.px(8));
-            place(self.empty, x, y + self.px(40), inner, self.px(44));
+        let view = self.view();
+        self.colors.borrow_mut().clear();
+        if let Some(files) = &view.files {
+            y = self.lay_out_files(files, x, y, inner);
         }
         let mut between = Vec::new();
         // All sizes end at one edge, whether their line has a button or not.
@@ -1039,6 +1330,20 @@ impl State {
             }
             y += height;
         }
+        if s.table {
+            let table = x - self.px(6);
+            let wide = width - table - self.px(8);
+            let mut end = foot - self.px(12);
+            if let Some(files) = &view.files {
+                let copies = self.px(132);
+                place(self.copies, table, end - copies, wide, copies);
+                self.fill_width(self.copies, &files.copies, wide);
+                end -= copies + self.px(10);
+            }
+            place(self.list, table, y, wide, end - y);
+            self.fill_width(self.list, &view.table, wide);
+            place(self.empty, x, y + self.px(40), inner, self.px(44));
+        }
         let mut at = x;
         for (b, hwnd) in s.buttons.iter().zip(self.foot) {
             let w = (self.text_width(b.label) + self.px(36)).max(self.px(104));
@@ -1091,6 +1396,7 @@ impl State {
             return self.lay_out_screen(screen, width, bottom);
         }
         self.between.borrow_mut().clear();
+        self.colors.borrow_mut().clear();
 
         let nav_width = left - self.px(12);
         place(
@@ -1129,7 +1435,7 @@ impl State {
         // A cell's text starts six pixels in, so this lines it up with the heading.
         let table = left + gap - self.px(6);
         place(self.list, table, top, width - table, bottom - top);
-        self.fill_width(&view, width - table);
+        self.fill_width(self.list, &view.table, width - table);
         place(
             self.empty,
             left + gap,
@@ -1139,22 +1445,23 @@ impl State {
         );
     }
 
-    /// Let the last column take what is left, when the user has not made the others wider.
-    fn fill_width(&self, view: &View, width: i32) {
-        let Some(last) = view.table.columns.len().checked_sub(1) else {
+    /// Let the last column of text take what is left, when the user has not made others wider. A
+    /// number far from its title is hard to follow.
+    fn fill_width(&self, list: HWND, table: &Table, width: i32) {
+        let columns = &table.columns;
+        let Some(wide) = columns.iter().rposition(|c| !c.right) else {
             return;
         };
-        let others: isize = (0..last)
-            .map(|i| send(self.list, LVM_GETCOLUMNWIDTH, i, 0))
-            .sum();
+        let others = (0..columns.len()).filter(|i| *i != wide);
+        let others: isize = others.map(|i| send(list, LVM_GETCOLUMNWIDTH, i, 0)).sum();
         // SAFETY: a plain query. Room is kept for the scroll bar, so it never causes another.
         let bar = unsafe { GetSystemMetricsForDpi(SM_CXVSCROLL, self.dpi.get() as u32) };
         let rest = width as isize - others - bar as isize;
-        let least = self.column_width(view.table.columns[last].width) as isize;
-        // On a narrow window the last column keeps a readable width, and the table scrolls.
+        let least = self.column_width(columns[wide].width) as isize;
+        // On a narrow window that column keeps a readable width, and the table scrolls.
         let wanted = rest.max(least.min(self.px(160) as isize));
-        if send(self.list, LVM_GETCOLUMNWIDTH, last, 0) != wanted {
-            send(self.list, LVM_SETCOLUMNWIDTH, last, wanted);
+        if send(list, LVM_GETCOLUMNWIDTH, wide, 0) != wanted {
+            send(list, LVM_SETCOLUMNWIDTH, wide, wanted);
         }
     }
 
@@ -1212,6 +1519,11 @@ impl State {
                 FillRect(hdc, rc, line);
             }
             let _ = DeleteObject(line.into());
+            for (rc, color) in self.colors.borrow().iter() {
+                let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(*color));
+                FillRect(hdc, rc, brush);
+                let _ = DeleteObject(brush.into());
+            }
             let _ = EndPaint(self.window, &ps);
         }
     }
@@ -1219,7 +1531,7 @@ impl State {
     fn control_color(&self, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let hwnd = HWND(lp.0 as _);
         let c = theme::colors();
-        if hwnd == self.field {
+        if hwnd == self.field || hwnd == self.filter {
             // SAFETY: as below.
             unsafe {
                 SetTextColor(HDC(wp.0 as _), c.text);
@@ -1252,9 +1564,11 @@ impl State {
                 let _ = DeleteObject(body.into());
                 let _ = DeleteObject(title.into());
             }
-            let icons = self.icons.replace(HIMAGELIST::default());
-            if !icons.is_invalid() {
-                let _ = ImageList_Destroy(Some(icons));
+            for icons in [&self.icons, &self.kind_icons] {
+                let icons = icons.replace(HIMAGELIST::default());
+                if !icons.is_invalid() {
+                    let _ = ImageList_Destroy(Some(icons));
+                }
             }
         }
     }
@@ -1284,6 +1598,16 @@ impl State {
             send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
             theme::button(hwnd);
         }
+        for hwnd in self.kinds.into_iter().chain([self.full]) {
+            send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
+            theme::tick_box(hwnd);
+        }
+        for hwnd in [self.filter, self.sizes, self.copies] {
+            send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
+        }
+        theme::button(self.filter);
+        theme::pulldown(self.sizes);
+        theme::list(self.copies, c.page);
         send(self.field, WM_SETFONT, fonts.body.0 as usize, 1);
         theme::button(self.field);
         send(self.big, WM_SETFONT, fonts.title.0 as usize, 1);
@@ -1296,8 +1620,22 @@ impl State {
         }
         theme::list(self.nav, c.window);
         theme::list(self.list, c.page);
-        let icons = page_icons(self.px(18), self.px(34), c.text.0);
+        let pages: Vec<(char, u32)> = Page::ALL.map(|p| (glyph(p), c.text.0)).to_vec();
+        let icons = make_icons(&pages, self.px(18), self.px(34));
         send(self.nav, LVM_SETIMAGELIST, LVSIL_SMALL as usize, icons.0);
+        let kinds = FileKind::ALL.map(|k| {
+            let (r, g, b) = k.color();
+            (kind_glyph(k), r as u32 | (g as u32) << 8 | (b as u32) << 16)
+        });
+        let small = make_icons(&kinds, self.px(15), self.px(24));
+        let old_small = self.kind_icons.replace(small);
+        // The list gets it with its columns.
+        self.columns_of.set(None);
+        send(self.list, LVM_SETIMAGELIST, LVSIL_SMALL as usize, 0);
+        if !old_small.is_invalid() {
+            // SAFETY: the list was just told to use it no more.
+            let _ = unsafe { ImageList_Destroy(Some(old_small)) };
+        }
         self.icons.set(icons);
 
         // SAFETY: nothing uses the old objects any more; then everything is drawn again.
@@ -1342,9 +1680,9 @@ fn make_fonts(dpi: i32) -> Fonts {
     }
 }
 
-/// The navigation's pictures, drawn from the system's icon font in `ink`. Each sits in
+/// Pictures drawn from the system's icon font, each in its colour. Each sits in
 /// a taller image, which is what gives the list its row height.
-fn page_icons(size: i32, height: i32, ink: u32) -> HIMAGELIST {
+fn make_icons(which: &[(char, u32)], size: i32, height: i32) -> HIMAGELIST {
     let width = height * 5 / 6;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -1357,14 +1695,14 @@ fn page_icons(size: i32, height: i32, ink: u32) -> HIMAGELIST {
         },
         ..Default::default()
     };
-    let (r, g, b) = (ink & 0xFF, ink >> 8 & 0xFF, ink >> 16 & 0xFF);
     // SAFETY: every object made here is freed here, except the list, which the caller owns;
     // `bits` points at width * height pixels for as long as its bitmap lives.
     unsafe {
-        let list = ImageList_Create(width, height, ILC_COLOR32, Page::ALL.len() as i32, 0);
+        let list = ImageList_Create(width, height, ILC_COLOR32, which.len() as i32, 0);
         let hdc = CreateCompatibleDC(None);
         let font = icon_font(hdc, size);
-        for page in Page::ALL {
+        for (glyph, ink) in which {
+            let (r, g, b) = (ink & 0xFF, ink >> 8 & 0xFF, ink >> 16 & 0xFF);
             let mut bits = std::ptr::null_mut();
             let Ok(bitmap) = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)
             else {
@@ -1376,7 +1714,7 @@ fn page_icons(size: i32, height: i32, ink: u32) -> HIMAGELIST {
             );
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0xFF_FFFF));
-            let text = [glyph(page) as u16];
+            let text = [*glyph as u16];
             let mut extent = SIZE::default();
             let _ = GetTextExtentPoint32W(hdc, &text, &mut extent);
             let (x, y) = ((width - extent.cx) / 2, (height - extent.cy) / 2);

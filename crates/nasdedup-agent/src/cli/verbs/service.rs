@@ -55,6 +55,11 @@ pub struct ScheduleArgs {
     #[arg(long, requires = "compare")]
     pub confirm: bool,
 
+    /// And then all other files, over as many rounds as it takes, so that whatever comes later
+    /// can be compared for certain at once.
+    #[arg(long, requires = "confirm")]
+    pub everything: bool,
+
     /// Read no further file in full after this time; the next round goes on. Files
     /// being read are finished, and a scan is never stopped.
     #[arg(long, value_name = "HH:MM", requires = "confirm")]
@@ -156,6 +161,7 @@ pub fn run_schedule(
         once,
         compare: args.compare.then(|| CompareOptions {
             confirm: args.confirm,
+            everything: args.everything,
             min_size: args.min_size.saturating_mul(1 << 20),
             threads: 0,
             low_priority: !args.full_speed,

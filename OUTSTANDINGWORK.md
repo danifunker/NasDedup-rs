@@ -61,6 +61,9 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Folders kept in OneDrive or iCloud | The app leaves them out and says so, until placeholders were tested on real ones | 8 |
 | The NAS's own duplicates in the native apps | Only on the web pages. The user wants them in each app too (2026-12-23): duplicates, nearly the same and similar, for lists of thousands. The hub would answer for them page by page, only to a computer that was allowed to see all of the NAS's file names; previews are a later step | 7 |
 | A hub at another port | The app only says that it cannot be reached. It could try the test container's port too, or say what to add | 5 |
+| Cleanup scripts | For Windows, and for files on the computer itself. Mac and Linux need one each, and the hub one for its own files | 7 |
+| Damaged files | A file whose contents changed without its size or dates is only found by reading it again. Nothing does that by itself yet | 6 |
+| Changing the hub's password | Only with `nasdedup-hub reset-password`; it belongs on the Settings page | 7 |
 | A report to save from the app | The hub writes `report.html` and `duplicates.csv`; the app has only its Advanced pages. The form is not decided | 7 |
 | The hub's written report | `/data/report` covers the hub's own files only; the web pages cover all computers | 6 |
 | RAR contents | Listed, not unpacked. Next: try the readers written in Rust on real files ([docs/related-tools.md](docs/related-tools.md)) | 3 |

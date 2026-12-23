@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use nasdedup_controller::link::{PairAnswer, PairRequest};
-use nasdedup_core::sync::{self, Findings, Hello, Reply, Say, Welcome};
+use nasdedup_core::sync::{self, Findings, Hello, Others, Reply, Say, Welcome};
 use nasdedup_core::Db;
 use nasdedup_link::{Caller, Channel, Knock};
 
@@ -183,6 +183,20 @@ impl Drop for Gone<'_> {
     }
 }
 
+/// Small enough for a message each, and an empty one last.
+fn in_parts(all: Others) -> Vec<Others> {
+    const MANY: usize = 2000;
+    let copies = all.copies.chunks(MANY).map(|c| Others {
+        copies: c.to_vec(),
+        sizes: Vec::new(),
+    });
+    let sizes = all.sizes.chunks(MANY).map(|s| Others {
+        copies: Vec::new(),
+        sizes: s.to_vec(),
+    });
+    copies.chain(sizes).chain([Others::default()]).collect()
+}
+
 fn converse(
     mut channel: Channel<TcpStream>,
     db: &mut Db,
@@ -222,15 +236,23 @@ fn converse(
                 }
                 batches += 1;
             }
-            Say::Finished => {
+            Say::Finished { others, confirm } => {
                 // Before the answer, which depends on what the others have.
                 hub.store.combine()?;
+                hub.store.ask_for(&computer.machine_id, &confirm)?;
+                let known = hub.store.others(&computer.machine_id)?;
+                let news = known.digest()? != others;
                 let found = Findings {
                     sizes: hub.store.wanted(&computer.machine_id)?,
-                    whereabouts: hub.store.whereabouts(&computer.machine_id)?,
+                    others: news,
                     more_soon: hub.compares && hub.store.look_closer(),
                 };
                 channel.send(&Reply::Finished(Box::new(found)))?;
+                if news {
+                    for part in in_parts(known) {
+                        channel.send(&Reply::Others(Box::new(part)))?;
+                    }
+                }
                 break;
             }
         }

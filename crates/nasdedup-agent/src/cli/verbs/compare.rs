@@ -18,6 +18,10 @@ pub struct CompareArgs {
     #[arg(long)]
     pub confirm: bool,
 
+    /// And then all other files, so that whatever comes later can be compared for certain at once.
+    #[arg(long, requires = "confirm")]
+    pub everything: bool,
+
     /// Leave files smaller than this many MiB alone. Folders that hold such
     /// files are then not compared as a whole.
     #[arg(
@@ -41,6 +45,7 @@ pub struct CompareArgs {
 pub fn run(globals: &GlobalFlags, args: CompareArgs) -> Result<i32> {
     let options = CompareOptions {
         confirm: args.confirm,
+        everything: args.everything,
         min_size: args.min_size.saturating_mul(1 << 20),
         threads: args.threads,
         low_priority: !args.full_speed,

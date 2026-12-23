@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use nasdedup_controller::app::{Act, Control as Kind, CopyPlace, Line, Page, View};
-use nasdedup_controller::control::{Control, Folder};
+use nasdedup_controller::control::{Control, Folder, Overnight};
 use nasdedup_controller::service::TimeOfDay;
 use nasdedup_controller::table::{format_size, Cell, Locale, Table};
 use nasdedup_controller::{local_time_at, Group, PathStyle, SenderRow};
@@ -356,7 +356,27 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         out.push_str("<p class=\"note\">The scan begins in a moment.</p>");
     } else {
         out.push_str("<p>Nothing is running.</p>");
+        out.push_str("<div class=\"choice\">");
         out.push_str(&button("start", "Check now"));
+        out.push_str(&button("full", "Full check"));
+        out.push_str("</div>");
+        if let Ok((files, bytes)) = control.unread() {
+            // What a Synology's disks read when nothing else is asked of them, roughly.
+            let hours = bytes / (120 << 20) / 3600;
+            let _ = write!(
+                out,
+                "<p class=\"soft\">A full check reads every file from beginning to end, and what is \
+                 in archives. That is still to be done for {} files, {}: about {} at 120 MB a \
+                 second.</p>",
+                Plain.count(files),
+                format_size(bytes),
+                match hours {
+                    0 => "an hour at most".to_string(),
+                    1..48 => format!("{hours} hours"),
+                    _ => format!("{} days", hours / 24),
+                }
+            );
+        }
     }
     if let Some(folders) = control.folders().ok().filter(|f| !f.is_empty()) {
         let of = |scanned| {
@@ -394,6 +414,39 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
             picked(schedule.is_some()),
             schedule.unwrap_or(given),
             picked(schedule.is_none())
+        );
+    }
+    if running.is_none() && !control.waiting() {
+        let (now, until) = match control.overnight() {
+            Some((what, until)) => (Some(what), until.to_string()),
+            None => (None, "07:00".to_string()),
+        };
+        let choice = |what: Overnight, id: &str, text: &str| {
+            let on = if now == Some(what) { " checked" } else { "" };
+            format!(
+                "<label class=\"tick\"><input type=\"radio\" name=\"read\" value=\"{id}\"{on} \
+                 required><span>{text}</span></label>"
+            )
+        };
+        let _ = write!(
+            out,
+            "<h2>Reading overnight</h2><p class=\"soft\">Files are first compared by size and small \
+             samples. Reading them from beginning to end makes that certain. It is done after the \
+             nightly check, the largest files first, and goes on the next night.{}</p>\
+             <form method=\"post\" action=\"/scan/overnight\"><div class=\"ticks\">{}{}{}</div>\
+             <div class=\"choice\"><label>Begin no file after <input type=\"time\" name=\"until\" \
+             value=\"{until}\" required></label><button>Save</button></div></form>",
+            match now {
+                None => " Nothing was chosen here yet, so it goes by how the hub was started.",
+                Some(_) => "",
+            },
+            choice(Overnight::Nothing, "nothing", "Do not read files in full"),
+            choice(Overnight::Likely, "likely", "Files that look the same as another"),
+            choice(
+                Overnight::Everything,
+                "everything",
+                "Those first, then all others, a few hours each night"
+            )
         );
     }
     out.push_str("<h2>Log</h2>");
