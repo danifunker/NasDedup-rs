@@ -17,6 +17,7 @@ use std::sync::Arc;
 use nasdedup_core::platform;
 
 use crate::compare::{CompareAction, CompareController, CompareEffect};
+use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
 use crate::show::{ShowAction, ShowController, ShowEffect};
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
@@ -378,7 +379,7 @@ impl AppController {
         Some(if newest.root_path.is_empty() {
             self.volume_name(&newest.volume_id)
         } else {
-            native(&newest.root_path)
+            self.path(&newest.volume_id, &newest.root_path)
         })
     }
 
@@ -438,7 +439,7 @@ impl AppController {
                 (Role::Extra, _) => "Extra",
                 (Role::OtherVolume, _) => "The only one on its volume",
             };
-            let at = format!("{} ({})", native(&c.path), self.volume_name(&c.volume_id));
+            let at = self.place(&c.volume_id, &c.path);
             (at, role)
         };
         item.paths.iter().map(place).collect()
@@ -596,13 +597,30 @@ impl AppController {
 
     // --- tables -----------------------------------------------------------
 
+    fn volume(&self, id: &str) -> Option<&VolumeStatus> {
+        self.data.volumes.iter().find(|v| v.volume_id == id)
+    }
+
+    /// A stored path as the user knows it.
+    fn path(&self, volume: &str, path: &str) -> String {
+        paths::on_nas(self.volume(volume), path).unwrap_or_else(|| native(path))
+    }
+
+    /// The same, and which volume it is on where the path does not say so itself.
+    fn place(&self, volume: &str, path: &str) -> String {
+        paths::on_nas(self.volume(volume), path)
+            .unwrap_or_else(|| format!("{} ({})", native(path), self.volume_name(volume)))
+    }
+
     /// What to call a volume in a table: its label, else where it is, else its ID.
     fn volume_name(&self, id: &str) -> String {
-        let v = self.data.volumes.iter().find(|v| v.volume_id == id);
+        let v = self.volume(id);
         v.and_then(|v| {
-            v.label
-                .clone()
-                .or_else(|| v.mount_point.as_deref().map(native))
+            v.label.clone().or_else(|| {
+                let mount = v.mount_point.as_deref()?;
+                // Not the one share that was scanned last.
+                Some(native(paths::nas_volume(mount).unwrap_or(mount)))
+            })
         })
         .unwrap_or_else(|| id.to_string())
     }
@@ -761,7 +779,7 @@ impl AppController {
         let row = |f: &FlagRow| Row {
             key: format!("{}/{}", f.volume_id, f.path),
             cells: vec![
-                text(native(&f.path)),
+                text(self.path(&f.volume_id, &f.path)),
                 Cell::Size(Some(f.bytes)),
                 Cell::Count(f.files),
                 text(f.reasons.join(", ")),
@@ -782,8 +800,7 @@ impl AppController {
 
     fn duplicates_table(&self) -> Table {
         let row = |i: &DuplicateItem| {
-            let place =
-                |c: &CopyRow| format!("{} ({})", native(&c.path), self.volume_name(&c.volume_id));
+            let place = |c: &CopyRow| self.place(&c.volume_id, &c.path);
             let others: Vec<String> = i.paths.iter().skip(1).take(5).map(place).collect();
             let mut others = others.join("; ");
             if i.copies > 6 {
@@ -843,11 +860,13 @@ impl AppController {
                     ItemKind::File => "File",
                 }),
                 Cell::Count(i.files),
-                text(native(&i.path)),
+                text(self.path(&i.volume_id, &i.path)),
                 text(self.volume_name(&i.volume_id)),
-                text(i.example.as_ref().map_or(String::new(), |e| {
-                    format!("{} ({})", native(&e.path), self.volume_name(&e.volume_id))
-                })),
+                text(
+                    i.example
+                        .as_ref()
+                        .map_or(String::new(), |e| self.place(&e.volume_id, &e.path)),
+                ),
             ],
         };
         Table {
@@ -875,12 +894,10 @@ impl AppController {
                 Cell::Count(e.files),
                 Cell::Size(Some(e.unpacked_bytes)),
                 text(match &e.extracted_to {
-                    Some(p) => {
-                        format!("{} ({})", native(&p.path), self.volume_name(&p.volume_id))
-                    }
+                    Some(p) => self.place(&p.volume_id, &p.path),
                     None => "In more than one place".to_string(),
                 }),
-                text(native(&e.path)),
+                text(self.path(&e.volume_id, &e.path)),
                 text(self.volume_name(&e.volume_id)),
             ],
         };
@@ -920,7 +937,7 @@ impl AppController {
                     text(if s.root_path.is_empty() {
                         "Whole volume".to_string()
                     } else {
-                        native(&s.root_path)
+                        self.path(&s.volume_id, &s.root_path)
                     }),
                     Cell::Count(stat("files") + stat("rollup_files")),
                     Cell::Count(stat("new") + stat("changed")),
@@ -947,10 +964,13 @@ impl AppController {
 
     fn problems_table(&self) -> Table {
         let list = self.data.problems.iter().flat_map(|(_, list)| list);
+        let of = self.data.problems.as_ref().map(|(scan, _)| *scan);
+        let scan = self.data.scans.iter().find(|s| Some(s.scan_id) == of);
+        let volume = scan.map_or("", |s| s.volume_id.as_str());
         let row = |(i, e): (usize, &ErrorRow)| Row {
             key: i.to_string(),
             cells: vec![
-                text(native(&e.path)),
+                text(self.path(volume, &e.path)),
                 text(match e.kind.as_str() {
                     "read-dir" => "Folder could not be listed",
                     "stat" => "Details could not be read",

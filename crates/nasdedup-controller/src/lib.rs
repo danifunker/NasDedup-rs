@@ -23,6 +23,7 @@ pub mod compare;
 mod failure;
 pub mod helper;
 pub mod job;
+mod paths;
 mod report;
 pub mod scan;
 pub mod service;

@@ -11,8 +11,11 @@ use std::path::Path;
 
 use nasdedup_core::platform::LocalTime;
 
+use crate::paths;
 use crate::table::format_size;
-use crate::{DuplicateReport, Failure, ItemKind, ReferenceReport, Role, VolumeState, VolumeStatus};
+use crate::{
+    CopyRow, DuplicateReport, Failure, ItemKind, ReferenceReport, Role, VolumeState, VolumeStatus,
+};
 
 /// Items in the page. The CSV has the rest.
 const ITEMS_SHOWN: usize = 500;
@@ -42,7 +45,7 @@ pub(crate) fn write(folder: &Path, report: &Report<'_>) -> Result<(), Failure> {
     };
     // Both are tried: the table may be open in a spreadsheet, which locks it on Windows.
     let page = put("report.html", page(report));
-    put("duplicates.csv", csv(report.duplicates)).and(page)
+    put("duplicates.csv", csv(report.duplicates, report.volumes)).and(page)
 }
 
 /// What an estimate says: its low and its high figure.
@@ -132,7 +135,7 @@ fn page(r: &Report<'_>) -> String {
         );
         for (n, c) in i.paths.iter().take(COPIES_SHOWN).enumerate() {
             let line = if n > 0 { "<br>" } else { "" };
-            let _ = write!(o, "{line}/{}", escape(&c.path));
+            let _ = write!(o, "{line}{}", escape(&shown(r.volumes, c)));
             if c.role == Role::OtherVolume {
                 o.push_str(" <span class=\"soft\">(another disk)</span>");
             }
@@ -191,7 +194,13 @@ fn page(r: &Report<'_>) -> String {
     o
 }
 
-fn csv(d: &DuplicateReport) -> String {
+/// Always with a `/` at the start.
+fn shown(volumes: &[VolumeStatus], c: &CopyRow) -> String {
+    let volume = volumes.iter().find(|v| v.volume_id == c.volume_id);
+    paths::on_nas(volume, &c.path).unwrap_or_else(|| format!("/{}", c.path))
+}
+
+fn csv(d: &DuplicateReport, volumes: &[VolumeStatus]) -> String {
     let field = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     // The mark tells Excel that the text is UTF-8.
     let mut o = String::from(
@@ -215,7 +224,7 @@ fn csv(d: &DuplicateReport) -> String {
                     Role::OtherVolume => "other disk",
                 },
                 field(&c.volume_id),
-                field(&format!("/{}", c.path)),
+                field(&shown(volumes, c)),
                 i.bytes,
                 i.files,
                 i.copies,
@@ -289,7 +298,7 @@ mod tests {
         });
         assert!(!html.contains("<script") && !html.contains("<b>"));
         assert!(html.contains("/=cmd|&lt;script&gt;alert(&quot;1&quot;)"));
-        let csv = csv(&duplicates);
+        let csv = csv(&duplicates, &[]);
         let line = csv.lines().nth(2).unwrap();
         let want =
             "1,file,likely,extra,\"v\",\"/=cmd|<script>alert(\"\"1\"\")</script>\",5,1,2,0,5,0";
