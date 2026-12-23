@@ -128,7 +128,8 @@ struct WebArgs {
     https: bool,
 
     /// What this NAS is called on the network, for paths as other computers write them. Without
-    /// it, the name in the address the browser used.
+    /// it, the name in /etc/nas-hostname, where a container is given its host's; else
+    /// the one in the address the browser used.
     #[arg(long, value_name = "NAME", env = "NASDEDUP_NAS_NAME")]
     nas_name: Option<String>,
 
@@ -163,7 +164,10 @@ fn run(cli: Cli) -> Result<i32> {
                 accounts: args.accounts.unwrap_or_else(|| beside(&db)),
                 db,
                 https: args.https,
-                nas_name: args.nas_name,
+                nas_name: args.nas_name.or_else(|| {
+                    let given = std::fs::read_to_string(HOST_NAME).ok()?;
+                    network_name(&given)
+                }),
                 version: nasdedup_agent::cli::APP_VERSION,
             };
             web::serve(options, |at| println!("the web pages are at http://{at}"))?;
@@ -190,6 +194,23 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(exit::SUCCESS)
         }
     }
+}
+
+/// Where compose.yml puts the NAS's own /etc/hostname; the container's says nothing useful.
+const HOST_NAME: &str = "/etc/nas-hostname";
+
+/// The name other computers find a machine by, from what it calls itself: a bare one is
+/// answered for on a home network with `.local` behind it.
+fn network_name(own: &str) -> Option<String> {
+    let name = own.trim();
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'.';
+    if name.is_empty() || !name.bytes().all(plain) {
+        return None;
+    }
+    Some(match name.contains('.') {
+        true => name.to_string(),
+        false => format!("{name}.local"),
+    })
 }
 
 /// Where the accounts are unless told otherwise.
@@ -280,4 +301,18 @@ fn main() {
         exit::code_for(&e)
     });
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network_name;
+
+    #[test]
+    fn a_machine_is_found_by_its_own_name() {
+        assert_eq!(network_name("mynas\n").as_deref(), Some("mynas.local"));
+        assert_eq!(network_name("nas.example").as_deref(), Some("nas.example"));
+        for none in ["", "\n", "two words"] {
+            assert_eq!(network_name(none), None);
+        }
+    }
 }

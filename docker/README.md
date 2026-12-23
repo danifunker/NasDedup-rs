@@ -31,7 +31,7 @@ sudo docker exec nasdedup-hub-web nasdedup-hub reset-password
 
 It prints the name, `admin`, and a new password. Run it again for another one; that also signs everybody out. To choose the password yourself, pipe it into `reset-password --stdin`, with `docker exec -i`.
 
-Paths can be shown as you would type them on the NAS itself, on Windows, a Mac or Linux: **Show paths as**, above each table. Click a duplicate to see all of them at once. The NAS's name in them is the one in your browser's address bar; `--nas-name=...` in the command sets another.
+Paths can be shown as you would type them on the NAS itself, on Windows, a Mac or Linux: **Show paths as**, above each table. Click a duplicate to see all of them at once. The NAS's name in them is its own, from `/etc/hostname`, with `.local` behind it; `--nas-name=...` in the command sets another.
 
 They show the same as the report and more, and nothing on them changes anything. They speak plain HTTP, so a password crosses your home network readable: do not forward the port to the internet. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add `--https` to the command.
 

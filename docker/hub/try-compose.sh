@@ -69,6 +69,7 @@ to=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:842
 [[ "$to" == "303 "*/login ]]
 seen=$(signed_in $name-web 8420 /duplicates)
 grep -q "homes/dani/film.mkv" <<< "$seen"
+[ "$(docker exec $name-web cat /etc/nas-hostname)" = "$(cat /etc/hostname)" ]
 if docker exec $name-web ls /volume1; then exit 1; fi
 
 say "compose.test.yml, on a kernel without seccomp as Synology's is: archives are opened"

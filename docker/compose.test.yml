@@ -74,6 +74,12 @@ services:
     volumes:
       - /volume1/docker/nasdedup-hub-test/data:/data
       - /etc/localtime:/etc/localtime:ro
+      # The NAS's own name, for paths as other computers write them.
+      - type: bind
+        source: /etc/hostname
+        target: /etc/nas-hostname
+        read_only: true
+        bind: { create_host_path: false }
     read_only: true
     tmpfs:
       - /tmp
