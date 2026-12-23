@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use nasdedup_controller::link::{PairAnswer, PairRequest};
-use nasdedup_core::sync::{self, Hello, Reply, Say, Welcome};
+use nasdedup_core::sync::{self, Findings, Hello, Reply, Say, Welcome};
 use nasdedup_core::Db;
 use nasdedup_link::{Caller, Channel, Knock};
 
@@ -39,6 +39,8 @@ const STILL: Duration = Duration::from_secs(3);
 pub struct Hub {
     pub store: Store,
     pub computers: Computers,
+    /// It may read a little of its own files to compare them with a computer's.
+    pub compares: bool,
     /// Where one lets computers in: a whole address, or only the port of the web pages on this
     /// machine. `None` when it shows none, and then nobody can be let in.
     pub pages: Option<(Option<String>, u16)>,
@@ -223,8 +225,12 @@ fn converse(
             Say::Finished => {
                 // Before the answer, which depends on what the others have.
                 hub.store.combine()?;
-                let sizes = hub.store.wanted(&computer.machine_id)?;
-                channel.send(&Reply::Wanted(sizes))?;
+                let found = Findings {
+                    sizes: hub.store.wanted(&computer.machine_id)?,
+                    whereabouts: hub.store.whereabouts(&computer.machine_id)?,
+                    more_soon: hub.compares && hub.store.look_closer(),
+                };
+                channel.send(&Reply::Finished(Box::new(found)))?;
                 break;
             }
         }

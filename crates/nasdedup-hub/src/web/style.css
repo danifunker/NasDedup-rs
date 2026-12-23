@@ -59,3 +59,18 @@ button { padding: .4rem .8rem; font: inherit; color: inherit; background: var(--
   border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 main button { background: var(--accent); color: var(--card); border: 0; padding: .5rem 1.25rem; }
 pre { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: .6rem .75rem; overflow-x: auto; }
+.lines { background: var(--card); border: 1px solid var(--line); border-radius: 8px; max-width: 60rem; }
+.lines > div { display: flex; align-items: center; gap: 1rem; padding: .8rem 1rem; border-top: 1px solid var(--line); }
+.lines > div:first-child { border-top: 0; }
+.lines span:first-child { flex: 1; min-width: 0; }
+.lines b { font-weight: 600; }
+.lines small { display: block; color: var(--soft); font-size: .9rem; }
+.lines .n { font-size: 1.1rem; }
+.lines .button { min-width: 5.5rem; text-align: center; }
+.button { display: inline-block; padding: .4rem 1rem; border-radius: 6px; background: var(--accent); color: var(--card); text-decoration: none; }
+.big { font-size: 1.6rem; font-variant-numeric: tabular-nums; margin-left: .35rem; }
+.ticks { margin-bottom: 1rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; max-height: 50vh; overflow-y: auto; }
+.tick { display: flex; align-items: center; gap: .6rem; margin: 0; padding: .55rem .8rem; border-top: 1px solid var(--line); }
+.tick:first-child { border-top: 0; }
+.tick small { color: var(--soft); }
+input[type=checkbox] { display: inline-block; width: 1.05rem; height: 1.05rem; margin: 0; flex: none; accent-color: var(--accent); }

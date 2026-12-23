@@ -19,8 +19,8 @@ services:
       - --compare
       - --confirm
       - --report=/data/report
-      # The web pages, at http://<your NAS>:8421. Open them first and choose a password: nothing
-      # is scanned before that. When a reverse proxy with a certificate is in front of
+      # The web pages, at http://<your NAS>:8421. Open them first: nothing is
+      # scanned until the setup there is done. When a reverse proxy with a certificate is in front of
       # them, add its address: - --url=https://nas.example
       - --web=0.0.0.0:8421
       # Take in the indexes of your other computers. Encrypted, and only for those you let in on

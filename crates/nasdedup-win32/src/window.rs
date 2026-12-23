@@ -1,6 +1,9 @@
 //! The main window: the pages on the left, the open page on the right (its
 //! title, commands and table) and a status line below.
 //!
+//! Or, first of all, one of the simple screens (`draw_screen`): a list of lines, each with at most
+//! one control, and buttons below. Every kind of control is made for each line, and shown as needed.
+//!
 //! No borrow of the controller or the view is held across a call into Windows:
 //! those calls can send messages straight back to [`window_proc`]. While
 //! [`State::draw`] changes controls, `drawing` is set and their notifications
@@ -13,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use nasdedup_controller::app::{
-    AppAction, AppController, AppEffect, Command, Key, Page, View, KEYS,
+    AppAction, AppController, AppEffect, Command, Control, Key, Listing, Page, Screen, View, KEYS,
 };
 use nasdedup_controller::table::Locale;
 use nasdedup_controller::{default_db_path, Controller, Notify};
@@ -21,16 +24,17 @@ use windows::core::{w, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, CreateFontW,
-    CreateRectRgn, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC, GetTextExtentPoint32W,
-    InvalidateRect, RedrawWindow, ReleaseDC, SelectObject, SetBkMode, SetTextColor, SetWindowRgn,
-    TextOutW, UpdateWindow, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DIB_RGB_COLORS, HDC, HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, TRANSPARENT,
+    CreateRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, EndPaint, FillRect, GetDC,
+    GetTextExtentPoint32W, InvalidateRect, RedrawWindow, ReleaseDC, SelectObject, SetBkColor,
+    SetBkMode, SetTextColor, SetWindowRgn, TextOutW, UpdateWindow, ANTIALIASED_QUALITY, BITMAPINFO,
+    BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, HDC, HFONT, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+    TRANSPARENT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{
-    SS_CENTER, SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS,
+    SS_CENTER, SS_ENDELLIPSIS, SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS, SS_RIGHT,
 };
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{
@@ -51,8 +55,17 @@ const ID_LIST: i32 = 101;
 /// Command buttons are numbered from here, in the order of [`COMMANDS`].
 const ID_COMMANDS: i32 = 200;
 
+/// Whatever is pressed on a line of a screen; its field; and the buttons below.
+const ID_LINES: i32 = 300;
+const ID_FIELD: i32 = 400;
+const ID_FOOT: i32 = 410;
+/// As many lines as fit; a longer screen has its last ones cut off.
+const LINES: usize = 14;
+const FOOT: usize = 3;
+
 /// Every command, in tab order.
-const COMMANDS: [Command; 15] = [
+const COMMANDS: [Command; 14] = [
+    Command::Home,
     Command::ScanFolder,
     Command::Stop,
     Command::ScanVolume,
@@ -62,9 +75,7 @@ const COMMANDS: [Command; 15] = [
     Command::ShowProblems,
     Command::FindCopies,
     Command::ConfirmCopies,
-    Command::ConnectHub,
     Command::SyncHub,
-    Command::LeaveHub,
     Command::Refresh,
     Command::Quick,
     Command::FullSpeed,
@@ -113,6 +124,30 @@ struct Fonts {
     title: HFONT,
 }
 
+/// The controls of one line of a screen.
+#[derive(Clone, Copy, Default)]
+struct LineControls {
+    title: HWND,
+    detail: HWND,
+    amount: HWND,
+    push: HWND,
+    tick: HWND,
+    radio: HWND,
+}
+
+impl LineControls {
+    fn all(&self) -> [HWND; 6] {
+        [
+            self.title,
+            self.detail,
+            self.amount,
+            self.push,
+            self.tick,
+            self.radio,
+        ]
+    }
+}
+
 struct State {
     window: HWND,
     nav: HWND,
@@ -126,7 +161,14 @@ struct State {
     app: RefCell<AppController>,
     view: RefCell<Rc<View>>,
     /// The page whose columns the table has now.
-    columns_of: Cell<Option<Page>>,
+    columns_of: Cell<Option<Listing>>,
+    /// The controls of the simple screens.
+    big: HWND,
+    lines: [LineControls; LINES],
+    field: HWND,
+    foot: [HWND; FOOT],
+    /// Where the lines of the screen begin, for what is drawn between them.
+    between: RefCell<Vec<RECT>>,
     drawing: Cell<bool>,
     fonts: Cell<Option<(HFONT, HFONT)>>,
     icons: Cell<HIMAGELIST>,
@@ -192,7 +234,10 @@ pub fn run() -> windows::core::Result<()> {
         state.draw();
         let _ = ShowWindow(window, SW_SHOWDEFAULT);
         let _ = UpdateWindow(window);
-        let _ = SetFocus(Some(state.nav));
+        let _ = SetFocus(Some(match state.view().screen {
+            Some(_) => state.foot[0],
+            None => state.nav,
+        }));
         // No focus boxes until the keyboard is used, as in any window.
         let hide = (UISF_HIDEFOCUS << 16 | UIS_SET) as usize;
         send(window, WM_CHANGEUISTATE, hide, 0);
@@ -230,6 +275,14 @@ fn shortcut(msg: &MSG) -> bool {
     let code = msg.wParam.0 as u16;
     if code == VK_RETURN.0 && focus == state.list {
         state.act(AppAction::Activate);
+        return true;
+    }
+    if code == VK_RETURN.0 && focus == state.field {
+        let view = state.view();
+        let buttons = view.screen.iter().flat_map(|s| &s.buttons);
+        if let Some(at) = buttons.into_iter().position(|b| b.primary) {
+            state.act(AppAction::Press(at));
+        }
         return true;
     }
     let key = match code {
@@ -314,6 +367,13 @@ fn send(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wp)), Some(LPARAM(lp))).0 }
 }
 
+fn text_of(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: reading into a live buffer.
+    unsafe { GetWindowTextW(hwnd, &mut buf) };
+    from_wide(&buf)
+}
+
 fn set_text(hwnd: HWND, text: &str) {
     let mut now = vec![0u16; text.len() + 2];
     // SAFETY: reading into and writing from live buffers. Unchanged text would only flicker.
@@ -350,6 +410,27 @@ impl State {
         let list_style = visible | tab | rows | LVS_OWNERDATA;
         let list = make(w!("SysListView32"), "Report", list_style, ID_LIST)?;
         let empty = make(w!("STATIC"), "", SS_CENTER.0 | SS_NOPREFIX.0, 0)?;
+        let big = make(w!("STATIC"), "", SS_LEFT.0 | SS_NOPREFIX.0, 0)?;
+        let mut lines = [LineControls::default(); LINES];
+        for (i, l) in lines.iter_mut().enumerate() {
+            let id = ID_LINES + i as i32;
+            let plain = SS_LEFT.0 | SS_NOPREFIX.0 | SS_ENDELLIPSIS.0;
+            *l = LineControls {
+                title: make(w!("STATIC"), "", plain, 0)?,
+                detail: make(w!("STATIC"), "", plain, 0)?,
+                amount: make(w!("STATIC"), "", SS_RIGHT.0 | SS_NOPREFIX.0, 0)?,
+                push: make(w!("BUTTON"), "", tab | BS_PUSHBUTTON as u32, id)?,
+                tick: make(w!("BUTTON"), "", tab | BS_CHECKBOX as u32, id)?,
+                radio: make(w!("BUTTON"), "", tab | BS_RADIOBUTTON as u32, id)?,
+            };
+        }
+        let edit = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
+        let field = make(w!("EDIT"), "", edit, ID_FIELD)?;
+        let mut foot = [HWND::default(); FOOT];
+        for (i, button) in foot.iter_mut().enumerate() {
+            let kind = tab | BS_PUSHBUTTON as u32;
+            *button = make(w!("BUTTON"), "", kind, ID_FOOT + i as i32)?;
+        }
         let status = make(w!("STATIC"), "", label | SS_PATHELLIPSIS.0, 0)?;
         let progress = make(w!("msctls_progress32"), "Scanning", PBS_MARQUEE, 0)?;
 
@@ -391,6 +472,11 @@ impl State {
             app: RefCell::new(app),
             view: RefCell::new(view),
             columns_of: Cell::new(None),
+            big,
+            lines,
+            field,
+            foot,
+            between: RefCell::default(),
             drawing: Cell::new(false),
             fonts: Cell::new(None),
             icons: Cell::new(HIMAGELIST::default()),
@@ -442,18 +528,6 @@ impl State {
                     ),
                 },
                 AppEffect::Alert { title, text } => dialogs::alert(window, &title, &text),
-                AppEffect::AskText {
-                    title,
-                    text,
-                    given,
-                    ok,
-                } => {
-                    let line = dialogs::ask_text(window, title, &text, &given, ok);
-                    if gone() {
-                        return;
-                    }
-                    self.act(AppAction::TextGiven(line));
-                }
                 AppEffect::OpenPage(address) => {
                     if !dialogs::open_page(window, &address) {
                         let text = format!("Open it in your browser: {address}");
@@ -495,21 +569,37 @@ impl State {
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_PAINT => self.paint(),
             WM_COMMAND => {
-                let id = (wp.0 & 0xFFFF) as i32 - ID_COMMANDS;
+                let id = (wp.0 & 0xFFFF) as i32;
                 let clicked = wp.0 >> 16 == BN_CLICKED as usize;
-                if let Some(command) = COMMANDS.get(id as usize).filter(|_| clicked) {
-                    self.act(AppAction::Command(*command));
+                if id == ID_FIELD && wp.0 >> 16 == EN_CHANGE as usize && !self.drawing.get() {
+                    self.act(AppAction::Typed(text_of(self.field)));
+                }
+                if !clicked {
+                    return Some(DONE);
+                }
+                let of = |first: i32, many: usize| {
+                    let at = usize::try_from(id - first).ok();
+                    at.filter(|at| *at < many)
+                };
+                if let Some(at) = of(ID_COMMANDS, COMMANDS.len()) {
+                    self.act(AppAction::Command(COMMANDS[at]));
+                } else if let Some(at) = of(ID_LINES, LINES) {
+                    self.act(AppAction::Line(at));
+                } else if let Some(at) = of(ID_FOOT, FOOT) {
+                    self.act(AppAction::Press(at));
                 }
             }
             WM_NOTIFY => return self.notify(lp),
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => return Some(self.control_color(wp, lp)),
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
+                return Some(self.control_color(wp, lp))
+            }
             WM_GETMINMAXINFO => {
                 // SAFETY: the message carries a MINMAXINFO to fill in.
                 let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
                 info.ptMinTrackSize = POINT {
-                    // The Volumes page's buttons, the longest row, in full.
+                    // The longest row of buttons, and the longest screen, in full.
                     x: self.px(980),
-                    y: self.px(420),
+                    y: self.px(600),
                 };
             }
             WM_DPICHANGED => {
@@ -601,17 +691,21 @@ impl State {
         let before = self.view.replace(Rc::clone(&view));
         self.drawing.set(true);
 
-        let page = Page::ALL.iter().position(|p| *p == view.page).unwrap_or(0);
-        self.select(self.nav, Some(page));
-        set_text(self.title, view.page.title());
-        set_text(self.about, view.about);
+        self.draw_screen(view.screen.as_ref());
+        self.show(self.nav, view.screen.is_none());
+        if view.screen.is_none() {
+            let page = Page::ALL.iter().position(|p| *p == view.page).unwrap_or(0);
+            self.select(self.nav, Some(page));
+            set_text(self.title, view.page.title());
+            set_text(self.about, view.about);
+        }
         set_text(self.status, &view.status);
         self.draw_buttons(&view);
 
-        let new_page = self.columns_of.get() != Some(view.page);
+        let new_page = self.columns_of.get() != Some(view.listing);
         if new_page {
             self.draw_columns(&view);
-            self.columns_of.set(Some(view.page));
+            self.columns_of.set(Some(view.listing));
         }
         self.draw_sort_arrow(&view);
         let count = view.table.rows.len();
@@ -629,6 +723,7 @@ impl State {
 
         set_text(self.empty, view.empty);
         // An empty table's lines would run through the message, so it steps aside.
+        let table = view.screen.as_ref().is_none_or(|s| s.table);
         let empty = count == 0 && !view.empty.is_empty();
         // SAFETY: plain focus calls on our own controls.
         unsafe {
@@ -636,19 +731,106 @@ impl State {
                 let _ = SetFocus(Some(self.nav));
             }
         }
-        self.show(self.list, !empty);
-        self.show(self.empty, empty);
+        self.show(self.list, table && !empty);
+        self.show(self.empty, table && empty);
         if before.busy != view.busy || new_page {
             send(self.progress, PBM_SETMARQUEE, view.busy as usize, 0);
         }
         self.show(self.progress, view.busy);
         self.lay_out();
+        self.keep_focus(&view);
         self.drawing.set(false);
+    }
+
+    /// The keyboard must not be left on something that is gone.
+    fn keep_focus(&self, view: &View) {
+        // SAFETY: plain focus calls on our own controls.
+        unsafe {
+            let now = GetFocus();
+            let ours = GetAncestor(now, GA_ROOT) == self.window;
+            if !ours || now == self.window || IsWindowVisible(now).as_bool() {
+                return;
+            }
+            let field = IsWindowVisible(self.field).as_bool();
+            let to = match &view.screen {
+                None => self.nav,
+                Some(_) if field => self.field,
+                Some(s) if s.table => self.list,
+                Some(_) => self.foot[0],
+            };
+            let _ = SetFocus(Some(to));
+        }
+    }
+
+    fn draw_screen(&self, screen: Option<&Screen>) {
+        let none = Screen::default();
+        let s = screen.unwrap_or(&none);
+        if screen.is_some() {
+            set_text(self.title, &s.title);
+            set_text(self.about, &s.about);
+        }
+        set_text(self.big, s.big.as_deref().unwrap_or_default());
+        self.show(self.big, s.big.is_some());
+        let mut field = false;
+        for (i, c) in self.lines.iter().enumerate() {
+            let Some(l) = s.lines.get(i) else {
+                for hwnd in c.all() {
+                    self.show(hwnd, false);
+                }
+                continue;
+            };
+            let boxed = matches!(l.control, Control::Tick(_) | Control::Choice(_));
+            set_text(c.title, &l.title);
+            set_text(c.detail, &l.detail);
+            set_text(c.amount, &l.amount);
+            self.show(c.title, !boxed);
+            self.show(c.detail, !l.detail.is_empty());
+            self.show(c.amount, !l.amount.is_empty());
+            for (hwnd, on) in [
+                (c.push, matches!(l.control, Control::Button(_))),
+                (c.tick, matches!(l.control, Control::Tick(_))),
+                (c.radio, matches!(l.control, Control::Choice(_))),
+            ] {
+                self.show(hwnd, on);
+            }
+            match &l.control {
+                Control::Nothing => {}
+                Control::Button(label) => set_text(c.push, label),
+                Control::Tick(on) | Control::Choice(on) => {
+                    let hwnd = match l.control {
+                        Control::Tick(_) => c.tick,
+                        _ => c.radio,
+                    };
+                    set_text(hwnd, &l.title);
+                    send(hwnd, BM_SETCHECK, *on as usize, 0);
+                }
+                Control::Field(text) => {
+                    field = true;
+                    set_text(self.field, text);
+                }
+            }
+        }
+        self.show(self.field, field);
+        for (i, hwnd) in self.foot.iter().enumerate() {
+            let button = s.buttons.get(i);
+            if let Some(b) = button {
+                set_text(*hwnd, b.label);
+                // SAFETY: a plain change of our own control.
+                let _ = unsafe { EnableWindow(*hwnd, b.enabled) };
+                let style = match b.primary {
+                    true => BS_DEFPUSHBUTTON,
+                    false => BS_PUSHBUTTON,
+                };
+                send(*hwnd, BM_SETSTYLE, style as usize, 1);
+            }
+            self.show(*hwnd, button.is_some());
+        }
     }
 
     fn draw_buttons(&self, view: &View) {
         for (hwnd, command) in self.buttons.iter().zip(COMMANDS) {
-            let button = view.buttons.iter().find(|b| b.command == command);
+            let mut buttons = view.buttons.iter().filter(|_| view.screen.is_none());
+            let button = buttons.find(|b| b.command == command);
             // SAFETY: plain queries and changes on our own controls.
             unsafe {
                 if let Some(b) = button {
@@ -753,7 +935,122 @@ impl State {
 
     /// Where the page starts, to the right of the navigation.
     fn page_left(&self) -> i32 {
-        self.px(196)
+        match self.view().screen {
+            Some(_) => 0,
+            None => self.px(196),
+        }
+    }
+
+    /// The simple screens: a column in the middle, or all of the width for a table.
+    fn lay_out_screen(&self, s: &Screen, width: i32, bottom: i32) {
+        let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            // SAFETY: moving our own control.
+            let _ = unsafe { SetWindowPos(hwnd, None, x, y, w.max(0), h.max(0), flags) };
+        };
+        let gap = self.px(24);
+        let all = width - 2 * gap;
+        let inner = if s.table { all } else { all.min(self.px(760)) };
+        let x = (width - inner) / 2;
+        let top = if s.table { gap } else { self.px(40) };
+        place(self.title, x, top, inner, self.px(34));
+        place(self.about, x, top + self.px(38), inner, self.px(20));
+        let mut y = top + self.px(74);
+        if s.big.is_some() {
+            place(self.big, x, y, inner, self.px(34));
+            y += self.px(46);
+        }
+        let foot = bottom - self.px(50);
+        if s.table {
+            let table = x - self.px(6);
+            place(
+                self.list,
+                table,
+                y,
+                width - table - self.px(8),
+                foot - y - self.px(12),
+            );
+            self.fill_width(&self.view(), width - table - self.px(8));
+            place(self.empty, x, y + self.px(40), inner, self.px(44));
+        }
+        let mut between = Vec::new();
+        // All sizes end at one edge, whether their line has a button or not.
+        let push = self.px(100);
+        let pushes = s
+            .lines
+            .iter()
+            .any(|l| matches!(l.control, Control::Button(_)));
+        let right = x + inner - if pushes { push + self.px(16) } else { 0 };
+        for (l, c) in s.lines.iter().zip(&self.lines) {
+            let boxed = matches!(l.control, Control::Tick(_) | Control::Choice(_));
+            let height = match (l.detail.is_empty(), boxed) {
+                (false, _) => self.px(56),
+                (true, true) => self.px(36),
+                (true, false) => self.px(48),
+            };
+            between.push(RECT {
+                left: x,
+                top: y,
+                right: x + inner,
+                bottom: y + 1,
+            });
+            let row = self.px(20);
+            let text = if l.detail.is_empty() {
+                (height - row) / 2
+            } else {
+                self.px(9)
+            };
+            let amount = self.px(110);
+            let field = self.px(280);
+            let room = match (&l.control, l.amount.is_empty()) {
+                (Control::Field(_), _) => inner - field - self.px(16),
+                (_, false) => right - x - amount - self.px(12),
+                (_, true) => right - x,
+            };
+            place(c.title, x, y + text, room, row);
+            place(c.tick, x, y + text - self.px(2), room, row + self.px(1));
+            place(c.radio, x, y + text - self.px(2), room, row + self.px(1));
+            let indent = if boxed { self.px(20) } else { 0 };
+            place(
+                c.detail,
+                x + indent,
+                y + text + row,
+                room - indent,
+                self.px(20),
+            );
+            place(
+                c.amount,
+                right - amount,
+                y + (height - row) / 2,
+                amount,
+                row,
+            );
+            let h = self.px(30);
+            place(c.push, x + inner - push, y + (height - h) / 2, push, h);
+            if let Control::Field(_) = l.control {
+                let h = self.px(26);
+                place(
+                    self.field,
+                    x + inner - field,
+                    y + (height - h) / 2,
+                    field,
+                    h,
+                );
+            }
+            y += height;
+        }
+        let mut at = x;
+        for (b, hwnd) in s.buttons.iter().zip(self.foot) {
+            let w = (self.text_width(b.label) + self.px(36)).max(self.px(104));
+            let under = if s.table {
+                foot
+            } else {
+                (y + self.px(20)).min(foot)
+            };
+            place(hwnd, at, under, w, self.px(32));
+            at += w + self.px(8);
+        }
+        self.between.replace(between);
     }
 
     fn status_top(&self, height: i32) -> i32 {
@@ -776,6 +1073,25 @@ impl State {
         let (gap, left, bottom) = (self.px(16), self.page_left(), self.status_top(height));
         let inner = width - left - 2 * gap;
 
+        let view = self.view();
+        let bar = self.px(140);
+        let room = if view.busy { bar + 2 * gap } else { gap };
+        let line = bottom + self.px(7);
+        place(self.status, gap, line, width - gap - room, self.px(18));
+        place(
+            self.progress,
+            width - bar - gap,
+            line + self.px(4),
+            bar,
+            self.px(10),
+        );
+        // SAFETY: repainting our own window.
+        let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
+        if let Some(screen) = &view.screen {
+            return self.lay_out_screen(screen, width, bottom);
+        }
+        self.between.borrow_mut().clear();
+
         let nav_width = left - self.px(12);
         place(
             self.nav,
@@ -795,7 +1111,6 @@ impl State {
         place(self.title, left + gap, self.px(12), inner, self.px(34));
         place(self.about, left + gap, self.px(48), inner, self.px(20));
         let mut x = left + gap;
-        let view = self.view();
         for (hwnd, command) in self.buttons.iter().zip(COMMANDS) {
             let Some(button) = view.buttons.iter().find(|b| b.command == command) else {
                 continue;
@@ -822,20 +1137,6 @@ impl State {
             inner,
             self.px(44),
         );
-
-        let bar = self.px(140);
-        let room = if view.busy { bar + 2 * gap } else { gap };
-        let line = bottom + self.px(7);
-        place(self.status, gap, line, width - gap - room, self.px(18));
-        place(
-            self.progress,
-            width - bar - gap,
-            line + self.px(4),
-            bar,
-            self.px(10),
-        );
-        // SAFETY: repainting our own window.
-        let _ = unsafe { InvalidateRect(Some(self.window), None, false) };
     }
 
     /// Let the last column take what is left, when the user has not made the others wider.
@@ -906,6 +1207,11 @@ impl State {
                 theme::window_brush(),
             );
             FillRect(hdc, &page, theme::page_brush());
+            let line = CreateSolidBrush(theme::colors().line);
+            for rc in self.between.borrow().iter() {
+                FillRect(hdc, rc, line);
+            }
+            let _ = DeleteObject(line.into());
             let _ = EndPaint(self.window, &ps);
         }
     }
@@ -913,7 +1219,16 @@ impl State {
     fn control_color(&self, wp: WPARAM, lp: LPARAM) -> LRESULT {
         let hwnd = HWND(lp.0 as _);
         let c = theme::colors();
-        let faint = hwnd == self.about || hwnd == self.empty;
+        if hwnd == self.field {
+            // SAFETY: as below.
+            unsafe {
+                SetTextColor(HDC(wp.0 as _), c.text);
+                SetBkColor(HDC(wp.0 as _), c.window);
+            }
+            return LRESULT(theme::window_brush().0 as isize);
+        }
+        let detail = self.lines.iter().any(|l| l.detail == hwnd);
+        let faint = hwnd == self.about || hwnd == self.empty || detail;
         let on_page = hwnd != self.status;
         // SAFETY: the DC the control handed us for this paint.
         unsafe {
@@ -957,6 +1272,21 @@ impl State {
         for hwnd in labels.into_iter().chain(self.buttons) {
             send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
         }
+        for l in &self.lines {
+            for hwnd in l.all() {
+                send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
+            }
+            theme::button(l.push);
+            theme::tick_box(l.tick);
+            theme::radio(l.radio);
+        }
+        for hwnd in self.foot {
+            send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
+            theme::button(hwnd);
+        }
+        send(self.field, WM_SETFONT, fonts.body.0 as usize, 1);
+        theme::button(self.field);
+        send(self.big, WM_SETFONT, fonts.title.0 as usize, 1);
         send(self.title, WM_SETFONT, fonts.title.0 as usize, 1);
         for (hwnd, command) in self.buttons.iter().zip(COMMANDS) {
             match command {

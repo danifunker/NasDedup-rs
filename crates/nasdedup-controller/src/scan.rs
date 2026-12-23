@@ -6,8 +6,8 @@ use std::sync::Arc;
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
 use nasdedup_core::{
-    platform, run_scan_monitored, scan, siblings, volumes, Db, Rules, ScanMonitor, ScanOptions,
-    ScanReport, Verify,
+    platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules, ScanMonitor,
+    ScanOptions, ScanReport, Verify,
 };
 
 use crate::job::{Job, JobCtx, Notify};
@@ -153,7 +153,9 @@ pub(crate) fn news(r: &ScanReport) -> bool {
 /// Work out anew what takes too long to be worked out for every look at it. The caller holds the
 /// database's lock.
 pub(crate) fn refresh(db: &Path, changed: bool, stopped: &dyn Fn() -> bool) -> Result<(), Failure> {
-    Ok(siblings::refresh(&Db::open(db)?, changed, stopped)?)
+    let db = Db::open(db)?;
+    siblings::refresh(&db, changed, stopped)?;
+    Ok(whereabouts::refresh(&db, changed, stopped)?)
 }
 
 /// The rules a request asks for, or why they cannot be used.
@@ -278,10 +280,9 @@ fn own_folders(req: &ScanRequest) -> Vec<PathBuf> {
     own.filter_map(|f| platform::canonical(f).ok()).collect()
 }
 
-/// The folders directly inside `req.path`, to be scanned each on its own, and what became of those
-/// that were recorded there and no longer are to be: gone, or left out now.
-pub(crate) fn shares(req: &ScanRequest) -> Result<(Vec<PathBuf>, Vec<ScanReport>), Failure> {
-    let rules = rules_of(req)?;
+/// The folders directly inside `req.path` a scan could be made of, but for what is ours or the
+/// system's.
+pub(crate) fn folders_in(req: &ScanRequest) -> Result<Vec<PathBuf>, Failure> {
     let what = format!("listing {}", req.path.display());
     let failed = |e: std::io::Error| Failure::from_io(&e, &what);
     let root = platform::canonical(&req.path).map_err(failed)?;
@@ -293,15 +294,23 @@ pub(crate) fn shares(req: &ScanRequest) -> Result<(Vec<PathBuf>, Vec<ScanReport>
         // Links are never followed; `@` and `#` are how a Synology names what is its own.
         let system = entry.file_name().to_string_lossy().starts_with(['@', '#']);
         let path = entry.path();
-        if entry.file_type().map_err(failed)?.is_dir()
-            && !system
-            && !own.contains(&path)
-            && !rules.is_excluded(&platform::slashed(&path))
-        {
+        if entry.file_type().map_err(failed)?.is_dir() && !system && !own.contains(&path) {
             found.push(path);
         }
     }
     found.sort();
+    Ok(found)
+}
+
+/// Those of [`folders_in`] that are to be scanned, each on its own, and what became of those
+/// that were recorded there and no longer are to be: gone, or left out now.
+pub(crate) fn shares(req: &ScanRequest) -> Result<(Vec<PathBuf>, Vec<ScanReport>), Failure> {
+    let rules = rules_of(req)?;
+    let what = format!("listing {}", req.path.display());
+    let failed = |e: std::io::Error| Failure::from_io(&e, &what);
+    let root = platform::canonical(&req.path).map_err(failed)?;
+    let mut found = folders_in(req)?;
+    found.retain(|path| !rules.is_excluded(&platform::slashed(path)));
     let mut ended = Vec::new();
     if req.db.exists() {
         let mut db = Db::open(&req.db)?;

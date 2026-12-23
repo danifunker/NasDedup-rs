@@ -45,6 +45,8 @@ pub struct Colors {
     /// Behind the page and its table.
     pub page: COLORREF,
     pub text: COLORREF,
+    /// Between the lines of a screen.
+    pub line: COLORREF,
     /// Descriptions, and text that cannot be used now.
     pub faint: COLORREF,
 }
@@ -59,6 +61,7 @@ pub fn colors() -> Colors {
             window: rgb(0x20, 0x20, 0x20),
             page: rgb(0x19, 0x19, 0x19),
             text: rgb(0xf0, 0xf0, 0xf0),
+            line: rgb(0x33, 0x33, 0x33),
             faint: rgb(0xa0, 0xa0, 0xa0),
         };
     }
@@ -68,6 +71,7 @@ pub fn colors() -> Colors {
             window: COLORREF(GetSysColor(COLOR_3DFACE)),
             page: COLORREF(GetSysColor(COLOR_WINDOW)),
             text: COLORREF(GetSysColor(COLOR_WINDOWTEXT)),
+            line: COLORREF(GetSysColor(COLOR_3DFACE)),
             faint: COLORREF(GetSysColor(COLOR_GRAYTEXT)),
         }
     }
@@ -179,9 +183,22 @@ pub fn button(hwnd: HWND) {
 
 /// A tick box: the dark style draws its label black, so in dark mode it is painted here.
 pub fn tick_box(hwnd: HWND) {
+    box_of(hwnd, CHECKBOX);
+}
+
+/// The same for one of several.
+pub fn radio(hwnd: HWND) {
+    box_of(hwnd, RADIO);
+}
+
+/// The parts of a button in the system's theme.
+const RADIO: i32 = 2;
+const CHECKBOX: i32 = 3;
+
+fn box_of(hwnd: HWND, part: i32) {
     button(hwnd);
     // SAFETY: subclassing our own control; doing it again only replaces the same entry.
-    let _ = unsafe { SetWindowSubclass(hwnd, Some(tick_proc), 1, 0) };
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(tick_proc), 1, part as usize) };
 }
 
 /// A list on `background`.
@@ -243,7 +260,7 @@ unsafe extern "system" fn tick_proc(
     wp: WPARAM,
     lp: LPARAM,
     _id: usize,
-    _data: usize,
+    data: usize,
 ) -> LRESULT {
     if dark() && msg == WM_ERASEBKGND {
         return LRESULT(1);
@@ -253,7 +270,7 @@ unsafe extern "system" fn tick_proc(
         // SAFETY: the paint cycle of our own control.
         unsafe {
             let hdc = BeginPaint(hwnd, &mut ps);
-            paint_tick(hwnd, hdc);
+            paint_tick(hwnd, hdc, data as i32);
             let _ = EndPaint(hwnd, &ps);
         }
         return LRESULT(0);
@@ -277,8 +294,7 @@ unsafe extern "system" fn tick_proc(
     result
 }
 
-fn paint_tick(hwnd: HWND, hdc: HDC) {
-    const CHECKBOX: i32 = 3;
+fn paint_tick(hwnd: HWND, hdc: HDC, part: i32) {
     let mut rc = RECT::default();
     // SAFETY: drawing our own control into its paint DC; the theme handle is closed here.
     unsafe {
@@ -296,8 +312,8 @@ fn paint_tick(hwnd: HWND, hdc: HDC) {
         };
         let state_id = look + if ticked { 5 } else { 1 };
         let theme = OpenThemeData(Some(hwnd), w!("Button"));
-        let size = GetThemePartSize(theme, Some(hdc), CHECKBOX, state_id, None, TS_DRAW)
-            .unwrap_or_default();
+        let size =
+            GetThemePartSize(theme, Some(hdc), part, state_id, None, TS_DRAW).unwrap_or_default();
         let top = (rc.bottom - size.cy) / 2;
         let tick = RECT {
             left: 0,
@@ -305,7 +321,7 @@ fn paint_tick(hwnd: HWND, hdc: HDC) {
             right: size.cx,
             bottom: top + size.cy,
         };
-        let _ = DrawThemeBackground(theme, hdc, CHECKBOX, state_id, &tick, None);
+        let _ = DrawThemeBackground(theme, hdc, part, state_id, &tick, None);
         let _ = CloseThemeData(theme);
 
         let mut label = [0u16; 128];

@@ -206,6 +206,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 ## Milestone 7 - console and shells (read-only) and reports
 
+- [x] **The simple face** (the user's decision, 2026-12-23): a short setup on the hub's pages (password, shared folders and time, computers) and in the app (NAS or not, approval, folders), then one screen that sorts files by where their other copies are: on the hub, twice on this computer, on another computer, nowhere else. The detailed pages are behind **Advanced**, unchanged. *(`core/src/whereabouts.rs`, `controller/src/app/home.rs`; `each_file_of_a_computer_is_in_one_group_by_where_its_copies_are`, `the_setup_leads_to_a_home_screen_that_says_where_the_copies_are`, `a_scan_is_started_and_planned_from_the_pages`; by hand with the Windows app)*
 - [x] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only. *(`nasdedup-hub serve --web`, which also starts and plans the hub's own scans; `tests/web.rs`, and `docker/hub/try-compose.sh` in CI. A first version: the desktop app's pages, over one machine's index)*
 - [ ] Native desktop apps, one per system, over one shared `AppController` (`nasdedup-controller::app`). They hold no logic, so what one can do they all can.
   - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*

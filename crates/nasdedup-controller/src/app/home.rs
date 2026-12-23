@@ -1,0 +1,950 @@
+//! The app's everyday face: a short setup, then one screen that says where else the files of this
+//! computer are. The pages of `app` are behind its Advanced button.
+//!
+//! A shell draws a [`Screen`] from top to bottom without knowing which one it is, and reports a
+//! press by its place. What was chosen is in `app.json` beside the database.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use nasdedup_core::platform;
+use serde::{Deserialize, Serialize};
+
+use super::{counted, left, native, right, text, AppController, AppEffect, Listing, Question};
+use crate::link::LinkAction;
+use crate::table::{format_size, Cell, Row, Table};
+use crate::{local_time_at, paths, Also, Found, Group, PathNaming, PathStyle, Tally, Whereabouts};
+
+const DAY: i64 = 24 * 60 * 60;
+
+/// How often a hub that is still comparing is asked again.
+const PATIENCE: u32 = 60;
+
+/// One screen, whichever it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Screen {
+    pub title: String,
+    pub about: String,
+    /// Shown large, such as the number to compare.
+    pub big: Option<String>,
+    pub lines: Vec<Line>,
+    /// The view's table is part of it.
+    pub table: bool,
+    /// Below everything; at most one is what most people want next.
+    pub buttons: Vec<Press>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub title: String,
+    pub detail: String,
+    /// On the right, such as a size.
+    pub amount: String,
+    pub control: Control,
+    pub act: Option<Act>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Control {
+    Nothing,
+    Button(&'static str),
+    /// A tick box with the line's title.
+    Tick(bool),
+    /// One of several, with the line's title.
+    Choice(bool),
+    /// A line of text, and what is in it.
+    Field(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Press {
+    pub label: &'static str,
+    pub enabled: bool,
+    pub primary: bool,
+    pub act: Act,
+}
+
+/// What a press does. The web pages make addresses of those they have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    WantHub(bool),
+    Connect,
+    GiveUp,
+    OpenPage,
+    Folder(usize),
+    AddFolder,
+    ChooseFolders,
+    Start,
+    CheckNow,
+    Stop,
+    /// A computer's ID, and which of its files.
+    Review(String, Group),
+    /// What is on two computers and not on the hub.
+    Between,
+    Computers,
+    AskForHub,
+    LeaveHub,
+    CheckOnOpen,
+    Thorough,
+    FullSpeed,
+    Settings,
+    Advanced,
+    Home,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Step {
+    Hub,
+    LetIn,
+    Folders,
+    Home,
+    Review(Group),
+    Settings,
+}
+
+/// What the user chose.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct Choices {
+    /// The setup was finished once.
+    done: bool,
+    folders: Vec<PathBuf>,
+    /// Read files in full, instead of a little of those that may be copies.
+    thorough: bool,
+    full_speed: bool,
+    on_open: bool,
+    last_check: Option<i64>,
+}
+
+impl Default for Choices {
+    fn default() -> Self {
+        Choices {
+            done: false,
+            folders: Vec::new(),
+            thorough: false,
+            full_speed: false,
+            on_open: true,
+            last_check: None,
+        }
+    }
+}
+
+pub(super) struct Offer {
+    path: PathBuf,
+    title: String,
+    detail: String,
+    ticked: bool,
+    /// It cannot be chosen.
+    closed: bool,
+}
+
+pub(super) struct Home {
+    pub(super) step: Step,
+    pub(super) advanced: bool,
+    choices: Choices,
+    want_hub: bool,
+    address: String,
+    pub(super) offers: Vec<Offer>,
+    /// Folders this check has still to scan; `None` when none runs.
+    left: Option<Vec<PathBuf>>,
+    /// A check is due since the last one is a day old.
+    due: bool,
+    /// The user stopped waiting for the hub, so its end is no news.
+    pub(super) gave_up: bool,
+    /// The hub is asked again in a while, and how often that was done.
+    pub(super) soon: bool,
+    asked: u32,
+}
+
+fn file(db: &Path) -> PathBuf {
+    db.with_file_name("app.json")
+}
+
+fn now() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs() as i64)
+}
+
+impl Home {
+    pub(super) fn new(db: &Path, viewer: bool) -> Self {
+        // The app's own file, not one of the user's.
+        #[allow(clippy::disallowed_methods)]
+        let kept = std::fs::read(file(db)).ok().filter(|_| !viewer);
+        let kept = kept.and_then(|t| serde_json::from_slice::<Choices>(&t).ok());
+        let choices = kept.unwrap_or_default();
+        let old = choices.last_check.is_none_or(|at| now() - at > DAY);
+        Home {
+            step: if choices.done { Step::Home } else { Step::Hub },
+            advanced: viewer,
+            due: choices.done && choices.on_open && old,
+            choices,
+            want_hub: true,
+            address: String::new(),
+            offers: Vec::new(),
+            left: None,
+            gave_up: false,
+            soon: false,
+            asked: 0,
+        }
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.left.is_some()
+    }
+}
+
+fn line(title: impl Into<String>, detail: impl Into<String>) -> Line {
+    Line {
+        title: title.into(),
+        detail: detail.into(),
+        amount: String::new(),
+        control: Control::Nothing,
+        act: None,
+    }
+}
+
+impl Line {
+    fn with(self, control: Control, act: Act) -> Self {
+        Line {
+            control,
+            act: Some(act),
+            ..self
+        }
+    }
+
+    fn size(self, tally: &Tally) -> Self {
+        Line {
+            amount: format_size(tally.bytes),
+            ..self
+        }
+    }
+}
+
+fn press(label: &'static str, act: Act) -> Press {
+    Press {
+        label,
+        enabled: true,
+        primary: false,
+        act,
+    }
+}
+
+fn first(label: &'static str, act: Act) -> Press {
+    Press {
+        primary: true,
+        ..press(label, act)
+    }
+}
+
+/// How many files, and how much of it is not certain.
+fn detail(what: &str, tally: &Tally) -> String {
+    let mut out = format!("{what}{}", counted(tally.files, "file"));
+    if tally.alike_bytes == tally.bytes && tally.bytes > 0 {
+        out.push_str(". They look the same, and were not read in full");
+    } else if tally.alike_bytes > 0 {
+        let alike = format_size(tally.alike_bytes);
+        out.push_str(&format!(". {alike} of it only looks the same"));
+    }
+    out
+}
+
+/// A group on the computer it is about: its name, and what it means.
+fn group_words(group: Group) -> (&'static str, &'static str) {
+    match group {
+        Group::OnHub => (
+            "Already on your NAS",
+            "These files are on this computer and on your NAS. The ones here may not be needed.",
+        ),
+        Group::Twice => (
+            "More than once on this computer",
+            "Extra copies on the same drive. One of each is not listed: it is the one that would stay.",
+        ),
+        Group::OtherDrive => (
+            "On two drives of this computer",
+            "Each drive has one. One of them may be your backup, so look before you decide.",
+        ),
+        Group::Elsewhere => (
+            "On another computer, but not on your NAS",
+            "You may want to put one copy on the NAS.",
+        ),
+        Group::Only => (
+            "Only on this computer",
+            "No other copy was found, so these may not be backed up.",
+        ),
+    }
+}
+
+/// The same for the hub's own files.
+fn hub_words(group: Group) -> (&'static str, &'static str) {
+    match group {
+        Group::Twice => ("More than once on the NAS", group_words(group).1),
+        Group::OtherDrive => ("On two volumes of the NAS", group_words(group).1),
+        Group::Elsewhere => ("On the NAS and on a computer", ""),
+        Group::Only => ("Only on the NAS", "No other copy was found."),
+        Group::OnHub => ("On the NAS", ""),
+    }
+}
+
+impl AppController {
+    // --- drawing ----------------------------------------------------------
+
+    /// The screen to show, unless the user is at the detailed pages.
+    pub(super) fn screen(&self) -> Option<Screen> {
+        if self.home.advanced {
+            return None;
+        }
+        Some(match self.home.step {
+            Step::Hub => self.hub_screen(),
+            Step::LetIn => self.let_in_screen(),
+            Step::Folders => self.folders_screen(),
+            Step::Home => self.home_screen(),
+            Step::Review(group) => self.review_screen(group),
+            Step::Settings => self.settings_screen(),
+        })
+    }
+
+    fn hub_screen(&self) -> Screen {
+        let yes = self.home.want_hub;
+        let mut lines =
+            vec![line("Yes, connect to it", "").with(Control::Choice(yes), Act::WantHub(true))];
+        if yes {
+            let field = Control::Field(self.home.address.clone());
+            lines.push(Line {
+                control: field,
+                ..line(
+                    "Its name or address",
+                    "Such as nas.local. Add :PORT if it is not 8425.",
+                )
+            });
+        }
+        lines.push(
+            line("No, only check this computer", "You can connect later.")
+                .with(Control::Choice(!yes), Act::WantHub(false)),
+        );
+        let mut next = first("Continue", Act::Connect);
+        next.enabled = !self.working();
+        let mut buttons = vec![next];
+        if self.home.choices.done {
+            buttons.push(press("Back", Act::Settings));
+        }
+        Screen {
+            title: "Do you have a NAS with NasDedup on it?".into(),
+            about: "It compares this computer with your NAS and your other computers.".into(),
+            lines,
+            buttons,
+            ..Screen::default()
+        }
+    }
+
+    fn let_in_screen(&self) -> Screen {
+        let page = self.link.approval().map(|a| a.page.clone());
+        Screen {
+            title: "Approve this computer on your NAS".into(),
+            about: "Open the page, sign in, and press Approve if it shows this number.".into(),
+            big: self.link.approval().map(|a| a.number.clone()),
+            lines: vec![line(
+                page.unwrap_or_default(),
+                "This computer waits up to 15 minutes.",
+            )],
+            buttons: vec![
+                first("Open the page", Act::OpenPage),
+                press("Cancel", Act::GiveUp),
+            ],
+            ..Screen::default()
+        }
+    }
+
+    fn folders_screen(&self) -> Screen {
+        let offers = self.home.offers.iter().enumerate();
+        let lines = offers.map(|(i, o)| match o.closed {
+            true => line(o.title.clone(), o.detail.clone()),
+            false => line(o.title.clone(), o.detail.clone())
+                .with(Control::Tick(o.ticked), Act::Folder(i)),
+        });
+        let mut start = first("Start", Act::Start);
+        start.enabled = !self.working() && self.home.offers.iter().any(|o| o.ticked);
+        let mut buttons = vec![start, press("Add a folder...", Act::AddFolder)];
+        if self.home.choices.done {
+            buttons.push(press("Back", Act::Settings));
+        }
+        Screen {
+            title: "What should it check?".into(),
+            about: "Files are only read, never changed.".into(),
+            lines: lines.collect(),
+            buttons,
+            ..Screen::default()
+        }
+    }
+
+    fn home_screen(&self) -> Screen {
+        let known = self.data.known.own();
+        let none = Whereabouts::default();
+        let own = known.unwrap_or(&none);
+        let of = |g| own.part(g).tally;
+        let could = of(Group::OnHub).bytes + of(Group::Twice).bytes;
+        let checked = self.home.choices.last_check;
+        let working = self.working();
+        let title = match (checked.is_some() && known.is_some(), could) {
+            _ if working && self.home.checking() => "Checking this computer".to_string(),
+            (false, _) => "This computer was not checked yet".to_string(),
+            (true, 0) => "No extra copies were found on this computer".to_string(),
+            (true, could) => {
+                format!(
+                    "Up to {} on this computer could be freed",
+                    format_size(could)
+                )
+            }
+        };
+        let mut about = match checked {
+            Some(at) => format!("Last checked {}.", local_time_at(at)),
+            None => "Press Check now to begin.".to_string(),
+        };
+        if self.home.soon {
+            about.push_str(" Your NAS is still comparing. This updates by itself.");
+        } else if self.home.choices.on_open && checked.is_some() {
+            about.push_str(" Checks again when you open this app, once a day.");
+        }
+        let mut lines = Vec::new();
+        if checked.is_some() && known.is_some() {
+            for group in Group::ALL {
+                let tally = of(group);
+                if group == Group::OnHub && self.hub.is_none() && tally.files == 0 {
+                    lines.push(
+                        line(
+                            "Already on your NAS?",
+                            "Connect to find out which of these files are there too.",
+                        )
+                        .with(Control::Button("Connect"), Act::AskForHub),
+                    );
+                    continue;
+                }
+                let always = matches!(group, Group::OnHub | Group::Twice);
+                if tally.files == 0 && !always {
+                    continue;
+                }
+                let one = line(group_words(group).0, detail("", &tally)).size(&tally);
+                lines.push(match tally.files {
+                    0 => one,
+                    _ => one.with(
+                        Control::Button("Review"),
+                        Act::Review(own.machine_id.clone(), group),
+                    ),
+                });
+            }
+            if own.not_known.files > 0 {
+                let files = detail("Same size as another file: ", &own.not_known);
+                lines.push(line("Not compared yet", files).size(&own.not_known));
+            }
+        }
+        let main = match working {
+            true => press("Stop", Act::Stop),
+            false => first("Check now", Act::CheckNow),
+        };
+        Screen {
+            title,
+            about,
+            lines,
+            buttons: vec![
+                main,
+                press("Settings", Act::Settings),
+                press("Advanced", Act::Advanced),
+            ],
+            ..Screen::default()
+        }
+    }
+
+    fn review_screen(&self, group: Group) -> Screen {
+        let (title, about) = group_words(group);
+        Screen {
+            title: title.into(),
+            about: format!("{about} Nothing is deleted from here."),
+            table: true,
+            buttons: vec![first("Back", Act::Home)],
+            ..Screen::default()
+        }
+    }
+
+    fn settings_screen(&self) -> Screen {
+        let c = &self.home.choices;
+        let idle = !self.working();
+        let hub = match &self.hub {
+            Some(address) => line("Your NAS", format!("Connected to {address}"))
+                .with(Control::Button("Disconnect"), Act::LeaveHub),
+            None => {
+                line("Your NAS", "Not connected").with(Control::Button("Connect"), Act::AskForHub)
+            }
+        };
+        let folders: Vec<String> = c.folders.iter().map(|f| f.display().to_string()).collect();
+        let mut lines = vec![
+            hub,
+            line("What it checks", folders.join("; "))
+                .with(Control::Button("Change"), Act::ChooseFolders),
+            line("Check again when I open this app, once a day", "")
+                .with(Control::Tick(c.on_open), Act::CheckOnOpen),
+            line(
+                "Read files in full, to be certain they are the same",
+                "Takes much longer.",
+            )
+            .with(Control::Tick(c.thorough), Act::Thorough),
+            line(
+                "Work at full speed",
+                "Other programs may become slower meanwhile.",
+            )
+            .with(Control::Tick(c.full_speed), Act::FullSpeed),
+        ];
+        if !idle {
+            // What runs now goes on as it began.
+            lines.truncate(2);
+            for l in &mut lines {
+                (l.control, l.act) = (Control::Nothing, None);
+            }
+        }
+        Screen {
+            title: "Settings".into(),
+            lines,
+            buttons: vec![first("Back", Act::Home), press("Advanced", Act::Advanced)],
+            ..Screen::default()
+        }
+    }
+
+    /// What the hub's first page says of the hub and all computers.
+    pub fn hub_overview(&self) -> Vec<Line> {
+        let all = &self.data.known.overview;
+        let Some(own) = all.of(&all.own) else {
+            return Vec::new();
+        };
+        let mut lines = Vec::new();
+        for group in [Group::Twice, Group::OtherDrive] {
+            let tally = own.part(group).tally;
+            if tally.files == 0 && group != Group::Twice {
+                continue;
+            }
+            let one = line(hub_words(group).0, detail("", &tally)).size(&tally);
+            let act = Act::Review(own.machine_id.clone(), group);
+            lines.push(match tally.files {
+                0 => one,
+                _ => one.with(Control::Button("Review"), act),
+            });
+        }
+        let others = || all.computers.iter().filter(|c| c.machine_id != all.own);
+        for c in others() {
+            let tally = c.part(Group::OnHub).tally;
+            let title = format!("On the NAS and on {}", c.hostname);
+            let one = line(title, detail("", &tally)).size(&tally);
+            let act = Act::Review(c.machine_id.clone(), Group::OnHub);
+            lines.push(match tally.files {
+                0 => one,
+                _ => one.with(Control::Button("Review"), act),
+            });
+        }
+        if all.between.files > 0 {
+            let title = "On two computers, but not on the NAS";
+            let one = line(title, detail("", &all.between)).size(&all.between);
+            lines.push(one.with(Control::Button("Review"), Act::Between));
+        }
+        let computers = match others().count() {
+            0 => "None is connected yet".to_string(),
+            n => format!("{} connected", counted(n as u64, "computer")),
+        };
+        let label = if others().next().is_none() {
+            "Add"
+        } else {
+            "Manage"
+        };
+        lines.push(line("Your computers", computers).with(Control::Button(label), Act::Computers));
+        if own.not_known.files > 0 {
+            let files = detail("Same size as another file: ", &own.not_known);
+            lines.push(line("Not compared yet", files).size(&own.not_known));
+        }
+        lines
+    }
+
+    /// One group of a computer, for the hub's pages: its name, what it means, and the table.
+    pub fn hub_review(&self, computer: &str, group: Group) -> Option<(String, String, Table)> {
+        let all = &self.data.known.overview;
+        let c = all.of(computer)?;
+        let (title, about) = if c.machine_id == all.own {
+            let (title, about) = hub_words(group);
+            (title.to_string(), about.to_string())
+        } else {
+            let about = "These files are on that computer and on the NAS.";
+            (format!("On the NAS and on {}", c.hostname), about.into())
+        };
+        let table = self.found_table(group, c.part(group).found.iter());
+        Some((title, about, table))
+    }
+
+    /// What is on two computers and not on the hub, each pair once.
+    pub fn hub_between(&self) -> Table {
+        let mut said = HashSet::new();
+        let mut rows = Vec::new();
+        for c in &self.data.known.overview.computers {
+            for f in &c.part(Group::Elsewhere).found {
+                let Some(also) = &f.also else { continue };
+                let mut pair = [
+                    (f.volume_id.as_str(), f.path.as_str()),
+                    (also.volume_id.as_str(), also.path.as_str()),
+                ];
+                pair.sort_unstable();
+                if said.insert(pair) {
+                    rows.push(f);
+                }
+            }
+        }
+        rows.sort_by_key(|f| std::cmp::Reverse(f.tally.bytes));
+        self.found_table(Group::Elsewhere, rows.into_iter())
+    }
+
+    pub(super) fn review_table(&self, group: Group) -> Table {
+        let found = self.data.known.own().map(|o| o.part(group).found.iter());
+        self.found_table(group, found.unwrap_or_default())
+    }
+
+    fn found_table<'a>(&self, group: Group, found: impl Iterator<Item = &'a Found>) -> Table {
+        let row = |f: &Found| {
+            let mut cells = vec![
+                text(self.whole(&f.volume_id, &f.path)),
+                Cell::Count(f.tally.files),
+                Cell::Size(Some(f.tally.bytes)),
+            ];
+            if let Some(also) = &f.also {
+                cells.push(text(match f.tally.alike_bytes {
+                    0 => "Same contents",
+                    n if n == f.tally.bytes => "Looks the same",
+                    _ => "Partly certain",
+                }));
+                cells.push(text(self.also(also)));
+            }
+            let also = f.also.as_ref();
+            let there = also.map(|a| format!("{}/{}", a.volume_id, a.path));
+            Row {
+                key: format!("{}/{}|{}", f.volume_id, f.path, there.unwrap_or_default()),
+                cells,
+            }
+        };
+        let mut columns = vec![
+            left("Folder or file", 62),
+            right("Files", 8),
+            right("Size", 11),
+        ];
+        if group != Group::Only {
+            columns.push(left("How sure", 16));
+            columns.push(left("Also in", 62));
+        }
+        Table {
+            columns,
+            rows: found.map(row).collect(),
+        }
+    }
+
+    /// A path with its drive in front, where that is known.
+    fn whole(&self, volume: &str, path: &str) -> String {
+        let v = self.volume(volume).filter(|v| v.computer.is_none());
+        v.and_then(|v| paths::elsewhere(v, path))
+            .unwrap_or_else(|| self.place(volume, path))
+    }
+
+    /// Where another copy is, as somebody at this computer would open it.
+    fn also(&self, a: &Also) -> String {
+        if a.computer.is_none() || self.volume(&a.volume_id).is_some() {
+            return self.whole(&a.volume_id, &a.path);
+        }
+        let host = self.hub.as_deref().unwrap_or_default();
+        let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+        let naming = PathNaming {
+            style: match cfg!(windows) {
+                true => PathStyle::Windows,
+                false => PathStyle::Smb,
+            },
+            server: host.to_string(),
+        };
+        if let Some(path) = paths::named(&naming, None, &a.path) {
+            return path;
+        }
+        let whole = a.mount_point.as_deref();
+        let whole = whole.and_then(|m| paths::whole(m, a.filesystem.as_deref(), &a.path));
+        let whole = whole.unwrap_or_else(|| a.path.clone());
+        format!("{whole} on {}", a.computer.as_deref().unwrap_or_default())
+    }
+
+    // --- doing ------------------------------------------------------------
+
+    fn save(&self) -> Vec<AppEffect> {
+        let kept = serde_json::to_vec_pretty(&self.home.choices).map_err(std::io::Error::from);
+        let kept = kept.and_then(|t| nasdedup_link::write_private(&file(&self.db), &t));
+        match kept {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![AppEffect::Alert {
+                title: "Your choices could not be stored".into(),
+                text: e.to_string(),
+            }],
+        }
+    }
+
+    pub(super) fn typed(&mut self, address: String) {
+        self.home.address = address;
+    }
+
+    /// Something on the screen was pressed.
+    pub(super) fn press(&mut self, act: Act) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        match act {
+            Act::WantHub(yes) => self.home.want_hub = yes,
+            Act::Connect if !self.home.want_hub => self.ask_for_folders(),
+            Act::Connect if self.home.address.trim().is_empty() => out.push(AppEffect::Alert {
+                title: "What is your NAS called?".into(),
+                text: "Enter its name or address, such as nas.local.".into(),
+            }),
+            Act::Connect => {
+                self.home.gave_up = false;
+                let address = self.home.address.clone();
+                out.extend(self.talk(LinkAction::Pair { address }));
+            }
+            Act::GiveUp => {
+                self.home.gave_up = true;
+                self.stop();
+                self.home.step = Step::Hub;
+            }
+            Act::OpenPage => {
+                out.extend(
+                    self.link
+                        .approval()
+                        .map(|a| AppEffect::OpenPage(a.page.clone())),
+                );
+            }
+            Act::Folder(i) => {
+                if let Some(o) = self.home.offers.get_mut(i) {
+                    o.ticked = !o.ticked;
+                }
+            }
+            Act::AddFolder => out.push(AppEffect::PickFolder {
+                title: "Choose a folder to check",
+            }),
+            Act::ChooseFolders => self.ask_for_folders(),
+            Act::Start => {
+                self.home.choices.folders = chosen(&self.home.offers);
+                self.home.choices.done = true;
+                self.home.step = Step::Home;
+                out.extend(self.save());
+                out.extend(self.check());
+            }
+            Act::CheckNow => out.extend(self.check()),
+            Act::Stop => self.stop(),
+            Act::Review(_, group) => self.home.step = Step::Review(group),
+            Act::AskForHub => self.home.step = Step::Hub,
+            Act::LeaveHub => {
+                let hub = self.hub.clone().unwrap_or_default();
+                let text = format!(
+                    "This computer sends nothing to {hub} any more. What it sent stays there until \
+                     it is cleared on the Computers page there."
+                );
+                let choices = vec!["Disconnect", "Cancel"];
+                let title = "Disconnect from your NAS?";
+                out.extend(self.ask_user(Question::LeaveHub, title, text, choices, 1));
+            }
+            Act::CheckOnOpen => {
+                self.home.choices.on_open = !self.home.choices.on_open;
+                out.extend(self.save());
+            }
+            Act::Thorough => {
+                self.home.choices.thorough = !self.home.choices.thorough;
+                out.extend(self.save());
+            }
+            Act::FullSpeed => {
+                self.home.choices.full_speed = !self.home.choices.full_speed;
+                out.extend(self.save());
+            }
+            Act::Settings => self.home.step = Step::Settings,
+            Act::Advanced => self.home.advanced = true,
+            Act::Home => {
+                self.home.advanced = false;
+                self.home.step = match self.home.choices.done {
+                    true => Step::Home,
+                    false => Step::Hub,
+                };
+            }
+            // Those are pages of the hub.
+            Act::Between | Act::Computers => {}
+        }
+        out.push(AppEffect::Redraw);
+        out
+    }
+
+    /// The hub let this computer in, or it had one already.
+    pub(super) fn let_in(&mut self) {
+        if self.home.choices.done {
+            self.home.step = Step::Home;
+        } else {
+            self.ask_for_folders();
+        }
+    }
+
+    fn ask_for_folders(&mut self) {
+        self.home.offers = offers(&self.home.choices);
+        self.home.step = Step::Folders;
+    }
+
+    /// A folder picked on the setup's screen.
+    pub(super) fn folder_added(&mut self, path: PathBuf) -> Vec<AppEffect> {
+        if let Some(cloud) = cloud_of(&path) {
+            return vec![AppEffect::Alert {
+                title: format!("This folder is kept in {cloud}"),
+                text: "Such folders are left out for now: some of their files are only online, \
+                       and reading them would download them."
+                    .into(),
+            }];
+        }
+        match self.home.offers.iter_mut().find(|o| o.path == path) {
+            Some(o) => o.ticked = !o.closed,
+            None => self.home.offers.push(Offer {
+                title: path.display().to_string(),
+                path,
+                detail: String::new(),
+                ticked: true,
+                closed: false,
+            }),
+        }
+        vec![AppEffect::Redraw]
+    }
+
+    /// Look at all chosen folders again, then compare, then ask the hub.
+    fn check(&mut self) -> Vec<AppEffect> {
+        if self.working() {
+            return Vec::new();
+        }
+        let mut folders = self.home.choices.folders.clone();
+        folders.reverse();
+        self.home.left = Some(folders);
+        self.home.asked = 0;
+        self.next_folder()
+    }
+
+    /// The check is due, now that the app is open.
+    pub(super) fn check_if_due(&mut self) -> Vec<AppEffect> {
+        match std::mem::take(&mut self.home.due) {
+            true => self.check(),
+            false => Vec::new(),
+        }
+    }
+
+    pub(super) fn next_folder(&mut self) -> Vec<AppEffect> {
+        let Some(left) = &mut self.home.left else {
+            return Vec::new();
+        };
+        match left.pop() {
+            Some(folder) => {
+                let quick = !self.home.choices.thorough;
+                // Files that are only online are never read, and neither is the rest of those folders.
+                let clouds = platform::sync_roots().into_iter().map(|r| r.path);
+                self.scan_with(
+                    folder,
+                    quick,
+                    self.home.choices.full_speed,
+                    clouds.collect(),
+                )
+            }
+            None => self.start_compare(false),
+        }
+    }
+
+    /// Stopped by the user: what was done is kept, and it does not count as a check.
+    pub(super) fn check_stopped(&mut self) {
+        self.home.left = None;
+    }
+
+    pub(super) fn check_done(&mut self) -> Vec<AppEffect> {
+        self.home.left = None;
+        self.home.choices.last_check = Some(now());
+        let mut out = self.save();
+        out.extend(self.sync());
+        out
+    }
+
+    /// The hub answered; ask again in a while if it is still at it.
+    pub(super) fn hub_answered(&mut self, more_soon: bool) {
+        self.home.soon = more_soon && self.home.asked < PATIENCE && !self.closing;
+        if self.home.soon {
+            self.home.asked += 1;
+            use crate::Controller;
+            self.link.apply(LinkAction::SyncSoon);
+        }
+    }
+
+    pub(super) fn listing(&self) -> Listing {
+        match self.home.step {
+            Step::Review(group) if !self.home.advanced => Listing::Review(group),
+            _ => Listing::Page(self.page),
+        }
+    }
+}
+
+/// The cloud a folder is kept in, if any.
+fn cloud_of(path: &Path) -> Option<String> {
+    let path = platform::slashed(path);
+    let mut roots = platform::sync_roots().into_iter();
+    let root = roots.find(|r| platform::is_within(&r.path, &path))?;
+    Some(root.provider)
+}
+
+/// The folders people keep their files in, the whole drive, and those chosen before.
+fn offers(choices: &Choices) -> Vec<Offer> {
+    let usual = [
+        ("Pictures", dirs::picture_dir()),
+        ("Documents", dirs::document_dir()),
+        ("Downloads", dirs::download_dir()),
+        ("Desktop", dirs::desktop_dir()),
+        ("Music", dirs::audio_dir()),
+        ("Videos", dirs::video_dir()),
+    ];
+    let home = dirs::home_dir();
+    let drive = home.as_deref().and_then(|h| h.ancestors().last());
+    let mut out: Vec<Offer> = Vec::new();
+    let was = |path: &Path| choices.folders.iter().any(|f| f == path);
+    for (title, path) in usual {
+        let Some(path) = path.filter(|p| p.is_dir()) else {
+            continue;
+        };
+        let cloud = cloud_of(&path);
+        out.push(Offer {
+            title: title.into(),
+            ticked: cloud.is_none() && (!choices.done || was(&path)),
+            closed: cloud.is_some(),
+            detail: cloud.map_or(String::new(), |c| format!("Kept in {c}, left out for now.")),
+            path,
+        });
+    }
+    if let Some(drive) = drive {
+        out.push(Offer {
+            title: match cfg!(windows) {
+                true => format!("All of drive {}", native(&drive.display().to_string())),
+                false => "Everything on this computer".into(),
+            },
+            detail: "Takes longer.".into(),
+            ticked: was(drive),
+            closed: false,
+            path: drive.to_path_buf(),
+        });
+    }
+    for path in &choices.folders {
+        if !out.iter().any(|o| o.path == *path) {
+            out.push(Offer {
+                title: path.display().to_string(),
+                detail: String::new(),
+                ticked: true,
+                closed: false,
+                path: path.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// The ticked folders without those inside another.
+fn chosen(offers: &[Offer]) -> Vec<PathBuf> {
+    let ticked = || offers.iter().filter(|o| o.ticked);
+    let inside = |o: &Offer| ticked().any(|a| a.path != o.path && o.path.starts_with(&a.path));
+    ticked()
+        .filter(|o| !inside(o))
+        .map(|o| o.path.clone())
+        .collect()
+}

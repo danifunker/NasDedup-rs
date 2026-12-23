@@ -15,15 +15,15 @@ You need Container Manager (from Package Center) or Portainer, and a NAS with an
    ```bash
    mkdir -p /volume1/docker/nasdedup-hub/data
    ```
-2. Open `compose.yml` from this folder in a text editor and check what is left out: see below. If your shares are not on `/volume1` (File Station shows it under Properties), change that everywhere in the file.
+2. Open `compose.yml` from this folder in a text editor. If your shares are not on `/volume1` (File Station shows it under Properties), change that everywhere in the file.
 3. Start it. The image, with the program in it, is downloaded from `ghcr.io/danifunker/nasdedup-hub`.
    - **Portainer:** **Stacks**, **Add stack**, **Web editor**. Name it `nasdedup-hub` and paste `compose.yml`.
    - **Container Manager:** copy `compose.yml` into `docker/nasdedup-hub`. Then **Project**, **Create**, name it `nasdedup-hub` and choose that folder. No web portal is needed.
-4. Open `http://<your NAS>:8420` and choose a password. The first round starts then. The page **Scan** and the container's log show what it does.
+4. Open `http://<your NAS>:8420`. It asks for a password, then which shared folders to check and when, and shows how to add your computers. The first round starts once the folders are chosen; **Settings** and the container's log show what it does.
 
 ## The web pages
 
-They are at `http://<your NAS>:8420`. The first visit asks you to choose a password, and **nothing is scanned until you have**. Do it right after the start: whoever comes first chooses. A browser then stays signed in for a year, or until it has not been used for 90 days.
+They are at `http://<your NAS>:8420`. The first visit asks you to choose a password, and **nothing is scanned until you have and the folders are chosen**. Do it right after the start: whoever comes first chooses. A browser then stays signed in for a year, or until it has not been used for 90 days.
 
 Forgot it? In a terminal on the NAS, or in Portainer under the container's **Console** without the first four words:
 
@@ -33,7 +33,7 @@ sudo docker exec nasdedup-hub nasdedup-hub reset-password
 
 That prints a new password and signs every browser out. `nasdedup-hub sign-out` only signs them out, for when a device is lost.
 
-On the page **Scan** you start a scan, stop one, see how far it is, and choose the time it starts every day, or that it starts only when you ask. What you choose there goes before `--at` in `compose.yml`.
+On the page **Settings** you start a check, stop one, see how far it is, and choose the time it starts every day, or that it starts only when you ask. The shared folders are changed there too, and the detailed pages are behind **Advanced**. What you choose there goes before `--at` in `compose.yml`.
 
 Paths can be shown as you would type them on the NAS itself, on Windows, a Mac or Linux: **Show paths as**, above each table. Click a duplicate to see all of them at once. The NAS's name in them is its own, from `/etc/hostname`, with `.local` behind it; `--nas-name=...` in the command sets another.
 
@@ -43,9 +43,9 @@ Nothing on them changes your files. They speak plain HTTP, so what crosses your 
 
 Each computer scans its own files and sends the hub what it found: names, sizes, dates and checksums, never what is in a file. Copies on two computers are then found, also when the NAS has none.
 
-1. In the NasDedup app on the computer, scan a folder, press **Connect to hub** on the Volumes page and enter the name of your NAS, such as `nas.local`. On the command line: `nasdedup hub pair nas.local`.
-2. It shows a link to the hub's **Computers** page and a number. Open the page, check that it shows the same number, and press **Let it in**. The computer waits for 15 minutes.
-3. The app then sends its index, and after each scan what changed. On the command line that is `nasdedup hub sync`; `nasdedup service` does it after every round.
+1. Start the NasDedup app on the computer and say that you have a NAS. Enter its name, such as `nas.local`. On the command line: `nasdedup hub pair nas.local`.
+2. It shows a link to the hub's **Computers** page and a number. Open the page, check that it shows the same number, and press **Approve**. The computer waits for 15 minutes.
+3. Choose the folders to check. The app then says which of its files are on the NAS already, twice on the computer, on another computer, or nowhere else. On the command line, `nasdedup hub sync` sends what changed and `nasdedup show whereabouts` sums it up; `nasdedup service` syncs after every round.
 
 The connection is encrypted and uses port 8425. **Clear** on the same page forgets a computer and deletes everything it sent; nothing on the computer changes. Network drives are not sent: the NAS lists its own files. Each computer has its own database in the data folder (`computers/`).
 
@@ -77,13 +77,13 @@ To leave out more, add lines to `compose.yml`:
 - --exclude=homes/*/cache            # this folder in everybody's home
 ```
 
-Upper and lower case count. Put a line with a space in its name in quotes: `- "--exclude=/volume1/Time Machine"`. Two are there from the start: `Time Machine` and `ActiveBackupforBusiness` hold backups in pieces of their programs' own, where a "duplicate" is nothing you could remove. Take the line away to have them scanned.
+Upper and lower case count. Put a line with a space in its name in quotes: `- "--exclude=/volume1/Time Machine"`. Folders that are named like backups, such as `Time Machine` and `ActiveBackupforBusiness`, are not ticked on the setup page: they hold backups in pieces of their own, which take long to read and say little.
 
 A change counts from the next round; stop and start the project to apply it. What is left out from then on also leaves the report. No file is touched.
 
 ## What it does
 
-- The first round starts once a password is set and runs until it is finished, however long that takes. No second round starts meanwhile; nightly times that pass are skipped.
+- The first round starts once the setup on the web pages is done and runs until it is finished, however long that takes. No second round starts meanwhile; nightly times that pass are skipped.
 - Later rounds start at the time in `--at` and only look for what changed.
 - If the NAS restarts in the middle, the round starts again when it is back. What was recorded is kept, so that goes faster.
 - It reads names, sizes and dates, and then three small pieces of the files that have the same size as another. To make sure of likely copies it can read them in full: see `--confirm` in `compose.yml`. With `--until` it begins no further file after that time, but finishes those it is reading, which can take hours for very large ones. A round that is not that far before then leaves this step to the next night.
@@ -114,7 +114,7 @@ nasdedup-hub show errors 1
    ```bash
    mkdir -p /volume1/docker/nasdedup-hub-test/data
    ```
-3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and the first visit there sets its password and starts the scan.
+3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and the first visit there does the setup and starts the scan.
 
 It is done within minutes. `README.txt` among the files says which copies the report must name. To run it again from nothing, stop it and empty that `data` folder.
 

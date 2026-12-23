@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 use nasdedup_core::compare::{compare, CompareOptions};
-use nasdedup_core::sync::{self, Hello, Reply, Say, Sent, Welcome};
-use nasdedup_core::{db, platform, Db, ScanMonitor};
+use nasdedup_core::sync::{self, Findings, Hello, Reply, Say, Sent, Welcome};
+use nasdedup_core::{db, platform, whereabouts, Db, ScanMonitor};
 use nasdedup_link::{connect, pair, write_private, Channel, DeviceKey, Secret, PORT};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,9 @@ use crate::{lock, Controller, Failure, FailureKind};
 /// How long the hub may take to answer: it may be storing a large batch, or be asleep.
 const PATIENCE: Duration = Duration::from_secs(300);
 const REACH: Duration = Duration::from_secs(20);
+
+/// How long until a hub that is still comparing is asked again.
+const SOON: Duration = Duration::from_secs(20);
 
 /// What the agent keeps about its hub.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +65,8 @@ pub enum LinkAction {
     Sync {
         compare: bool,
     },
+    /// The same in a little while, since the hub has more to say then.
+    SyncSoon,
     /// Which hub this computer has.
     Status,
     /// Forget the hub. It keeps what it has until it is told to forget too.
@@ -87,6 +92,8 @@ pub struct SyncReport {
     pub anew: bool,
     /// Files that were sampled or read since the hub has some of the same size.
     pub sampled: u64,
+    /// The hub still compares files of its own: asked again soon, it may know more.
+    pub more_soon: bool,
 }
 
 /// The hub waits for somebody to let this computer in.
@@ -192,6 +199,17 @@ fn act(
         LinkAction::Sync { compare } => {
             let _alone = lock(db)?;
             LinkEffect::Synced(sync_now(db, version, compare, &|| ctx.cancelled())?)
+        }
+        LinkAction::SyncSoon => {
+            let until = std::time::Instant::now() + SOON;
+            while std::time::Instant::now() < until {
+                if ctx.cancelled() {
+                    return Ok(LinkEffect::Status(status(hub_of(db)?)));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _alone = lock(db)?;
+            LinkEffect::Synced(sync_now(db, version, false, &|| ctx.cancelled())?)
         }
         LinkAction::Status | LinkAction::Cancel => LinkEffect::Status(status(hub_of(db)?)),
         LinkAction::Leave => {
@@ -343,7 +361,7 @@ pub(crate) fn sync_now(
         Failure::new(FailureKind::BadRequest, text.to_string())
     })?;
     let mut db = Db::open(path)?;
-    let (first, sizes) = once(&mut db, &hub, version, stopped)?;
+    let (first, found) = once(&mut db, &hub, version, stopped)?;
     let mut report = SyncReport {
         address: hub.address.clone(),
         folders: first.folders,
@@ -352,8 +370,9 @@ pub(crate) fn sync_now(
         refused: first.refused,
         anew: first.anew,
         sampled: 0,
+        more_soon: found.more_soon,
     };
-    if and_compare && !sizes.is_empty() && !stopped() {
+    if and_compare && !found.sizes.is_empty() && !stopped() {
         let options = CompareOptions {
             low_priority: true,
             ..CompareOptions::default()
@@ -361,9 +380,10 @@ pub(crate) fn sync_now(
         let done = compare(&mut db, &options, &Until(stopped))?;
         report.sampled = done.sampled + done.hashed;
         if report.sampled > 0 && !stopped() {
-            let (more, _) = once(&mut db, &hub, version, stopped)?;
+            let (more, found) = once(&mut db, &hub, version, stopped)?;
             report.folders += more.folders;
             report.entries += more.entries;
+            report.more_soon = found.more_soon;
         }
     }
     Ok(report)
@@ -383,7 +403,7 @@ fn once(
     hub: &Hub,
     version: &str,
     stopped: &dyn Fn() -> bool,
-) -> anyhow::Result<(Sent, Vec<u64>)> {
+) -> anyhow::Result<(Sent, Findings)> {
     let mut channel = connect(reach(&hub.address)?, &hub.public, &hub.key)?;
     channel.send(&Hello {
         protocol: sync::PROTOCOL,
@@ -401,13 +421,16 @@ fn once(
     let mut deliver = |batch| match ask(&mut channel, &Say::Batch(batch))? {
         Reply::Done(done) => Ok(done),
         Reply::Failed(why) => bail!("the hub could not store it: {why}"),
-        Reply::Wanted(_) => bail!("the hub answered something else"),
+        Reply::Finished(_) => bail!("the hub answered something else"),
     };
     let sent = sync::send(db, &index, received, &mut deliver, stopped)?;
     match ask(&mut channel, &Say::Finished)? {
-        Reply::Wanted(sizes) => {
-            sync::want(db, &sizes)?;
-            Ok((sent, sizes))
+        Reply::Finished(found) => {
+            sync::want(db, &found.sizes)?;
+            if let Some(known) = &found.whereabouts {
+                whereabouts::keep_answer(db, known)?;
+            }
+            Ok((sent, *found))
         }
         Reply::Failed(why) => bail!("the hub failed: {why}"),
         Reply::Done(_) => bail!("the hub answered something else"),

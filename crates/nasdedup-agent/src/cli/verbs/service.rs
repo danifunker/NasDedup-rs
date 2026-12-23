@@ -1,7 +1,7 @@
 //! `nasdedup service --path DIR ... --at HH:MM` - scan on a schedule. On the machine that
 //! runs the hub, `nasdedup-hub serve` does the same with the same options.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -118,6 +118,26 @@ pub struct What {
     pub after_round: Option<AfterRound>,
 }
 
+/// How a round scans one folder.
+pub fn request_for(path: PathBuf, db: &Path, own: &[PathBuf], args: &ScheduleArgs) -> ScanRequest {
+    ScanRequest {
+        path,
+        db: db.to_path_buf(),
+        rules: args
+            .rules
+            .clone()
+            .map_or(RulesChoice::Builtin, RulesChoice::File),
+        exclude: args.exclude.clone(),
+        own_folders: own.to_vec(),
+        verify: Verify::None,
+        threads: 0,
+        full_speed: args.full_speed,
+        quick: args.quick,
+        volume_id: None,
+        agent_version: env!("APP_VERSION").to_string(),
+    }
+}
+
 pub fn run_schedule(
     globals: &GlobalFlags,
     what: What,
@@ -126,22 +146,7 @@ pub fn run_schedule(
     control: Option<Arc<Control>>,
 ) -> Result<i32> {
     let db = globals.db_path();
-    let scan = |path: PathBuf| ScanRequest {
-        path,
-        db: db.clone(),
-        rules: args
-            .rules
-            .clone()
-            .map_or(RulesChoice::Builtin, RulesChoice::File),
-        exclude: args.exclude.clone(),
-        own_folders: what.own_folders.clone(),
-        verify: Verify::None,
-        threads: 0,
-        full_speed: args.full_speed,
-        quick: args.quick,
-        volume_id: None,
-        agent_version: env!("APP_VERSION").to_string(),
-    };
+    let scan = |path: PathBuf| request_for(path, &db, &what.own_folders, &args);
     let request = ServiceRequest {
         scans: what.paths.iter().cloned().map(scan).collect(),
         shares: what.shares.iter().cloned().map(scan).collect(),

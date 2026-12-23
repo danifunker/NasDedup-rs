@@ -116,6 +116,7 @@ pub fn take(db: &mut Db, machine: &str, batch: &Batch) -> Result<Done> {
     let (done, changed) = (taker.done, taker.changed);
     if changed {
         crate::siblings::outdated(&tx)?;
+        crate::whereabouts::outdated(&tx)?;
     }
     tx.execute(
         "INSERT INTO senders (machine_id, received, last_sync) VALUES (?1, ?2, ?3)

@@ -100,8 +100,10 @@ fn set_password(tmp: &Path, password: &str) {
     assert!(child.wait().unwrap().success());
 }
 
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 13] = [
     "/",
+    "/figures",
+    "/between",
     "/volumes",
     "/space",
     "/usage",
@@ -206,6 +208,18 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
         assert!(answer.contains("default-src 'none'"));
         assert!(!answer.contains("<script"));
     }
+    // The first page says it in a line, and leads to the files.
+    let first = web.ask("GET /", &[&cookie], "");
+    assert!(first.contains("More than once on the NAS"), "{first}");
+    let at = first
+        .find("/review?of=")
+        .unwrap_or_else(|| panic!("{first}"));
+    let link = first[at..].split('"').next().unwrap().replace("&amp;", "&");
+    let files = web.ask(&format!("GET {link}"), &[&cookie], "");
+    assert_eq!(status(&files), "200", "{files}");
+    assert!(files.contains("R&amp;D &amp;lt;i&amp;gt;.bin"), "{files}");
+    let odd = web.ask("GET /review?of=x&group=twice", &[&cookie], "");
+    assert_eq!(status(&odd), "404");
     let copies = web.ask("GET /duplicates?sort=1&down=1", &[&cookie], "");
     assert!(copies.contains("R&amp;D &amp;lt;i&amp;gt;.bin"), "{copies}");
     let at = copies.find("/duplicates/places?of=").unwrap();
@@ -231,7 +245,7 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert_eq!(status(&web.ask("POST /paths", &[], "style=mac")), "404");
 
     // This one scans nothing, so nothing takes an order; and signing out ends it.
-    assert_eq!(status(&web.ask("GET /scan", &[&cookie], "")), "404");
+    assert_eq!(status(&web.ask("GET /settings", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("POST /scan/start", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("POST /scans", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("DELETE /scans", &[&cookie], "")), "405");
@@ -245,6 +259,11 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     let tmp = tempfile::tempdir().unwrap();
     let share = tmp.path().join("shares/Media");
     fs::create_dir_all(&share).unwrap();
+    for other in ["Old", "Time Machine"] {
+        let other = tmp.path().join("shares").join(other);
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("other.txt"), "other").unwrap();
+    }
     fs::write(share.join("a.txt"), "a").unwrap();
     let web = Web::run(
         hub(tmp.path())
@@ -259,22 +278,71 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(!tmp.path().join("data/nas-agent.db").exists());
     let cookie = set_up(&web, "correct+horse");
+    // Nor before the folders are chosen, which is where every page leads until then.
+    let page = web.ask("GET /", &[&cookie], "");
+    assert!(page.contains("Location: /setup/folders"), "{page}");
+    let page = web.ask("GET /setup/folders", &[&cookie], "");
+    let ticks: Vec<&str> = page.split("name=\"folder\"").skip(1).collect();
+    let ticked = |name: &str| {
+        let line = ticks.iter().find(|t| t.contains(&format!("<span>{name}<")));
+        line.unwrap_or_else(|| panic!("{name} in {page}"))
+            .split("<span>")
+            .next()
+            .unwrap()
+            .contains("checked")
+    };
+    assert!(ticked("Media") && ticked("Old") && !ticked("Time Machine"));
+    std::thread::sleep(std::time::Duration::from_millis(1000));
+    assert!(!tmp.path().join("data/nas-agent.db").exists());
+    let folder = |name: &str| {
+        let line = ticks
+            .iter()
+            .find(|t| t.contains(&format!("<span>{name}<")))
+            .unwrap();
+        let path = line
+            .split("value=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        format!(
+            "folder={}",
+            path.replace(':', "%3A")
+                .replace('/', "%2F")
+                .replace(' ', "+")
+        )
+    };
+    let choose = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
+    assert_eq!(
+        status(&choose("/setup/folders", "at=02%3A00")),
+        "400",
+        "none chosen"
+    );
+    let form = format!("{}&at=02%3A00", folder("Media"));
+    assert_eq!(
+        status(&web.ask("POST /setup/folders", &[], &form)),
+        "404",
+        "a stranger"
+    );
+    assert!(choose("/setup/folders", &form).contains("Location: /\r\n"));
     // The page, once it says so.
     let wait_for = |what: &str, times: usize| {
         for _ in 0..600 {
-            let page = web.ask("GET /scan", &[&cookie], "");
+            let page = web.ask("GET /settings", &[&cookie], "");
             if page.matches(what).count() >= times {
                 return page;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        panic!("{what}: {}", web.ask("GET /scan", &[&cookie], ""));
+        panic!("{what}: {}", web.ask("GET /settings", &[&cookie], ""));
     };
     // What a round found is on the pages as soon as it has ended.
     wait_for("the next round starts", 1);
     let page = wait_for("Nothing is running", 1);
     let scans = web.ask("GET /scans", &[&cookie], "");
-    assert!(scans.contains("Finished"), "{scans}");
+    assert_eq!(scans.matches("Finished").count(), 1, "only Media: {scans}");
+    assert!(page.contains("Left out: Old, Time Machine"), "{page}");
     assert!(page.contains("Every day at 02:00"), "{page}");
 
     let order = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
@@ -283,13 +351,13 @@ fn a_scan_is_started_and_planned_from_the_pages() {
         "400"
     );
     let changed = order("/scan/schedule", "when=daily&at=03%3A15");
-    assert!(changed.contains("Location: /scan\r\n"), "{changed}");
+    assert!(changed.contains("Location: /settings\r\n"), "{changed}");
     assert!(web
-        .ask("GET /scan", &[&cookie], "")
+        .ask("GET /settings", &[&cookie], "")
         .contains("Every day at 03:15"));
     order("/scan/schedule", "when=asked&at=03%3A15");
-    let page = web.ask("GET /scan", &[&cookie], "");
-    assert!(page.contains("Only when you press Scan now"), "{page}");
+    let page = web.ask("GET /settings", &[&cookie], "");
+    assert!(page.contains("Only when you press Check now"), "{page}");
 
     let before = page.matches("1 new, 0 changed").count();
     assert_eq!(before, 1, "{page}");
@@ -300,7 +368,7 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     let scans = web.ask("GET /scans", &[&cookie], "");
     assert_eq!(scans.matches("Finished").count(), 2, "{scans}");
     assert!(printed(hub(tmp.path()).arg("sign-out")).contains("signed out: 1"));
-    assert_eq!(status(&web.ask("GET /scan", &[&cookie], "")), "303");
+    assert_eq!(status(&web.ask("GET /settings", &[&cookie], "")), "303");
 }
 
 #[test]

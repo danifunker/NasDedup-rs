@@ -1,14 +1,14 @@
-//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|siblings|computers|contents|rules|version}` - read-only views of the agent's database.
+//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|siblings|computers|whereabouts|contents|rules|version}` - read-only views of the agent's database.
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
-use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
+use nasdedup_controller::show::{Known, ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SenderRow,
-    SiblingReport, Side, SpaceReport, Standing, UsageRow, VolumeStatus,
+    ExtractedRow, FlagRow, Group, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow,
+    SenderRow, SiblingReport, Side, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -85,6 +85,9 @@ pub enum ShowCommand {
     },
     /// On a hub: list the computers that send their index here, and when they last did.
     Computers,
+    /// Sum up where else the files of each computer are: on the hub, twice on one drive, on another
+    /// computer, or nowhere. With --format json also the largest folders of each group.
+    Whereabouts,
     /// List what is inside an archive, inner archives included. Without FILE,
     /// list every archive that has been opened, those listed only in part first.
     Contents {
@@ -115,6 +118,7 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowCommand::Extracted => ShowAction::Extracted,
         ShowCommand::Siblings { limit } => ShowAction::Siblings { limit },
         ShowCommand::Computers => ShowAction::Computers,
+        ShowCommand::Whereabouts => ShowAction::Whereabouts,
         ShowCommand::Contents { file: None } => ShowAction::Containers,
         ShowCommand::Contents { file: Some(file) } => ShowAction::Contents { file },
         ShowCommand::Rules => ShowAction::Rules,
@@ -147,6 +151,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Siblings(r) => print_siblings(&r),
         ShowEffect::Computers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Computers(rows) => print_computers(&rows),
+        ShowEffect::Whereabouts(known) if json => emit_envelope(&known, exit::SUCCESS)?,
+        ShowEffect::Whereabouts(known) => print_whereabouts(&known),
         ShowEffect::Containers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Containers(rows) => print_containers(&rows),
         ShowEffect::Contents(c) if json => emit_envelope(&c, exit::SUCCESS)?,
@@ -158,6 +164,47 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Failed(failure) => return Err(exit::from_failure(failure)),
     }
     Ok(exit::SUCCESS)
+}
+
+fn print_whereabouts(known: &Known) {
+    let from_hub = known.from_hub.iter();
+    let own = known.overview.computers.iter();
+    let own = own.filter(|c| {
+        known
+            .from_hub
+            .as_ref()
+            .is_none_or(|h| h.machine_id != c.machine_id)
+    });
+    for c in from_hub.chain(own) {
+        println!("{}", c.hostname);
+        for group in Group::ALL {
+            let what = match group {
+                Group::OnHub => "also on the hub",
+                Group::Twice => "again on the same drive",
+                Group::OtherDrive => "again on another drive",
+                Group::Elsewhere => "also on another computer",
+                Group::Only => "nowhere else",
+            };
+            print_tally(what, &c.part(group).tally);
+        }
+        print_tally("not compared", &c.not_known);
+    }
+    if known.overview.between.files > 0 {
+        println!("On two computers, not on the hub");
+        print_tally("each once", &known.overview.between);
+    }
+}
+
+fn print_tally(what: &str, t: &Tally) {
+    let alike = match t.alike_bytes {
+        0 => String::new(),
+        n => format!(", {} of it only alike", format_size(n)),
+    };
+    println!(
+        "  {what:<26} {} files, {}{alike}",
+        t.files,
+        format_size(t.bytes)
+    );
 }
 
 fn print_version(v: &VersionInfo) {

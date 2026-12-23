@@ -29,15 +29,16 @@ use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
+use crate::whereabouts::Whereabouts;
 
 pub use incoming::{abandon, purge, senders, take, wanted, welcome, SenderRow};
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// In the hub's combined index: which of the machines is the hub itself.
-const OWN: &str = "own_machine";
+pub(crate) const OWN: &str = "own_machine";
 
 /// Bring what changed in one machine's index into the combined one. `own` says that it is the
 /// hub's own, whose marks count for all.
@@ -115,9 +116,20 @@ pub enum Say {
 pub enum Reply {
     /// The batch is stored, and is not needed again.
     Done(Done),
-    /// To [`Say::Finished`]: sizes of which the hub knows files elsewhere.
-    Wanted(Vec<u64>),
+    /// To [`Say::Finished`].
+    Finished(Box<Findings>),
     Failed(String),
+}
+
+/// What the hub knows once it has all of an agent's index.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Findings {
+    /// Sizes of which it has files elsewhere: the agent samples its own of them.
+    pub sizes: Vec<u64>,
+    /// Where else that computer's files are. It names nothing the computer has no copy of.
+    pub whereabouts: Option<Whereabouts>,
+    /// It still compares files of its own, so there may be more to say soon.
+    pub more_soon: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

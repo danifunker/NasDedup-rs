@@ -33,6 +33,7 @@ mod store;
 pub mod sync;
 mod tree;
 pub mod volumes;
+pub mod whereabouts;
 
 pub use db::Db;
 pub use handler::Registry;

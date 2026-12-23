@@ -150,6 +150,7 @@ fn a_computer_is_let_in_sends_its_index_and_is_cleared_out_again() {
 
     let form = "password=only+for+this+test&again=only+for+this+test";
     let answer = hub.page("POST /setup", "", form);
+    assert!(answer.contains("Location: /setup/computers"), "{answer}");
     let set = answer.lines().find_map(|l| l.strip_prefix("Set-Cookie: "));
     let cookie = set.unwrap().split(';').next().unwrap();
     // What the page says of the computer that waits, and the answer to it.
@@ -157,7 +158,7 @@ fn a_computer_is_let_in_sends_its_index_and_is_cleared_out_again() {
         assert_eq!(a.page, format!("http://{}/computers", hub.web));
         let page = hub.page("GET /computers", cookie, "");
         assert!(page.contains(&a.number), "{} in {page}", a.number);
-        assert!(hub.page("GET /", cookie, "").contains("asks to be let in"));
+        assert!(hub.page("GET /", cookie, "").contains("wants to connect"));
         let of = page.split("name=\"of\" value=\"").nth(1).unwrap();
         let of = format!("of={}", of.split('"').next().unwrap());
         // Nobody who is not signed in decides.

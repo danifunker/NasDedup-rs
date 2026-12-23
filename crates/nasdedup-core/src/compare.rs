@@ -98,6 +98,14 @@ enum Done {
     Stopped,
 }
 
+/// Files to sample: `?2` is the size up to which a hashed one needs none.
+const TO_SAMPLE: &str = "(e.size IN (SELECT size FROM wanted_sizes) OR e.size IN (
+         SELECT size FROM entries
+         WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL
+         GROUP BY size HAVING COUNT(*) > 1 AND COUNT(content_hash) < COUNT(*)))
+       AND (e.size > ?2 OR e.content_hash IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.entry_id = e.entry_id)";
+
 pub fn compare(
     db: &mut Db,
     opts: &CompareOptions,
@@ -115,15 +123,7 @@ pub fn compare(
     // Files of a size where not all are hashed yet. Those that are take part too: their samples
     // are what the others are compared with. A small hashed file needs none. The hub asks for more
     // sizes, those it has on other machines.
-    let jobs = jobs(
-        db,
-        "(e.size IN (SELECT size FROM wanted_sizes) OR e.size IN (SELECT size FROM entries
-             WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL
-             GROUP BY size HAVING COUNT(*) > 1 AND COUNT(content_hash) < COUNT(*)))
-           AND (e.size > ?2 OR e.content_hash IS NULL)
-           AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.entry_id = e.entry_id)",
-        opts.min_size.max(1),
-    )?;
+    let jobs = jobs(db, TO_SAMPLE, opts.min_size.max(1))?;
     run.report.candidates = jobs.len() as u64;
     let mut going = run.all(db, &jobs, false)?;
     if opts.confirm && going {
@@ -134,7 +134,15 @@ pub fn compare(
     run.report.unconfirmed = left.len() as u64;
     run.report.unconfirmed_bytes = left.iter().map(|j| j.size).sum();
     run.report.completed = going;
+    if run.report.sampled + run.report.hashed > 0 {
+        crate::whereabouts::outdated(&db.conn)?;
+    }
     Ok(run.report)
+}
+
+/// Whether [`compare`] would have files to sample.
+pub fn left_to_sample(db: &Db) -> Result<bool> {
+    Ok(!jobs(db, TO_SAMPLE, 1)?.is_empty())
 }
 
 /// How many files are likely copies that were not read in full, and their size.

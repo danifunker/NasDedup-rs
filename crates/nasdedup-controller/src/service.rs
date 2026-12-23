@@ -49,7 +49,7 @@ const DAY: i64 = 24 * 60 * 60;
 const TICK: Duration = Duration::from_millis(500);
 
 /// Where the end of the last round is kept in the database, in seconds by the clock on the wall.
-const LAST_ROUND: &str = "service_last_round";
+pub(crate) const LAST_ROUND: &str = "service_last_round";
 
 /// A time of day, in seconds since midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +362,7 @@ impl<'a> Service<'a> {
         }
         let held = || self.req.control.as_ref().is_some_and(|c| c.held());
         if held() {
-            self.say("nothing is scanned until a password is set on the web pages".into());
+            self.say("nothing is scanned until the setup on the web pages is done".into());
             while held() && !self.ctx.cancelled() {
                 std::thread::sleep(TICK);
             }
@@ -492,7 +492,11 @@ impl<'a> Service<'a> {
         let mut noted: Vec<String> = Vec::new();
         let mut scans = self.req.scans.clone();
         let mut changed = false;
+        let left_out = self.req.control.as_ref().map(|c| c.left_out());
         for all in &self.req.shares {
+            let mut all = all.clone();
+            all.exclude.extend(left_out.iter().flatten().cloned());
+            let all = &all;
             match shares(all) {
                 Ok((found, ended)) => {
                     if found.is_empty() {

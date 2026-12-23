@@ -53,6 +53,7 @@ pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::sync::SenderRow;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
+pub use nasdedup_core::whereabouts::{Also, Found, Group, Overview, Tally, Whereabouts};
 
 /// The shape every controller shares.
 pub trait Controller {

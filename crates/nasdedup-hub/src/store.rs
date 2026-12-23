@@ -9,20 +9,30 @@
 //!   as long as there are other computers, and else the hub's own index.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::db::WorkLock;
-use nasdedup_core::{siblings, sync, Db};
+use nasdedup_core::whereabouts::Whereabouts;
+use nasdedup_core::{siblings, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
 
+#[derive(Clone)]
 pub struct Store {
     own: PathBuf,
     all: PathBuf,
     computers: PathBuf,
+    /// The hub's own files are being compared with a computer's.
+    looking: Arc<AtomicBool>,
 }
+
+struct Unwatched;
+impl ScanMonitor for Unwatched {}
 
 /// Whether an error means that the file itself is no good any more.
 fn is_damaged(e: &anyhow::Error) -> bool {
@@ -53,6 +63,7 @@ impl Store {
             computers: own.with_file_name("computers"),
             own,
             all,
+            looking: Arc::default(),
         }
     }
 
@@ -168,7 +179,57 @@ impl Store {
                 log::warn!("a computer's index was left out: {e:#}");
             }
         }
-        siblings::refresh(&all, false, &|| false)
+        siblings::refresh(&all, false, &|| false)?;
+        whereabouts::refresh(&all, false, &|| false)
+    }
+
+    /// Where else the files of a computer are.
+    pub fn whereabouts(&self, machine: &str) -> Result<Option<Whereabouts>> {
+        let all = whereabouts::overview(&Db::open(&self.all)?)?;
+        Ok(all.of(machine).cloned())
+    }
+
+    /// Sample those of the hub's own files a computer has some of the same size of, on a thread
+    /// of its own. Without it the user would only see them after the next round. Says whether
+    /// it is at it; a scan that runs does the same at its end.
+    pub fn look_closer(&self) -> bool {
+        if self.looking.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let store = self.clone();
+        let look = move || {
+            let more = store.sample_own().and_then(|more| match more {
+                true => store.combine(),
+                false => Ok(()),
+            });
+            store.looking.store(false, Ordering::Release);
+            if let Err(e) = more {
+                log::warn!("the hub's own files were not compared: {e:#}");
+            }
+        };
+        match self.left_to_sample() {
+            Ok(true) if std::thread::Builder::new().spawn(look).is_ok() => return true,
+            Ok(_) => {}
+            Err(e) => log::warn!("what is left to compare is not known: {e:#}"),
+        }
+        self.looking.store(false, Ordering::Release);
+        false
+    }
+
+    fn left_to_sample(&self) -> Result<bool> {
+        Ok(self.own.exists() && nasdedup_core::compare::left_to_sample(&Db::open(&self.own)?)?)
+    }
+
+    fn sample_own(&self) -> Result<bool> {
+        let Some(_alone) = WorkLock::take(&self.own)? else {
+            return Ok(false);
+        };
+        let options = CompareOptions {
+            low_priority: true,
+            ..CompareOptions::default()
+        };
+        let done = compare(&mut Db::open(&self.own)?, &options, &Unwatched)?;
+        Ok(done.sampled + done.hashed > 0)
     }
 
     /// The sizes to ask a computer about.
@@ -185,7 +246,10 @@ impl Store {
             return delete(&self.all);
         }
         if self.all.exists() {
-            sync::purge(&mut Db::open(&self.all)?, machine)?;
+            let mut all = Db::open(&self.all)?;
+            sync::purge(&mut all, machine)?;
+            siblings::refresh(&all, true, &|| false)?;
+            whereabouts::refresh(&all, true, &|| false)?;
         }
         Ok(())
     }

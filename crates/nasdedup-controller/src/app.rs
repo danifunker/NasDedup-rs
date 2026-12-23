@@ -7,8 +7,13 @@
 //! order, which commands are enabled and what a key does all come from here.
 //! The app is read-only for scanned files, as everything is before phase 3.
 //!
+//! The user meets the short setup and the home screen first ([`Screen`], in `home`); the pages here
+//! are behind Advanced.
+//!
 //! [`AppController::viewer`] is the same app with nothing to press: the web
 //! console, which shows the index and sees none of the disks.
+
+mod home;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,16 +25,19 @@ use crate::compare::{CompareAction, CompareController, CompareEffect};
 use crate::link::{LinkAction, LinkController, LinkEffect};
 use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
-use crate::show::{ShowAction, ShowController, ShowEffect};
+use crate::show::{Known, ShowAction, ShowController, ShowEffect};
+
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
-    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, PathNaming,
+    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, Mark, Notify, PathNaming,
     PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow,
     SenderRow, SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify,
     VolumeFigures, VolumeState, VolumeStatus,
 };
+pub use home::{Act, Control, Line, Press, Screen};
+use home::{Home, Step};
 
 /// How many past scans the app lists.
 const SCANS_SHOWN: u32 = 500;
@@ -68,14 +76,14 @@ impl Page {
 
     pub fn title(self) -> &'static str {
         match self {
-            Page::Volumes => "Volumes",
+            Page::Volumes => "Drives",
             Page::Space => "Space",
             Page::Usage => "Usage",
             Page::Folders => "Large folders",
             Page::Duplicates => "Duplicates",
             Page::Reference => "On the reference",
             Page::Extracted => "Unpacked archives",
-            Page::Siblings => "Siblings",
+            Page::Siblings => "Nearly the same",
             Page::Scans => "Scans",
             Page::Problems => "Problems",
         }
@@ -93,7 +101,7 @@ impl Page {
                 "Files and folders that are there more than once. Copies on another volume may be backups."
             }
             Page::Reference => {
-                "What a reference volume has already. Mark one, such as your NAS, on the Volumes page."
+                "What a reference volume has already. Mark one, such as your NAS, on the Drives page."
             }
             Page::Extracted => "Archives and compressed disc images whose contents all lie on disk as well.",
             Page::Siblings => {
@@ -137,10 +145,9 @@ pub enum Command {
     FindCopies,
     /// Read the likely copies in full.
     ConfirmCopies,
-    /// Join the hub on a NAS, which compares all computers.
-    ConnectHub,
     SyncHub,
-    LeaveHub,
+    /// Leave these pages for the home screen.
+    Home,
     /// A tick box: scan names, sizes and dates only.
     Quick,
     /// A tick box: scan without giving way to other programs.
@@ -161,9 +168,8 @@ impl Command {
             Command::Refresh => "refresh",
             Command::FindCopies => "find-copies",
             Command::ConfirmCopies => "confirm-copies",
-            Command::ConnectHub => "connect-hub",
             Command::SyncHub => "sync-hub",
-            Command::LeaveHub => "leave-hub",
+            Command::Home => "home",
             Command::Quick => "quick",
             Command::FullSpeed => "full-speed",
         }
@@ -196,10 +202,20 @@ pub struct Button {
     pub ticked: Option<bool>,
 }
 
+/// What the table of a view lists: another one has other columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Listing {
+    Page(Page),
+    Review(Group),
+}
+
 /// Everything a shell draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
+    /// Shown instead of the page and all that is around it, but for the status line.
+    pub screen: Option<Screen>,
     pub page: Page,
+    pub listing: Listing,
     pub about: &'static str,
     pub buttons: Vec<Button>,
     pub table: Table,
@@ -234,8 +250,12 @@ pub enum AppAction {
     Activate,
     /// The answer to [`AppEffect::PickFolder`].
     FolderPicked(Option<PathBuf>),
-    /// The answer to [`AppEffect::AskText`].
-    TextGiven(Option<String>),
+    /// The control of a line of the screen, by its place.
+    Line(usize),
+    /// A button below the screen.
+    Press(usize),
+    /// What is in the screen's field now.
+    Typed(String),
     /// The answer to [`AppEffect::Ask`]: the place of the button, `None` when it was dismissed.
     Answer(Option<usize>),
     /// The user wants the window closed.
@@ -249,15 +269,6 @@ pub enum AppEffect {
     /// Ask for a folder to scan; answer with [`AppAction::FolderPicked`].
     PickFolder {
         title: &'static str,
-    },
-    /// Ask for a line of text; answer with [`AppAction::TextGiven`].
-    AskText {
-        title: &'static str,
-        text: String,
-        /// What is in the field to begin with.
-        given: String,
-        /// The button that takes it.
-        ok: &'static str,
     },
     /// Open a web page in the user's browser. Always `http://` or `https://`.
     OpenPage(String),
@@ -289,6 +300,7 @@ struct Data {
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
     computers: Vec<SenderRow>,
+    known: Known,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -299,8 +311,6 @@ enum Question {
     /// A full scan of a folder on another machine.
     NetworkScan(PathBuf),
     ConfirmCopies,
-    /// The page where this computer is let in.
-    LetIn(String),
     LeaveHub,
     Close,
 }
@@ -318,14 +328,15 @@ pub struct AppController {
     link: LinkController,
     /// The hub this computer has.
     hub: Option<String>,
+    home: Home,
     /// Pairing or a sync is under way.
     linking: bool,
     page: Page,
     data: Data,
     /// The scan to list the problems of; the newest one with any until the user picks.
     problems_of: Option<i64>,
-    selected: HashMap<Page, String>,
-    sorts: HashMap<Page, Sort>,
+    selected: HashMap<Listing, String>,
+    sorts: HashMap<Listing, Sort>,
     full_speed: bool,
     quick: bool,
     question: Option<Question>,
@@ -358,6 +369,7 @@ impl AppController {
             marks: VolumesController::new(Arc::clone(&notify), db.clone(), version),
             link: LinkController::new(notify, db.clone(), version),
             hub: None,
+            home: Home::new(&db, viewer),
             linking: false,
             db,
             version: version.to_string(),
@@ -383,8 +395,10 @@ impl AppController {
 
     pub fn view(&self) -> View {
         let table = self.table();
-        let selected = self.selected.get(&self.page);
+        let selected = self.selected.get(&self.listing());
         View {
+            screen: self.screen(),
+            listing: self.listing(),
             page: self.page,
             about: match self.page {
                 Page::Volumes if self.viewer => "Every drive and share in the index.",
@@ -394,10 +408,12 @@ impl AppController {
                 page => page.about(),
             },
             buttons: self.buttons(),
-            sort: self.sorts.get(&self.page).copied(),
+            sort: self.sorts.get(&self.listing()).copied(),
             selected: selected.and_then(|key| table.rows.iter().position(|r| r.key == *key)),
             empty: if self.loading > 0 {
                 ""
+            } else if matches!(self.listing(), Listing::Review(_)) {
+                "There is nothing here any more."
             } else if self.viewer && self.page == Page::Volumes {
                 Page::Usage.when_empty()
             } else {
@@ -413,8 +429,8 @@ impl AppController {
     pub fn view_of(&mut self, page: Page, sort: Option<Sort>) -> View {
         self.page = page;
         match sort {
-            Some(sort) if self.is_list() => self.sorts.insert(page, sort),
-            _ => self.sorts.remove(&page),
+            Some(sort) if self.is_list() => self.sorts.insert(Listing::Page(page), sort),
+            _ => self.sorts.remove(&Listing::Page(page)),
         };
         self.view()
     }
@@ -523,7 +539,7 @@ impl AppController {
 
     /// Whether a row can be selected and sorted: the space report is read as a whole.
     fn is_list(&self) -> bool {
-        self.page != Page::Space
+        self.listing() != Listing::Page(Page::Space)
     }
 
     /// Whether a scan or a comparison runs. Only one does at a time.
@@ -550,17 +566,17 @@ impl AppController {
                 format_size(p.counts.hashed_bytes)
             );
         }
-        if let Some(a) = self.link.approval() {
-            return format!(
-                "Let this computer in at {} - its number is {}",
-                a.page, a.number
-            );
+        if self.link.approval().is_some() {
+            return "Waiting for you to approve this computer".into();
         }
         if self.linking {
-            return "Talking to the hub...".into();
+            return "Talking to your NAS...".into();
         }
         if self.loading > 0 {
             return "Reading the index...".into();
+        }
+        if !self.home.advanced {
+            return self.last_result.clone();
         }
         let d = &self.data.duplicates;
         if self.page == Page::Duplicates && !d.items.is_empty() {
@@ -593,12 +609,12 @@ impl AppController {
     }
 
     fn selected_volume(&self) -> Option<&VolumeStatus> {
-        let key = self.selected.get(&Page::Volumes)?;
+        let key = self.selected.get(&Listing::Page(Page::Volumes))?;
         self.data.volumes.iter().find(|v| v.volume_id == *key)
     }
 
     fn selected_scan(&self) -> Option<&ScanRow> {
-        let key = self.selected.get(&Page::Scans)?;
+        let key = self.selected.get(&Listing::Page(Page::Scans))?;
         self.data
             .scans
             .iter()
@@ -632,6 +648,7 @@ impl AppController {
         } else {
             button(Command::Stop, "Stop", !self.closing)
         }];
+        out.insert(0, button(Command::Home, "Home", true));
         match self.page {
             Page::Volumes => {
                 let v = self.selected_volume();
@@ -648,10 +665,7 @@ impl AppController {
                 };
                 out.push(button(Command::ToggleReference, label, v.is_some()));
                 if self.hub.is_some() {
-                    out.push(button(Command::SyncHub, "Sync with hub", idle));
-                    out.push(button(Command::LeaveHub, "Leave hub...", idle));
-                } else {
-                    out.push(button(Command::ConnectHub, "Connect to hub...", idle));
+                    out.push(button(Command::SyncHub, "Sync", idle));
                 }
             }
             Page::Scans => {
@@ -739,7 +753,7 @@ impl AppController {
     }
 
     fn table(&self) -> Table {
-        let mut table = match self.page {
+        let of_page = || match self.page {
             Page::Volumes => self.volumes_table(),
             Page::Space => self.space_table(),
             Page::Usage => self.usage_table(),
@@ -751,7 +765,11 @@ impl AppController {
             Page::Scans => self.scans_table(),
             Page::Problems => self.problems_table(),
         };
-        if let Some(sort) = self.sorts.get(&self.page) {
+        let mut table = match self.listing() {
+            Listing::Review(group) => self.review_table(group),
+            Listing::Page(_) => of_page(),
+        };
+        if let Some(sort) = self.sorts.get(&self.listing()) {
             table.sort(*sort);
         }
         table
@@ -1186,6 +1204,7 @@ impl AppController {
         self.ask(ShowAction::Flags);
         self.ask(ShowAction::Extracted);
         self.ask(ShowAction::Computers);
+        self.ask(ShowAction::Whereabouts);
         self.ask(ShowAction::Siblings {
             limit: DUPLICATES_SHOWN,
         });
@@ -1271,13 +1290,22 @@ impl AppController {
             match effect {
                 CompareEffect::Finished(r) => {
                     self.last_result = compared(&r);
-                    out.extend(not_compared(&r));
                     self.reload();
+                    if !self.home.checking() {
+                        out.extend(not_compared(&r));
+                    } else if r.completed {
+                        out.extend(self.check_done());
+                    } else {
+                        self.check_stopped();
+                    }
                 }
-                CompareEffect::Failed(f) => out.push(AppEffect::Alert {
-                    title: "The files could not be compared".into(),
-                    text: f.message,
-                }),
+                CompareEffect::Failed(f) => {
+                    self.check_stopped();
+                    out.push(AppEffect::Alert {
+                        title: "The files could not be compared".into(),
+                        text: f.message,
+                    });
+                }
                 CompareEffect::AlreadyRunning => {}
             }
             if self.closing && !self.working() {
@@ -1293,12 +1321,6 @@ impl AppController {
             (Some(Question::NetworkScan(path)), Some(0)) => self.start_scan(path, true),
             (Some(Question::NetworkScan(path)), Some(1)) => self.start_scan(path, false),
             (Some(Question::ConfirmCopies), Some(0)) => self.start_compare(true),
-            (Some(Question::LetIn(page)), Some(0)) => vec![AppEffect::OpenPage(page)],
-            // The second choice goes on waiting.
-            (Some(Question::LetIn(_)), None | Some(2)) => {
-                self.stop();
-                vec![AppEffect::Redraw]
-            }
             (Some(Question::LeaveHub), Some(0)) => self.talk(LinkAction::Leave),
             (Some(Question::Close), Some(0)) => {
                 if !self.working() {
@@ -1318,8 +1340,16 @@ impl AppController {
         self.link.apply(LinkAction::Cancel);
     }
 
+    /// The hub was to be asked again later; whatever comes now does it anyway.
+    fn leave_waiting(&mut self) {
+        if std::mem::take(&mut self.home.soon) {
+            self.link.apply(LinkAction::Cancel);
+        }
+    }
+
     /// Have something done with the hub.
     fn talk(&mut self, action: LinkAction) -> Vec<AppEffect> {
+        self.leave_waiting();
         self.linking = true;
         let effects = self.link.apply(action);
         self.link_effects(effects)
@@ -1337,49 +1367,57 @@ impl AppController {
         let mut out = Vec::new();
         for effect in effects {
             match effect {
-                LinkEffect::Approve(a) => {
-                    let text = format!(
-                        "Open the hub's page and let this computer in there. It shows a number, \
-                         which has to be the same as here:\n\n{}\n\n{}",
-                        a.number, a.page
-                    );
-                    let choices = vec!["Open the page", "I will open it myself", "Cancel"];
-                    let title = "Let this computer in";
-                    out.extend(self.ask_user(Question::LetIn(a.page), title, text, choices, 0));
+                LinkEffect::Approve(_) => {
+                    self.home.step = Step::LetIn;
                     out.push(AppEffect::Redraw);
                     continue;
                 }
                 LinkEffect::Status(s) => {
                     self.hub = s.address;
+                    if self.home.step == Step::Hub && self.hub.is_some() {
+                        self.let_in();
+                    }
                     out.push(AppEffect::Redraw);
                     continue;
                 }
                 LinkEffect::Paired(s) => {
                     self.linking = false;
-                    self.last_result = "This computer was let in".into();
+                    self.last_result = "This computer is connected".into();
                     self.hub = s.address;
+                    self.let_in();
                     out.extend(self.sync());
                 }
                 LinkEffect::Left(_) => {
                     (self.linking, self.hub) = (false, None);
-                    self.last_result = "The hub is forgotten".into();
+                    self.last_result = "Disconnected from your NAS".into();
+                    self.reload();
                 }
                 LinkEffect::Synced(r) => {
                     self.linking = false;
-                    self.last_result =
-                        format!("Sent the hub {} that changed", counted(r.folders, "folder"));
+                    self.hub_answered(r.more_soon);
+                    self.last_result = match r.folders {
+                        0 => "Your NAS has everything from this computer".into(),
+                        n => format!("Sent your NAS {} that changed", counted(n, "folder")),
+                    };
                     if let Some((volume, why)) = r.refused.first() {
                         let name = self.volume_name(volume);
-                        self.last_result = format!("The hub did not take {name}: {why}");
+                        self.last_result = format!("Your NAS did not take {name}: {why}");
                     }
                     self.reload();
                 }
                 LinkEffect::Failed(f) => {
                     self.linking = false;
-                    out.push(AppEffect::Alert {
-                        title: "The hub".into(),
-                        text: f.message,
-                    });
+                    if self.home.step == Step::LetIn {
+                        self.home.step = Step::Hub;
+                    }
+                    let expected = std::mem::take(&mut self.home.gave_up);
+                    // One that was to be asked again is asked after the next check.
+                    if !std::mem::take(&mut self.home.soon) && !expected {
+                        out.push(AppEffect::Alert {
+                            title: "Your NAS".into(),
+                            text: f.message,
+                        });
+                    }
                 }
             }
             if self.closing && !self.working() {
@@ -1391,15 +1429,26 @@ impl AppController {
     }
 
     fn start_scan(&mut self, path: PathBuf, quick: bool) -> Vec<AppEffect> {
+        self.scan_with(path, quick, self.full_speed, Vec::new())
+    }
+
+    fn scan_with(
+        &mut self,
+        path: PathBuf,
+        quick: bool,
+        full_speed: bool,
+        exclude: Vec<String>,
+    ) -> Vec<AppEffect> {
+        self.leave_waiting();
         let request = ScanRequest {
             path,
             db: self.db.clone(),
             rules: RulesChoice::Builtin,
-            exclude: Vec::new(),
+            exclude,
             own_folders: Vec::new(),
             verify: Verify::None,
             threads: 0,
-            full_speed: self.full_speed,
+            full_speed,
             quick,
             volume_id: None,
             agent_version: self.version.clone(),
@@ -1468,26 +1517,8 @@ impl AppController {
                 return self.ask_user(Question::ConfirmCopies, title, text, choices, 1);
             }
             Command::Quick => self.quick = !self.quick,
-            Command::ConnectHub => {
-                return vec![AppEffect::AskText {
-                    title: "Connect to hub",
-                    text: "The name or address of the NAS that runs the hub, such as nas.local. \
-                           Add :PORT if it is not 8425."
-                        .into(),
-                    given: String::new(),
-                    ok: "Connect",
-                }]
-            }
             Command::SyncHub => return self.sync(),
-            Command::LeaveHub => {
-                let hub = self.hub.clone().unwrap_or_default();
-                let text = format!(
-                    "This computer sends nothing to {hub} any more. What it sent stays there until \
-                     it is cleared on the hub's Computers page."
-                );
-                let choices = vec!["Leave", "Cancel"];
-                return self.ask_user(Question::LeaveHub, "Leave the hub?", text, choices, 1);
-            }
+            Command::Home => return self.press(Act::Home),
             Command::ShowProblems => {
                 self.problems_of = self.selected_scan().map(|s| s.scan_id);
                 self.page = Page::Problems;
@@ -1507,13 +1538,26 @@ impl AppController {
                 ScanEffect::Finished(report) => {
                     self.last_result = summary(&report);
                     self.problems_of = None;
-                    self.reload();
-                    scanned = true;
+                    match (self.home.checking(), report.completed) {
+                        (true, true) => out.extend(self.next_folder()),
+                        (true, false) => {
+                            self.check_stopped();
+                            self.reload();
+                        }
+                        (false, _) => {
+                            self.reload();
+                            scanned = true;
+                        }
+                    }
                 }
-                ScanEffect::Failed(f) => out.push(AppEffect::Alert {
-                    title: "The scan could not be done".into(),
-                    text: f.message,
-                }),
+                ScanEffect::Failed(f) => {
+                    out.push(AppEffect::Alert {
+                        title: "The scan could not be done".into(),
+                        text: f.message,
+                    });
+                    // A drive that is not there must not keep the other folders out.
+                    out.extend(self.next_folder());
+                }
                 ScanEffect::AlreadyRunning => {}
             }
             if self.closing && !self.working() {
@@ -1543,6 +1587,7 @@ impl AppController {
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
             ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Computers(rows) => self.data.computers = rows,
+            ShowEffect::Whereabouts(known) => self.data.known = *known,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
             ShowEffect::Rules(_)
@@ -1568,8 +1613,26 @@ impl Controller for AppController {
         match action {
             AppAction::Open(page) => self.page = page,
             AppAction::Command(command) => return self.command(command),
+            AppAction::Line(at) => {
+                let line = self.screen().and_then(|s| s.lines.into_iter().nth(at));
+                return line
+                    .and_then(|l| l.act)
+                    .map_or(Vec::new(), |act| self.press(act));
+            }
+            AppAction::Press(at) => {
+                let button = self.screen().and_then(|s| s.buttons.into_iter().nth(at));
+                let button = button.filter(|b| b.enabled);
+                return button.map_or(Vec::new(), |b| self.press(b.act));
+            }
+            // The shell shows it already.
+            AppAction::Typed(text) => {
+                self.typed(text);
+                return Vec::new();
+            }
             AppAction::Key(key) => {
-                let bound = KEYS.iter().find(|(k, _)| *k == key);
+                let everywhere = [Command::Refresh, Command::Stop];
+                let here = |c: &Command| self.home.advanced || everywhere.contains(c);
+                let bound = KEYS.iter().find(|(k, c)| *k == key && here(c));
                 return bound.map_or(Vec::new(), |(_, command)| self.command(*command));
             }
             AppAction::Select(row) => {
@@ -1577,15 +1640,15 @@ impl Controller for AppController {
                     .filter(|_| self.is_list())
                     .and_then(|i| self.table().rows.get(i).map(|r| r.key.clone()));
                 match key {
-                    Some(key) => self.selected.insert(self.page, key),
-                    None => self.selected.remove(&self.page),
+                    Some(key) => self.selected.insert(self.listing(), key),
+                    None => self.selected.remove(&self.listing()),
                 };
             }
             AppAction::Sort(column) => {
                 if !self.is_list() {
                     return Vec::new();
                 }
-                let now = self.sorts.get(&self.page).copied();
+                let now = self.sorts.get(&self.listing()).copied();
                 let table = self.table();
                 let Some(title) = table.columns.get(column) else {
                     return Vec::new();
@@ -1595,7 +1658,8 @@ impl Controller for AppController {
                     // Numbers are asked for largest first, names from A.
                     _ => title.right,
                 };
-                self.sorts.insert(self.page, Sort { column, descending });
+                self.sorts
+                    .insert(self.listing(), Sort { column, descending });
             }
             AppAction::Activate => {
                 return match self.page {
@@ -1604,14 +1668,11 @@ impl Controller for AppController {
                 }
             }
             AppAction::FolderPicked(None) => return Vec::new(),
+            AppAction::FolderPicked(Some(path)) if !self.home.advanced => {
+                return self.folder_added(path)
+            }
             AppAction::FolderPicked(Some(path)) => return self.scan_or_ask(path),
             AppAction::Answer(button) => return self.answer(button),
-            AppAction::TextGiven(Some(address)) if !address.trim().is_empty() => {
-                if !self.working() {
-                    return self.talk(LinkAction::Pair { address });
-                }
-            }
-            AppAction::TextGiven(_) => {}
             AppAction::Close if !self.working() => return vec![AppEffect::Quit],
             AppAction::Close if self.closing => return Vec::new(),
             AppAction::Close => {
@@ -1657,6 +1718,7 @@ impl Controller for AppController {
         out.extend(self.compare_effects(finished));
         let finished = self.link.tick();
         out.extend(self.link_effects(finished));
+        out.extend(self.check_if_due());
         out
     }
 }
@@ -1857,7 +1919,8 @@ mod tests {
             std::fs::write(tmp.path().join("tree/b.txt"), b"bravo").unwrap();
             std::fs::write(tmp.path().join("tree/copy.txt"), b"bravo").unwrap();
             let db = tmp.path().join("agent.db");
-            let app = AppController::new(Arc::new(NoNotify), db, "test");
+            let mut app = AppController::new(Arc::new(NoNotify), db, "test");
+            app.press(Act::Advanced);
             Fixture { tmp, app }
         }
 
@@ -1981,30 +2044,127 @@ mod tests {
         }
     }
 
+    impl Fixture {
+        fn screen(&self) -> Screen {
+            self.app.view().screen.unwrap()
+        }
+
+        /// Press what has this label, on a line or below.
+        fn press(&mut self, label: &str) -> Vec<AppEffect> {
+            let screen = self.screen();
+            let on = |l: &Line| match &l.control {
+                Control::Button(text) => *text == label,
+                Control::Tick(_) | Control::Choice(_) => l.title == label,
+                _ => false,
+            };
+            if let Some(at) = screen.lines.iter().position(on) {
+                return self.app.apply(AppAction::Line(at));
+            }
+            let at = screen.buttons.iter().position(|b| b.label == label);
+            let at = at.unwrap_or_else(|| panic!("{label} in {screen:?}"));
+            self.app.apply(AppAction::Press(at))
+        }
+
+        fn amounts(&self) -> Vec<(String, String)> {
+            let lines = self.screen().lines.into_iter();
+            lines.map(|l| (l.title, l.amount)).collect()
+        }
+    }
+
+    // The onboarding: what is asked, in which order, and what one sees after it.
     #[test]
-    fn a_hub_is_asked_for_by_name_and_the_page_to_open_is_shown() {
+    fn the_setup_leads_to_a_home_screen_that_says_where_the_copies_are() {
         let mut fx = Fixture::new();
-        fx.settle();
-        let asked = fx.app.apply(AppAction::Command(Command::ConnectHub));
-        assert!(matches!(asked[..], [AppEffect::AskText { .. }]));
-        assert!(fx.app.apply(AppAction::TextGiven(None)).is_empty() || !fx.app.working());
+        fx.app.press(Act::Home);
+        assert!(fx.screen().title.starts_with("Do you have a NAS"));
+        // Nothing is asked of a hub that has no name.
+        let told = fx.press("Continue");
+        assert!(matches!(told[0], AppEffect::Alert { .. }), "{told:?}");
+        fx.press("No, only check this computer");
+        fx.press("Continue");
+        assert_eq!(fx.screen().title, "What should it check?");
+        // Not the folders of whoever runs this test.
+        fx.app.home.offers.clear();
+        let start = fx.screen().buttons.remove(0);
+        assert!(!start.enabled, "nothing is chosen");
+        let pick = fx.press("Add a folder...");
+        assert!(matches!(pick[0], AppEffect::PickFolder { .. }));
+        let tree = fx.tmp.path().join("tree");
+        fx.app.apply(AppAction::FolderPicked(Some(tree.clone())));
+        fx.press("Start");
+        assert_eq!(fx.screen().title, "Checking this computer");
+        assert!(fx.settle().is_empty());
+        let home = fx.screen();
+        assert!(home.title.starts_with("Up to "), "{home:?}");
+        assert_eq!(home.lines[0].control, Control::Button("Connect"));
+        let twice = "More than once on this computer".to_string();
+        // How much a small file takes differs between disks.
+        let size = &fx
+            .amounts()
+            .into_iter()
+            .find(|(t, _)| *t == twice)
+            .unwrap()
+            .1;
+        assert!(
+            home.title.contains(size.as_str()) && size != "0 B",
+            "{home:?}"
+        );
+
+        fx.press("Review");
+        let view = fx.app.view();
+        assert!(view.screen.unwrap().table);
+        assert_eq!(view.listing, Listing::Review(Group::Twice));
+        assert_eq!(view.table.rows.len(), 1);
+        assert_eq!(view.table.rows[0].cells.len(), view.table.columns.len());
+        fx.app.apply(AppAction::Sort(2));
+        assert_eq!(fx.app.view().sort.unwrap().column, 2);
+        fx.press("Back");
+
+        // The old pages are one press away, and so is the way back.
+        fx.press("Advanced");
+        assert!(fx.app.view().screen.is_none());
+        assert_eq!(fx.app.view().table.rows.len(), 1);
+        fx.app.apply(AppAction::Command(Command::Home));
+        assert_eq!(fx.screen().title, home.title);
+
+        // Everything is as it was after a restart, and it was checked today.
+        let db = fx.app.db.clone();
+        fx.app = AppController::new(Arc::new(NoNotify), db, "test");
+        assert!(fx.settle().is_empty());
+        assert!(!fx.app.working());
+        assert_eq!(fx.screen().title, home.title);
+        fx.press("Settings");
+        let settings = fx.screen();
+        assert!(settings.lines[1].detail.ends_with("tree"), "{settings:?}");
+        fx.press("Read files in full, to be certain they are the same");
+        assert!(fx.screen().lines[3].control == Control::Tick(true));
+    }
+
+    #[test]
+    fn the_number_to_compare_is_shown_until_the_hub_answers() {
+        let mut fx = Fixture::new();
+        fx.app.press(Act::Home);
+        fx.app.linking = true;
         let told = LinkEffect::Approve(crate::link::Approval {
             page: "http://nas:8420/computers".into(),
             number: "123 456".into(),
         });
-        fx.app.linking = true;
-        let shown = fx.app.link_effects(vec![told]);
-        let AppEffect::Ask { text, .. } = &shown[0] else {
-            panic!("{shown:?}");
-        };
-        assert!(text.contains("123 456") && text.contains("http://nas:8420/computers"));
-        let open = fx.app.apply(AppAction::Answer(Some(0)));
-        let page = AppEffect::OpenPage("http://nas:8420/computers".into());
-        assert_eq!(open, [page]);
+        fx.app.link_effects(vec![told]);
+        assert!(fx.screen().title.starts_with("Approve this computer"));
         assert!(fx.app.working(), "it goes on waiting");
-        let done = LinkEffect::Left(crate::link::LinkStatus { address: None });
-        fx.app.link_effects(vec![done]);
+        // The user gave up, so that it ended is no news.
+        fx.press("Cancel");
+        let ended = crate::Failure::new(crate::FailureKind::BadRequest, "stopped");
+        let shown = fx.app.link_effects(vec![LinkEffect::Failed(ended)]);
+        assert_eq!(shown, [AppEffect::Redraw]);
         assert!(!fx.app.working());
+        assert!(fx.screen().title.starts_with("Do you have a NAS"));
+        // Let in, the next question is what to check.
+        let status = crate::link::LinkStatus {
+            address: Some("nas:8425".into()),
+        };
+        fx.app.link_effects(vec![LinkEffect::Status(status)]);
+        assert_eq!(fx.screen().title, "What should it check?");
     }
 
     #[test]
@@ -2110,7 +2270,10 @@ mod tests {
         fx.app.apply(AppAction::Command(Command::Quick));
         fx.scan();
         fx.app.apply(AppAction::Open(Page::Duplicates));
-        assert_eq!(usable(&fx), ["scan-folder", "find-copies", "refresh"]);
+        assert_eq!(
+            usable(&fx),
+            ["home", "scan-folder", "find-copies", "refresh"]
+        );
         assert!(fx.app.view().table.rows.is_empty(), "nothing was read");
         fx.app.apply(AppAction::Command(Command::FindCopies));
         assert!(fx.app.view().busy);
@@ -2123,7 +2286,10 @@ mod tests {
             "{}",
             view.status
         );
-        assert_eq!(usable(&fx), ["scan-folder", "confirm-copies", "refresh"]);
+        assert_eq!(
+            usable(&fx),
+            ["home", "scan-folder", "confirm-copies", "refresh"]
+        );
 
         let ask = fx.app.apply(AppAction::Command(Command::ConfirmCopies));
         let [AppEffect::Ask {
@@ -2141,7 +2307,11 @@ mod tests {
         fx.app.apply(AppAction::Answer(Some(0)));
         assert!(fx.settle().is_empty());
         assert_eq!(fx.app.view().table.rows[0].cells[4], text("File"));
-        assert_eq!(usable(&fx), ["scan-folder", "refresh"], "nothing is left");
+        assert_eq!(
+            usable(&fx),
+            ["home", "scan-folder", "refresh"],
+            "nothing is left"
+        );
     }
 
     #[test]

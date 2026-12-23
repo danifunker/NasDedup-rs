@@ -40,7 +40,7 @@ pub fn reset(db: &Db) -> Result<()> {
         "DELETE FROM sync_folders; DELETE FROM sync_volumes; DELETE FROM sync_listings;
          DELETE FROM wanted_sizes; DELETE FROM meta WHERE key IN ('sync_hub', 'sync_confirmed');",
     )?;
-    Ok(())
+    crate::whereabouts::forget_answer(&db.conn)
 }
 
 /// What is to be remembered once the hub confirms a batch.

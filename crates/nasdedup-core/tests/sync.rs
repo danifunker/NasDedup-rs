@@ -10,6 +10,7 @@ use nasdedup_core::sync::{
     abandon, combine, purge, send, senders, take, want, wanted, welcome, Batch, Hello, Sent,
     Welcome, PROTOCOL,
 };
+use nasdedup_core::whereabouts::{self, Group};
 use nasdedup_core::{db, run_scan, Db, Rules, ScanMonitor, ScanOptions};
 
 struct Never;
@@ -370,4 +371,86 @@ fn the_combined_index_is_made_from_the_others_and_can_be_made_again() {
     assert_eq!((others.len(), others[0].machine_id == pc_id), (1, true));
     drop(all);
     assert_eq!(make(&mut its_own, &mut nas.db).0, first);
+}
+
+// The home screen's question: is it on the hub, twice here, on another computer, or nowhere else?
+#[test]
+fn each_file_of_a_computer_is_in_one_group_by_where_its_copies_are() {
+    let mut machines = ["nas", "pc", "mac"].map(Machine::new);
+    let files: [(&str, &[(&str, usize)]); 3] = [
+        (
+            "nas",
+            &[
+                ("Photos/a.jpg", 1000),
+                ("Photos/b.jpg", 1000),
+                ("Old/a.jpg", 1000),
+            ],
+        ),
+        (
+            "pc",
+            &[
+                ("Pictures/a.jpg", 1000),
+                ("Copy/a.jpg", 1000),
+                ("x/two.bin", 2000),
+                ("y/deep/two.bin", 2000),
+                ("both.bin", 3000),
+                ("alone.bin", 4000),
+            ],
+        ),
+        ("mac", &[("both.bin", 3000)]),
+    ];
+    for (m, (_, files)) in machines.iter_mut().zip(files) {
+        for (name, size) in files {
+            let letter = if name.contains("b.jpg") { b'b' } else { b'a' };
+            m.write(name, &vec![letter; *size]);
+        }
+        m.scan(2);
+    }
+    let ids: Vec<String> = machines.iter().map(|m| m.hello().machine_id).collect();
+    let mut all = Db::open_in_memory().unwrap();
+    for (i, m) in machines.iter_mut().enumerate() {
+        combine(&mut m.db, &ids[i], i == 0, &mut all, &|| false).unwrap();
+    }
+    whereabouts::refresh(&all, true, &|| false).unwrap();
+    let known = whereabouts::overview(&all).unwrap();
+    assert_eq!(known.own, ids[0]);
+    let files_in = |i: usize| {
+        let of = known.of(&ids[i]).unwrap();
+        Group::ALL.map(|g| of.part(g).tally.files)
+    };
+    // On the hub, twice, on two drives, on another computer, only here.
+    assert_eq!(files_in(0), [0, 1, 0, 0, 1]);
+    assert_eq!(files_in(1), [2, 1, 0, 1, 1]);
+    assert_eq!(files_in(2), [0, 0, 0, 1, 0]);
+    assert_eq!((known.between.files, known.between.alike_bytes), (1, 0));
+    let pc = known.of(&ids[1]).unwrap();
+    let twice = &pc.part(Group::Twice).found[0];
+    let also = twice.also.as_ref().unwrap();
+    assert!(twice.path.ends_with("y/deep/two.bin") && also.path.ends_with("x/two.bin"));
+    assert!(also.computer.is_none());
+    let there = pc.part(Group::OnHub).found[0].also.as_ref().unwrap();
+    assert!(there.computer.is_some() && there.path.ends_with("a.jpg"));
+
+    // By itself the computer knows of no hub, and says so of nothing.
+    let alone = whereabouts::overview(&machines[1].db).unwrap();
+    let own = alone.of(&ids[1]).unwrap();
+    assert_eq!(Group::ALL.map(|g| own.part(g).tally.files), [0, 2, 0, 0, 2]);
+}
+
+// A file that shares its size with an unread one is never said to be the only copy.
+#[test]
+fn what_was_not_compared_is_not_known() {
+    let mut pc = Machine::new("pc");
+    pc.write("one.bin", &[1; 5000]);
+    pc.write("two.bin", &[2; 5000]);
+    pc.write("other.bin", &[3; 6000]);
+    pc.scan(1);
+    let figures = |pc: &Machine| {
+        let known = whereabouts::overview(&pc.db).unwrap();
+        let own = known.of(&known.own).unwrap().clone();
+        (own.part(Group::Only).tally.files, own.not_known.files)
+    };
+    assert_eq!(figures(&pc), (1, 2));
+    pc.compare();
+    assert_eq!(figures(&pc), (3, 0));
 }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON, TDCBF_OK_BUTTON,
@@ -13,15 +13,7 @@ use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
     SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    DialogBoxIndirectParamW, EndDialog, GetDlgItemTextW, GetWindowLongPtrW, MessageBoxW,
-    SetDlgItemTextW, SetWindowLongPtrW, BS_DEFPUSHBUTTON, DLGTEMPLATE, DS_CENTER, DS_MODALFRAME,
-    DS_SETFONT, ES_AUTOHSCROLL, GWLP_USERDATA, IDCANCEL, IDOK, MB_ICONERROR, SW_SHOWNORMAL,
-    WM_COMMAND, WM_INITDIALOG, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
-};
-
-use crate::text::from_wide;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, SW_SHOWNORMAL};
 
 /// The buttons of a question are numbered from here, clear of the system's own.
 const FIRST_CHOICE: i32 = 100;
@@ -104,117 +96,6 @@ pub fn ask(
     let shown = unsafe { TaskDialogIndirect(&config, Some(&mut pressed), None, None) };
     let place = usize::try_from(pressed - FIRST_CHOICE).ok()?;
     (shown.is_ok() && place < choices.len()).then_some(place)
-}
-
-/// The field of [`ask_text`].
-const FIELD: i32 = 200;
-
-/// What goes in and out of the dialog.
-struct Line {
-    given: HSTRING,
-    taken: Option<String>,
-}
-
-/// Builds a dialog in memory, as the system wants it: 16-bit units, each control on an even 32.
-struct Template(Vec<u16>);
-
-impl Template {
-    fn long(&mut self, n: u32) {
-        self.0.extend([n as u16, (n >> 16) as u16]);
-    }
-
-    fn text(&mut self, text: &str) {
-        self.0.extend(text.encode_utf16().chain([0]));
-    }
-
-    /// `class` is the number the system has for it.
-    fn control(&mut self, class: u16, style: u32, place: [u16; 4], id: i32, text: &str) {
-        if self.0.len() % 2 == 1 {
-            self.0.push(0);
-        }
-        self.long(style | WS_CHILD.0 | WS_VISIBLE.0);
-        self.long(0);
-        self.0.extend(place);
-        self.0.push(id as u16);
-        self.0.extend([0xFFFF, class]);
-        self.text(text);
-        self.0.push(0);
-    }
-}
-
-/// Ask for a line of text; `None` when the user cancelled.
-pub fn ask_text(owner: HWND, title: &str, text: &str, given: &str, ok: &str) -> Option<String> {
-    const BUTTON: u16 = 0x80;
-    const EDIT: u16 = 0x81;
-    const STATIC: u16 = 0x82;
-    let mut t = Template(Vec::new());
-    let frame = WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0;
-    t.long(frame | (DS_MODALFRAME | DS_SETFONT | DS_CENTER) as u32);
-    t.long(0);
-    // Four controls, then place and size in the units of the font.
-    t.0.extend([4, 0, 0, 240, 82, 0, 0]);
-    t.text(title);
-    t.0.push(9);
-    t.text("Segoe UI");
-    t.control(STATIC, 0, [8, 8, 224, 24], -1, text);
-    let field = WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
-    t.control(EDIT, field, [8, 36, 224, 14], FIELD, "");
-    let button = WS_TABSTOP.0;
-    let first = button | BS_DEFPUSHBUTTON as u32;
-    t.control(BUTTON, first, [126, 60, 50, 14], IDOK.0, ok);
-    t.control(BUTTON, button, [182, 60, 50, 14], IDCANCEL.0, "Cancel");
-    // The template has to begin on an even 32 bits, which a Vec<u16> does not promise.
-    let words: Vec<u32> =
-        t.0.chunks(2)
-            .map(|c| c[0] as u32 | (c.get(1).copied().unwrap_or(0) as u32) << 16)
-            .collect();
-    let mut line = Line {
-        given: HSTRING::from(given),
-        taken: None,
-    };
-    // SAFETY: the template and `line` outlive the call, which returns when the dialog is closed;
-    // only `text_dialog` uses the pointer, on this thread.
-    unsafe {
-        DialogBoxIndirectParamW(
-            None,
-            words.as_ptr().cast::<DLGTEMPLATE>(),
-            Some(owner),
-            Some(text_dialog),
-            LPARAM(&raw mut line as isize),
-        )
-    };
-    line.taken
-}
-
-unsafe extern "system" fn text_dialog(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
-    // SAFETY: the window is the live dialog; its user data is the `Line` that `ask_text` holds
-    // until the dialog is closed, or 0 before the first message.
-    unsafe {
-        match msg {
-            WM_INITDIALOG => {
-                SetWindowLongPtrW(window, GWLP_USERDATA, lp.0 as _);
-                let line = &*(lp.0 as *const Line);
-                let _ = SetDlgItemTextW(window, FIELD, &line.given);
-                // The system puts the cursor into the field, the first that can have it.
-                1
-            }
-            WM_COMMAND => {
-                let line = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut Line;
-                let id = (wp.0 & 0xFFFF) as i32;
-                if id == IDOK.0 && !line.is_null() {
-                    let mut buf = [0; 512];
-                    GetDlgItemTextW(window, FIELD, &mut buf);
-                    (*line).taken = Some(from_wide(&buf));
-                }
-                if id == IDOK.0 || id == IDCANCEL.0 {
-                    let _ = EndDialog(window, 0);
-                    return 1;
-                }
-                0
-            }
-            _ => 0,
-        }
-    }
 }
 
 /// Open a web page in the user's browser. Nothing but a web address is opened.

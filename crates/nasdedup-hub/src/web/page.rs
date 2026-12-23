@@ -3,11 +3,11 @@
 
 use std::fmt::Write;
 
-use nasdedup_controller::app::{CopyPlace, Page, View};
-use nasdedup_controller::control::Control;
+use nasdedup_controller::app::{Act, Control as Kind, CopyPlace, Line, Page, View};
+use nasdedup_controller::control::{Control, Folder};
 use nasdedup_controller::service::TimeOfDay;
-use nasdedup_controller::table::{format_size, Cell, Locale};
-use nasdedup_controller::{local_time_at, PathStyle, SenderRow};
+use nasdedup_controller::table::{format_size, Cell, Locale, Table};
+use nasdedup_controller::{local_time_at, Group, PathStyle, SenderRow};
 
 pub const STYLE: &str = include_str!("style.css");
 
@@ -159,6 +159,28 @@ pub fn query_value(query: &str, name: &str) -> Option<String> {
     pairs.find(|(n, _)| *n == name).map(|(_, v)| decode(v))
 }
 
+/// Every value of that name, as tick boxes send them.
+pub fn query_values(query: &str, name: &str) -> Vec<String> {
+    let pairs = query.split('&').filter_map(|p| p.split_once('='));
+    let named = pairs.filter(|(n, _)| *n == name);
+    named.map(|(_, v)| decode(v)).collect()
+}
+
+/// A group's name in an address.
+fn group_name(group: Group) -> &'static str {
+    match group {
+        Group::OnHub => "on-hub",
+        Group::Twice => "twice",
+        Group::OtherDrive => "other-drive",
+        Group::Elsewhere => "elsewhere",
+        Group::Only => "only",
+    }
+}
+
+pub fn group_named(name: &str) -> Option<Group> {
+    Group::ALL.into_iter().find(|g| group_name(*g) == name)
+}
+
 fn document(title: &str, head: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -210,11 +232,11 @@ pub fn set_up(why: Option<&str>) -> String {
     };
     let body = format!(
         "<main class=\"small\"><h1>Welcome to NasDedup</h1>\
-         <p>Choose a password for these pages. Nothing is scanned until you have. Browsers stay \
-         signed in for months, so you will rarely need it.</p>{}\
+         <p>Choose a password for these pages. Anyone with it can see the names of your \
+         files. Browsers stay signed in for months, so you will rarely need it.</p>{}\
          <form method=\"post\" action=\"/setup\">{NAME}{}{}\
          <p class=\"soft\">At least {SHORTEST} characters.</p>\
-         <button>Set password and start</button></form></main>",
+         <button>Continue</button></form></main>",
         trouble(why),
         field("Password", "password", " autofocus"),
         field("The same again", "again", "")
@@ -231,18 +253,26 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
         };
         format!("<a href=\"/{place}\"{now}>{text}</a>")
     };
-    let mut nav = link("", "Overview");
-    if f.scans {
-        nav.push_str(&link("scan", "Scan"));
-    }
-    if f.agents {
-        nav.push_str(&link("computers", "Computers"));
-    }
-    for page in Page::ALL {
-        nav.push_str(&link(name(page), page.title()));
+    let mut nav = String::new();
+    let detailed = here == "figures" || Page::ALL.iter().any(|p| name(*p) == here);
+    if detailed {
+        nav.push_str("<a href=\"/\">&larr; Overview</a>");
+        nav.push_str(&link("figures", "Figures"));
+        for page in Page::ALL {
+            nav.push_str(&link(name(page), page.title()));
+        }
+    } else {
+        nav.push_str(&link("", "Overview"));
+        if f.agents {
+            nav.push_str(&link("computers", "Computers"));
+        }
+        if f.scans {
+            nav.push_str(&link("settings", "Settings"));
+        }
+        nav.push_str(&link("figures", "Advanced"));
     }
     let mut notes = String::new();
-    if let (Some(doing), true) = (&f.scanning, here != "scan") {
+    if let (Some(doing), true) = (&f.scanning, here != "settings") {
         let _ = write!(
             notes,
             "<p class=\"note\">Working: {}. The figures are not complete until it is done.</p>",
@@ -261,12 +291,12 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     }
     if f.waiting > 0 && here != "computers" {
         notes.push_str(
-            "<p class=\"note\">A computer asks to be let in. <a href=\"/computers\">Look at it</a></p>",
+            "<p class=\"note\">A computer wants to connect. <a href=\"/computers\">Look at it</a></p>",
         );
     }
     // Only while something changes: a table one is reading should stay put.
     let head = match (f.loading, f.scanning.is_some()) {
-        (_, true) if here == "scan" => "<meta http-equiv=\"refresh\" content=\"3\">",
+        (_, true) if here == "settings" => "<meta http-equiv=\"refresh\" content=\"3\">",
         // One comes here to see a computer turn up.
         _ if here == "computers" => "<meta http-equiv=\"refresh\" content=\"5\">",
         (true, _) => "<meta http-equiv=\"refresh\" content=\"3\">",
@@ -294,7 +324,7 @@ fn lasted(seconds: u64) -> String {
 
 /// What runs, what is planned, and the log. While something runs it loads again by itself, so
 /// the form for the schedule is there only when nothing does.
-pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
+pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
     let mut out = String::new();
     let button = |action: &str, text: &str| {
         format!(
@@ -326,7 +356,18 @@ pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         out.push_str("<p class=\"note\">The scan begins in a moment.</p>");
     } else {
         out.push_str("<p>Nothing is running.</p>");
-        out.push_str(&button("start", "Scan now"));
+        out.push_str(&button("start", "Check now"));
+    }
+    if let Some(folders) = control.folders().ok().filter(|f| !f.is_empty()) {
+        let of = |scanned| {
+            let some = folders.iter().filter(|f| f.scanned == scanned);
+            some.map(|f| escape(&f.name)).collect::<Vec<_>>().join(", ")
+        };
+        let _ = write!(out, "<h2>Shared folders</h2><p>Checked: {}</p>", of(true));
+        if folders.iter().any(|f| !f.scanned) {
+            let _ = write!(out, "<p class=\"soft\">Left out: {}</p>", of(false));
+        }
+        out.push_str("<p><a href=\"/settings/folders\">Change</a></p>");
     }
     let schedule = control.schedule(given);
     out.push_str("<h2>Schedule</h2><p>");
@@ -338,7 +379,7 @@ pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
                 lasted(left)
             );
         }
-        _ => out.push_str("Only when you press Scan now."),
+        _ => out.push_str("Only when you press Check now."),
     }
     out.push_str("</p>");
     if running.is_none() && !control.waiting() {
@@ -376,7 +417,179 @@ pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         }
         out.push_str("</table></div>");
     }
-    framed(f, "scan", "Scan", &out)
+    framed(f, "settings", "Settings", &out)
+}
+
+/// The computers that wait, each with its number and what to do. `more` goes into the forms.
+fn waiting_list(waiting: &[Waiting], more: &str) -> String {
+    let mut out = String::new();
+    for w in waiting {
+        let button = |action: &str, text: &str| {
+            format!(
+                "<form method=\"post\" action=\"/computers/{action}\">{more}\
+                 <input type=\"hidden\" name=\"of\" value=\"{}\"><button>{text}</button></form>",
+                w.id
+            )
+        };
+        let _ = write!(
+            out,
+            "<div class=\"note\"><p><b>{}</b> at {} wants to connect.</p>\
+             <p>Its number is <b class=\"big\">{}</b></p>\
+             <p class=\"soft\">Approve it only if it shows the same number.</p>\
+             <div class=\"choice\">{}{}</div></div>",
+            escape(&w.name),
+            escape(&w.from),
+            escape(&w.number),
+            button("approve", "Approve"),
+            button("decline", "Decline")
+        );
+    }
+    out
+}
+
+/// How a computer is added.
+fn how_to_add(address: &str) -> String {
+    format!(
+        "<p>Install NasDedup on it, say that you have a NAS, and enter <code>{0}</code>. \
+         It then turns up here.</p><p class=\"soft\">Without the app: \
+         <code>nasdedup hub pair {0}</code></p>",
+        escape(address)
+    )
+}
+
+/// The setup's second step, and later the same from the settings.
+pub fn folders(all: &[Folder], at: TimeOfDay, action: &str) -> String {
+    let mut lines = String::new();
+    for f in all {
+        let (state, note) = match (f.closed, f.scanned) {
+            (true, _) => (
+                " disabled",
+                " <small>Left out where the hub is started</small>",
+            ),
+            (false, true) => (" checked", ""),
+            (false, false) => ("", ""),
+        };
+        let _ = write!(
+            lines,
+            "<label class=\"tick\"><input type=\"checkbox\" name=\"folder\" value=\"{}\"{state}>\
+             <span>{}{note}</span></label>",
+            escape(&f.path),
+            escape(&f.name)
+        );
+    }
+    let first = action == "/setup/folders";
+    let label = if first { "Start" } else { "Save" };
+    let back = match first {
+        true => "",
+        false => "<p><a href=\"/settings\">Back</a></p>",
+    };
+    let time = match first {
+        true => format!(
+            "<label>Check every night at<input type=\"time\" name=\"at\" value=\"{at}\" required>\
+             </label>"
+        ),
+        false => String::new(),
+    };
+    let body = format!(
+        "<main class=\"small\"><h1>Which shared folders should it check?</h1>\
+         <p>Files are only read, never changed. Backups are left out unless you tick them. Folders \
+         you add later are checked too.</p>\
+         <form method=\"post\" action=\"{action}\"><div class=\"ticks\">{lines}</div>{time}\
+         <button>{label}</button></form>{back}</main>"
+    );
+    document("Folders", "", &body)
+}
+
+/// The setup's last step.
+pub fn first_computers(all: &[Computer], waiting: &[Waiting], address: &str) -> String {
+    let more = "<input type=\"hidden\" name=\"setup\" value=\"1\">";
+    let mut there = String::new();
+    for c in all {
+        let _ = write!(there, "<p>{} is connected.</p>", escape(&c.name));
+    }
+    let done = if all.is_empty() {
+        "Skip for now"
+    } else {
+        "Done"
+    };
+    let body = format!(
+        "<main class=\"small\"><h1>Add your computers</h1>{}{there}{}\
+         <p><a class=\"button\" href=\"/\">{done}</a></p></main>",
+        waiting_list(waiting, more),
+        how_to_add(address)
+    );
+    let head = "<meta http-equiv=\"refresh\" content=\"5\">";
+    document("Your computers", head, &body)
+}
+
+/// The first page: where the copies are, in a few lines.
+pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
+    if lines.is_empty() {
+        let text = "<p>Nothing was checked yet. What is found will be here.</p>";
+        return framed(f, "", "Overview", text);
+    }
+    let mut out = String::from("<div class=\"lines\">");
+    for l in lines {
+        let to = match &l.act {
+            Some(Act::Review(of, group)) => {
+                format!("/review?of={}&amp;group={}", encode(of), group_name(*group))
+            }
+            Some(Act::Between) => "/between".into(),
+            Some(Act::Computers) if f.agents => "/computers".into(),
+            _ => String::new(),
+        };
+        let button = match &l.control {
+            Kind::Button(label) if !to.is_empty() => {
+                format!("<a class=\"button\" href=\"{to}\">{label}</a>")
+            }
+            _ => String::new(),
+        };
+        let _ = write!(
+            out,
+            "<div><span><b>{}</b><small>{}</small></span><span class=\"n\">{}</span>{button}</div>",
+            escape(&l.title),
+            escape(&l.detail),
+            escape(&l.amount)
+        );
+    }
+    out.push_str(
+        "</div><p class=\"soft\">Sizes are what the extra copies take on disk. Freeing them may give \
+         less where files share space. Nothing is ever deleted from here.</p>",
+    );
+    framed(f, "", "Overview", &out)
+}
+
+/// The files behind a line of the first page.
+pub fn review(f: &Frame<'_>, title: &str, about: &str, table: &Table) -> String {
+    let mut out = format!(
+        "<p><a href=\"/\">Back</a></p><p class=\"soft\">{} The largest are listed first.</p>",
+        escape(about)
+    );
+    if table.rows.is_empty() {
+        out.push_str("<p>There is nothing here any more.</p>");
+        return framed(f, "review", title, &out);
+    }
+    out.push_str(&path_choice(f));
+    out.push_str("<div class=\"wide\"><table><thead><tr>");
+    for c in &table.columns {
+        let class = if c.right { " class=\"n\"" } else { "" };
+        let _ = write!(out, "<th{class}>{}</th>", escape(c.title));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for row in &table.rows {
+        out.push_str("<tr>");
+        for (cell, column) in row.cells.iter().zip(&table.columns) {
+            let text = cell.text(&Plain);
+            let _ = match (column.right, text.len() > 24) {
+                (true, _) => write!(out, "<td class=\"n\">{}</td>", escape(&text)),
+                (_, true) => write!(out, "<td class=\"path\">{}</td>", path(&text)),
+                _ => write!(out, "<td>{}</td>", escape(&text)),
+            };
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table></div>");
+    framed(f, "review", title, &out)
 }
 
 /// The computers that send their index, those that ask to, and how to add one.
@@ -398,19 +611,7 @@ pub fn computers(
             escape(of)
         )
     };
-    for w in waiting {
-        let of = w.id.to_string();
-        let _ = write!(
-            out,
-            "<div class=\"note\"><p><b>{}</b> at {} asks to be let in.</p>\
-             <p>Its number is <b>{}</b>. Let it in only if it shows the same.</p>{}{}</div>",
-            escape(&w.name),
-            escape(&w.from),
-            escape(&w.number),
-            button("approve", &of, "Let it in"),
-            button("decline", &of, "Decline")
-        );
-    }
+    out.push_str(&waiting_list(waiting, ""));
     if all.is_empty() {
         out.push_str("<p>No other computer sends its index here yet.</p>");
     } else {
@@ -445,13 +646,7 @@ pub fn computers(
              deletes everything it sent. Nothing on the computer itself changes.</p>",
         );
     }
-    let _ = write!(
-        out,
-        "<h2>Add a computer</h2><p>In the NasDedup app on it, choose Connect to hub and enter \
-         <code>{0}</code>. Or run this there:</p>\
-         <pre><code>nasdedup hub pair {0}</code></pre><p>It then turns up here.</p>",
-        escape(address)
-    );
+    let _ = write!(out, "<h2>Add a computer</h2>{}", how_to_add(address));
     framed(f, "computers", "Computers", &out)
 }
 
@@ -484,6 +679,7 @@ fn path_choice(f: &Frame<'_>) -> String {
     out
 }
 
+/// The detailed figures, which the advanced pages begin with.
 pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
     let mut out = String::from("<dl class=\"figures\">");
     for (what, value) in figures {
@@ -499,7 +695,7 @@ pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
          both were read in full; likely means the same size and the same samples.</p>\
          <p><a href=\"/duplicates\">See the duplicates</a></p>",
     );
-    framed(f, "", "Overview", &out)
+    framed(f, "figures", "Figures", &out)
 }
 
 pub fn places(f: &Frame<'_>, places: &[CopyPlace]) -> String {

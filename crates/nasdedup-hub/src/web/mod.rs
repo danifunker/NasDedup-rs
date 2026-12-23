@@ -204,6 +204,7 @@ impl Web {
             }
             (true, "/paths", true) => choose_paths(ask),
             (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
+            (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
             (true, _, _) => message(404, "There is no such page."),
             // Before anything else, whoever comes first chooses the password.
@@ -221,8 +222,8 @@ impl Web {
         format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
     }
 
-    fn welcome(&self, token: &str) -> Answer {
-        Answer::go_to("/").with("Set-Cookie", self.cookie_of(token, accounts::LONGEST))
+    fn welcome(&self, token: &str, next: &str) -> Answer {
+        Answer::go_to(next).with("Set-Cookie", self.cookie_of(token, accounts::LONGEST))
     }
 
     fn set_up(&self, ask: &Ask) -> Answer {
@@ -243,7 +244,13 @@ impl Web {
         match self.options.sessions.set_up(accounts, &password) {
             Ok(Some(token)) => {
                 log::info!("the password was set");
-                self.welcome(&token)
+                let scans = self.options.scans.as_ref();
+                let next = match scans.is_some_and(|(c, _)| !c.is_set_up()) {
+                    true => "/setup/folders",
+                    false if self.options.agents.is_some() => "/setup/computers",
+                    false => "/",
+                };
+                self.welcome(&token, next)
             }
             Ok(None) => message(403, "The password was set already."),
             Err(e) => {
@@ -260,7 +267,7 @@ impl Web {
         match sessions.sign_in(accounts, &password, ask.from) {
             SignIn::Welcome(token) => {
                 log::info!("a browser signed in");
-                self.welcome(&token)
+                self.welcome(&token, "/")
             }
             SignIn::Wrong => {
                 log::warn!("a sign-in failed");
@@ -306,7 +313,36 @@ impl Web {
             }
             _ => return message(404, "There is no such page."),
         }
-        Answer::go_to("/scan")
+        Answer::go_to("/settings")
+    }
+
+    /// Which folders are scanned from now on, and when.
+    fn choose(&self, ask: &Ask, path: &str) -> Answer {
+        let Some((control, _)) = &self.options.scans else {
+            return message(404, "This program does no scans.");
+        };
+        let wanted = page::query_values(&ask.body, "folder");
+        if wanted.is_empty() {
+            return message(400, "Choose at least one folder.");
+        }
+        let first = !control.is_set_up();
+        let chosen = match page::query_value(&ask.body, "at").map(|at| at.parse()) {
+            Some(Ok(at)) => control.set_schedule(Some(at)),
+            Some(Err(_)) => return message(400, "A time looks like 02:30."),
+            None => Ok(()),
+        };
+        if let Err(f) = chosen.and_then(|()| control.choose_folders(&wanted)) {
+            log::error!("the folders could not be stored: {}", f.message);
+            return message(500, "Your choice could not be stored. The log says why.");
+        }
+        if !first {
+            // What was left out leaves the reports with a round, and what is new comes in.
+            control.scan_now();
+        }
+        match (path, self.options.agents) {
+            ("/setup/folders", Some(_)) => Answer::go_to("/setup/computers"),
+            _ => Answer::go_to("/"),
+        }
     }
 
     /// Let a computer in, or clear one out.
@@ -316,9 +352,11 @@ impl Web {
         }
         let hub = &self.options.hub;
         let of = page::query_value(&ask.body, "of").unwrap_or_default();
+        let during_setup = page::query_value(&ask.body, "setup").is_some();
         let decide = |yes| {
             let there = of.parse().is_ok_and(|id| hub.computers.decide(id, yes));
             match there {
+                true if during_setup => Answer::go_to("/setup/computers"),
                 true => Answer::go_to("/computers"),
                 false => message(404, "That computer is not waiting any more."),
             }
@@ -342,6 +380,21 @@ impl Web {
     }
 
     fn show(&self, ask: &Ask, path: &str, query: &str) -> Answer {
+        if let Some((control, given)) = &self.options.scans {
+            // The setup goes on where it was left.
+            if !control.is_set_up() && path != "/setup/folders" {
+                return Answer::go_to("/setup/folders");
+            }
+            if let "/setup/folders" | "/settings/folders" = path {
+                return match control.folders() {
+                    Ok(all) => {
+                        let at = control.schedule(*given).unwrap_or(*given);
+                        Answer::page(200, page::folders(&all, at, path))
+                    }
+                    Err(f) => message(500, &format!("The folders: {}", f.message)),
+                };
+            }
+        }
         let mut console = lock(&self.console);
         let scans = self.options.scans.as_ref();
         let rounds = scans.map_or(0, |(c, _)| c.ended());
@@ -374,13 +427,36 @@ impl Web {
             waiting: self.options.hub.computers.waiting().len(),
         };
         if path == "/" {
+            return Answer::page(200, page::home(&frame, &console.app.hub_overview()));
+        }
+        if path == "/figures" {
             return Answer::page(200, page::overview(&frame, &console.app.overview()));
         }
-        if let (Some((control, given)), true) = (&self.options.scans, path == "/scan") {
-            drop(console);
-            return Answer::page(200, page::scan(&frame, control, *given));
+        if path == "/between" {
+            let table = console.app.hub_between();
+            let about = "Each of these is on two computers or more, and not on the NAS.";
+            let title = "On two computers, but not on the NAS";
+            return Answer::page(200, page::review(&frame, title, about, &table));
         }
-        if let (Some(port), true) = (self.options.agents, path == "/computers") {
+        if path == "/review" {
+            let of = page::query_value(query, "of").unwrap_or_default();
+            let group = page::query_value(query, "group").and_then(|g| page::group_named(&g));
+            let found = group.and_then(|g| console.app.hub_review(&of, g));
+            return match found {
+                Some((title, about, table)) => {
+                    Answer::page(200, page::review(&frame, &title, &about, &table))
+                }
+                None => message(404, "There is no such page."),
+            };
+        }
+        if let (Some((control, given)), true) = (&self.options.scans, path == "/settings") {
+            drop(console);
+            return Answer::page(200, page::settings(&frame, control, *given));
+        }
+        if let (Some(port), true) = (
+            self.options.agents,
+            path == "/computers" || path == "/setup/computers",
+        ) {
             let known = console.app.computers().to_vec();
             drop(console);
             let computers = &self.options.hub.computers;
@@ -395,7 +471,11 @@ impl Web {
                     let waiting = computers.waiting();
                     Answer::page(
                         200,
-                        page::computers(&frame, &all, &known, &waiting, &address),
+                        if path == "/computers" {
+                            page::computers(&frame, &all, &known, &waiting, &address)
+                        } else {
+                            page::first_computers(&all, &waiting, &address)
+                        },
                     )
                 }
                 Err(e) => {

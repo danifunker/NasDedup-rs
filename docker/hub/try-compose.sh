@@ -31,7 +31,8 @@ before=$(state)
 
 docker compose -f compose.test.yml config -q
 docker tag "$image" "$(docker compose -f compose.yml config --images | sort -u)"
-# set_up <container> <port>: the first visit, which chooses the password. No scan before it.
+# set_up <container> <port>: the first visit, which chooses the password and then takes the folders
+# as they are ticked. No scan before that.
 jar=$(mktemp)
 set_up() {
   for _ in $(seq 30); do
@@ -42,6 +43,14 @@ set_up() {
   if docker logs "$1" 2>&1 | grep "scanning"; then return 1; fi
   curl -sf -o /dev/null -c "$jar" --data "password=only+for+this+test&again=only+for+this+test" \
     "http://127.0.0.1:$2/setup"
+  sleep 2
+  if docker logs "$1" 2>&1 | grep "scanning"; then return 1; fi
+  local page folders=()
+  page=$(curl -sf -b "$jar" "http://127.0.0.1:$2/setup/folders")
+  while read -r folder; do folders+=(--data-urlencode "folder=$folder"); done \
+    < <(grep -oE 'value="[^"]*" checked' <<< "$page" | cut -d'"' -f2)
+  curl -sf -o /dev/null -b "$jar" "${folders[@]}" --data "at=02:00" \
+    "http://127.0.0.1:$2/setup/folders"
 }
 # shown <port> <page>: the page as someone who is signed in reads it, without the marks for where
 # a line may end.

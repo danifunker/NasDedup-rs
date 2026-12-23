@@ -57,6 +57,9 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Moved drives | A drive scanned on two machines stays with the first; the other is told so and leaves it out, until the first computer is removed on the hub | 5 |
 | Likely copies on two computers | Only a full read makes them certain, and the hub cannot ask an agent for one yet. A scan without `--quick` reads everything anyway | 6 |
 | Pairing with a hub without web pages | Not possible: a computer is let in on them, so `--agents` needs `--web` | 5 |
+| Checks while the app is closed | The app checks once a day when it is opened. Checking at night needs the Windows service (or a tray app on a Mac) | 8 |
+| Folders kept in OneDrive or iCloud | The app leaves them out and says so, until placeholders were tested on real ones | 8 |
+| A report to save from the app | The hub writes `report.html` and `duplicates.csv`; the app has only its Advanced pages. The form is not decided | 7 |
 | The hub's written report | `/data/report` covers the hub's own files only; the web pages cover all computers | 6 |
 | RAR contents | Listed, not unpacked. Next: try the readers written in Rust on real files ([docs/related-tools.md](docs/related-tools.md)) | 3 |
 | Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |

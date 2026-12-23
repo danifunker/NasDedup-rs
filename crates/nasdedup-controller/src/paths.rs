@@ -89,13 +89,18 @@ pub(crate) fn on_nas(volume: Option<&VolumeStatus>, path: &str) -> Option<String
 /// not known: a volume may be mounted there in parts.
 pub(crate) fn elsewhere(volume: &VolumeStatus, path: &str) -> Option<String> {
     let mount = volume.mount_point.as_deref()?;
+    whole(mount, volume.filesystem.as_deref(), path)
+}
+
+/// The same from where the volume is mounted there, and its file system.
+pub(crate) fn whole(mount: &str, filesystem: Option<&str>, path: &str) -> Option<String> {
     let is_drive = mount.as_bytes().get(1) == Some(&b':');
     if is_drive {
         let whole = format!("{}/{path}", mount.trim_end_matches('/'));
         return Some(whole.replace('/', r"\"));
     }
     // A Mac's own disk, and those beside it.
-    let mac = volume.filesystem.as_deref() == Some("apfs") || mount.starts_with("/Volumes/");
+    let mac = filesystem == Some("apfs") || mount.starts_with("/Volumes/");
     mac.then(|| format!("{}/{path}", mount.trim_end_matches('/')))
 }
 

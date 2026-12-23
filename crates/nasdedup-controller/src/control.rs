@@ -5,14 +5,18 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use nasdedup_core::Db;
+use nasdedup_core::{platform, Db};
 
+use crate::scan::{folders_in, rules_of, ScanRequest};
 use crate::service::{wall_now, Line, TimeOfDay};
 use crate::Failure;
 
 /// Where a schedule chosen here is kept in the database: a time, or [`NEVER`].
 const SCHEDULE: &str = "service_schedule";
 const NEVER: &str = "never";
+
+/// Where the folders the user left out are kept.
+const LEFT_OUT: &str = "service_left_out";
 
 /// Lines of the log a shell can ask for.
 const LINES: usize = 200;
@@ -32,8 +36,32 @@ pub struct Running {
     pub stopping: bool,
 }
 
+/// A folder the service would scan, for the user to choose from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folder {
+    /// Its whole path, `/`-separated.
+    pub path: String,
+    pub name: String,
+    pub scanned: bool,
+    /// The command line leaves it out, so it cannot be chosen here.
+    pub closed: bool,
+}
+
+/// Names of folders that hold backups. Scanning those takes long and says little, so they are
+/// left out until the user wants them.
+fn is_backup(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["time machine", "timemachine", "backup"]
+        .iter()
+        .any(|b| name.contains(b))
+}
+
 #[derive(Default)]
 struct State {
+    /// What the user left out, once they chose.
+    left_out: Option<Vec<String>>,
+    /// Rounds were done before there was a choice, so none is waited for.
+    older: bool,
     /// `Some(None)`: only when asked.
     schedule: Option<Option<TimeOfDay>>,
     asked: bool,
@@ -50,6 +78,8 @@ pub struct Control {
     db: PathBuf,
     /// Taken away once it has said yes.
     gate: Mutex<Option<Gate>>,
+    /// The folders whose folders are scanned, and how.
+    shares: Vec<ScanRequest>,
     state: Mutex<State>,
 }
 
@@ -62,15 +92,19 @@ impl std::fmt::Debug for Control {
 impl Control {
     /// For the service into this database, with the schedule chosen here before, if any.
     pub fn new(db: PathBuf) -> Self {
-        let kept = if db.exists() {
-            Db::open(&db).and_then(|db| db.meta(SCHEDULE))
-        } else {
-            Ok(None)
+        let read = || -> anyhow::Result<_> {
+            if !db.exists() {
+                return Ok((None, None, false));
+            }
+            let db = Db::open(&db)?;
+            let older = db.meta(crate::service::LAST_ROUND)?.is_some();
+            Ok((db.meta(SCHEDULE)?, db.meta(LEFT_OUT)?, older))
         };
-        let kept = kept.unwrap_or_else(|e| {
-            log::warn!("the chosen schedule could not be read: {e:#}");
-            None
+        let (kept, left_out, older) = read().unwrap_or_else(|e| {
+            log::warn!("what was chosen on the web pages could not be read: {e:#}");
+            (None, None, false)
         });
+        let left_out = left_out.and_then(|t| serde_json::from_str(&t).ok());
         let schedule = kept.and_then(|text| match text.as_str() {
             NEVER => Some(None),
             time => time.parse().ok().map(Some),
@@ -78,8 +112,11 @@ impl Control {
         Control {
             db,
             gate: Mutex::new(None),
+            shares: Vec::new(),
             state: Mutex::new(State {
                 schedule,
+                left_out,
+                older,
                 ..State::default()
             }),
         }
@@ -91,7 +128,15 @@ impl Control {
         self
     }
 
+    /// Let the user choose among the folders in these.
+    pub fn with_shares(self, shares: Vec<ScanRequest>) -> Self {
+        Control { shares, ..self }
+    }
+
     pub(crate) fn held(&self) -> bool {
+        if !self.is_set_up() {
+            return true;
+        }
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         let held = gate.as_ref().is_some_and(|may_begin| !may_begin());
         if !held {
@@ -105,6 +150,60 @@ impl Control {
     }
 
     // --- for the shell ----------------------------------------------------
+
+    /// Whether there is nothing the user has to choose before the first round.
+    pub fn is_set_up(&self) -> bool {
+        let state = self.lock();
+        self.shares.is_empty() || state.older || state.left_out.is_some()
+    }
+
+    /// The folders there are to choose from, as they are now.
+    pub fn folders(&self) -> Result<Vec<Folder>, Failure> {
+        let left_out = self.lock().left_out.clone();
+        let older = self.lock().older;
+        let mut out = Vec::new();
+        for all in &self.shares {
+            let rules = rules_of(all)?;
+            for path in folders_in(all)? {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let name = name.into_owned();
+                let path = platform::slashed(&path);
+                let closed = rules.is_excluded(&path);
+                let wanted = match &left_out {
+                    Some(left_out) => !left_out.contains(&path),
+                    // Until there is a choice, what was scanned goes on being scanned.
+                    None => older || !is_backup(&name),
+                };
+                out.push(Folder {
+                    scanned: wanted && !closed,
+                    closed,
+                    name,
+                    path,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Scan these of [`Self::folders`] from now on, and new ones that come. What is left out now
+    /// leaves the reports with the next round.
+    pub fn choose_folders(&self, wanted: &[String]) -> Result<(), Failure> {
+        let mut left_out: Vec<String> = Vec::new();
+        for folder in self.folders()? {
+            if !folder.closed && !wanted.contains(&folder.path) {
+                left_out.push(folder.path);
+            }
+        }
+        let text = serde_json::to_string(&left_out).map_err(anyhow::Error::from)?;
+        Db::open(&self.db)?.set_meta(LEFT_OUT, &text)?;
+        self.lock().left_out = Some(left_out);
+        Ok(())
+    }
+
+    /// The paths to leave out besides what the command line says.
+    pub(crate) fn left_out(&self) -> Vec<String> {
+        self.lock().left_out.clone().unwrap_or_default()
+    }
 
     /// Start a round as soon as none runs.
     pub fn scan_now(&self) {

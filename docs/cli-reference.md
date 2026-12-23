@@ -174,6 +174,10 @@ List the archives, disk images and folders that hold mostly the same files as an
 
 On a hub: list the computers that send their index here, and when they last did
 
+### `nasdedup show whereabouts`
+
+Sum up where else the files of each computer are: on the hub, twice on one drive, on another computer, or nowhere. With --format json also the largest folders of each group
+
 ### `nasdedup show contents`
 
 List what is inside an archive, inner archives included. Without FILE, list every archive that has been opened, those listed only in part first

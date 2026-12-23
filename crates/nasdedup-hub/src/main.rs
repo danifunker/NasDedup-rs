@@ -198,6 +198,7 @@ fn run(cli: Cli) -> Result<i32> {
             let hub = Arc::new(Hub {
                 store: store(&db),
                 computers: Computers::new(db.with_file_name("computers.json")),
+                compares: false,
                 pages: None,
             });
             show_pages(listener, args.pages, &url, hub, None, None)?;
@@ -359,6 +360,7 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
     let hub = Arc::new(Hub {
         store: store(&db),
         computers: Computers::new(db.with_file_name("computers.json")),
+        compares: own_files && args.schedule.compare,
         pages: pages
             .as_ref()
             .map(|(_, port, _)| (args.pages.url.clone(), *port)),
@@ -391,7 +393,12 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
     let mut control = None;
     if let Some((listener, _, url)) = pages {
         let password = accounts(&db);
-        let orders = Control::new(db.clone()).hold_until(move || password.any());
+        let own = &what.own_folders;
+        let asked = what.shares.iter().cloned();
+        let shares = asked.map(|path| service::request_for(path, &db, own, &args.schedule));
+        let orders = Control::new(db.clone())
+            .with_shares(shares.collect())
+            .hold_until(move || password.any());
         let orders = Arc::new(orders);
         let scans = Some((Arc::clone(&orders), args.schedule.at));
         let scans = scans.filter(|_| own_files);

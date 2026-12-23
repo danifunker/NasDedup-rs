@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nasdedup_core::compare::{compare, CompareOptions, CompareReport};
-use nasdedup_core::{Db, ScanMonitor};
+use nasdedup_core::{whereabouts, Db, ScanMonitor};
 
 use crate::job::{Job, JobCtx, Notify};
 use crate::{lock, Controller, Counts, Failure, FailureKind};
@@ -75,7 +75,9 @@ impl Controller for CompareController {
                     }
                     let _alone = lock(&db)?;
                     let mut db = Db::open(&db)?;
-                    Ok(compare(&mut db, &options, &Monitor(ctx))?)
+                    let done = compare(&mut db, &options, &Monitor(ctx))?;
+                    whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
+                    Ok(done)
                 }));
             }
             CompareAction::Cancel => {
