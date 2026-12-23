@@ -52,3 +52,7 @@ Needs Rust stable and a C compiler (for the bundled SQLite, liblzma and libzstd)
 | `crates/nasdedup-agent` | The `nasdedup` CLI and (later) service |
 | `crates/nasdedup-win32` | The native Windows app, `nasdedup-app.exe` |
 | `crates/nasdedup-hub` | The `nasdedup-hub` server for the NAS container (skeleton) |
+
+## License
+
+[GNU AGPL v3.0](LICENSE).
