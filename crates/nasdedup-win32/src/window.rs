@@ -1120,7 +1120,7 @@ impl State {
             let w = if button.ticked.is_some() {
                 w
             } else {
-                w.max(self.px(88))
+                w.max(self.px(68))
             };
             place(*hwnd, x, self.px(78), w, self.px(30));
             x += w + self.px(8);

@@ -1396,7 +1396,7 @@ impl AppController {
                     self.linking = false;
                     self.hub_answered(r.more_soon);
                     self.last_result = match r.folders {
-                        0 => "Your NAS has everything from this computer".into(),
+                        0 => "The comparison with your NAS is up to date".into(),
                         n => format!("Sent your NAS {} that changed", counted(n, "folder")),
                     };
                     if let Some((volume, why)) = r.refused.first() {
