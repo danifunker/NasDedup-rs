@@ -101,7 +101,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --workspace --locked --release --target ${{ matrix.target }}
+        run: cargo test --workspace --locked --release --no-fail-fast --target ${{ matrix.target }}
 
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
@@ -148,12 +148,12 @@ jobs:
           key: macos-universal
 
       - name: Test (arm64, native)
-        run: cargo test --workspace --locked --release --target aarch64-apple-darwin
+        run: cargo test --workspace --locked --release --no-fail-fast --target aarch64-apple-darwin
 
       # Rosetta runs the x86_64 test binaries; non-fatal in case an image ships without it.
       - name: Test (x86_64, under Rosetta)
         continue-on-error: true
-        run: cargo test --workspace --locked --release --target x86_64-apple-darwin
+        run: cargo test --workspace --locked --release --no-fail-fast --target x86_64-apple-darwin
 
       - name: Build both architectures
         run: |
@@ -235,7 +235,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --workspace --locked --release --target ${{ matrix.target }}
+        run: cargo test --workspace --locked --release --no-fail-fast --target ${{ matrix.target }}
 
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}

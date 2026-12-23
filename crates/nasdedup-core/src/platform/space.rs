@@ -69,7 +69,7 @@ fn output_of(program: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn first_existing(paths: &[&str]) -> Option<PathBuf> {
     paths.iter().map(PathBuf::from).find(|p| p.is_file())
 }

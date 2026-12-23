@@ -355,20 +355,28 @@ pub fn mount_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Where the file system a path is on is mounted, and what statfs says of it.
 #[cfg(target_os = "macos")]
-fn identify(path: &Path) -> Option<Identity> {
+fn mounted_at(path: &Path) -> Option<(PathBuf, libc::statfs)> {
     let c = CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `c` is a valid path and `st` is a properly sized out-parameter.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    let text = |field: &[libc::c_char]| -> String {
-        let bytes: Vec<u8> = field.iter().map(|c| *c as u8).collect();
-        let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..len]).into_owned()
-    };
-    let mount_point = PathBuf::from(text(&st.f_mntonname));
+    Some((PathBuf::from(text(&st.f_mntonname)), st))
+}
+
+#[cfg(target_os = "macos")]
+fn text(field: &[libc::c_char]) -> String {
+    let bytes: Vec<u8> = field.iter().map(|c| *c as u8).collect();
+    let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..len]).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn identify(path: &Path) -> Option<Identity> {
+    let (mount_point, st) = mounted_at(path)?;
     let fstype = text(&st.f_fstypename);
     let volume_id = match fstype.as_str() {
         "smbfs" | "nfs" | "afpfs" => identity::from_share(&text(&st.f_mntfromname)),
@@ -377,8 +385,10 @@ fn identify(path: &Path) -> Option<Identity> {
     let (mount_root, prefix) = if path.starts_with(&mount_point) {
         (mount_point, String::new())
     } else {
-        // Reached through a firmlink: `/Users` is `Users` on the Data volume.
-        let shown_at = highest_on_device(path).ok()?;
+        // Reached through a firmlink: `/Users` is `Users` on the Data volume. The device number is
+        // no guide here, since the folders above may have the same one on the System volume.
+        let same = |p: &&Path| mounted_at(p).is_some_and(|(at, _)| at == mount_point);
+        let shown_at = path.ancestors().take_while(same).last()?.to_path_buf();
         let prefix = super::relative(Path::new("/"), &shown_at);
         (shown_at, prefix)
     };
@@ -442,6 +452,38 @@ fn identify(_path: &Path) -> Option<Identity> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn mount_roots() -> Vec<PathBuf> {
     Vec::new()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    // A scan stays on its volume by the device number, so System and Data must differ in it, or
+    // a scan of `/` would list everything on Data twice under the wrong volume.
+    #[test]
+    fn the_system_and_data_volumes_are_told_apart() {
+        let paths = [
+            "/",
+            "/private",
+            "/private/var",
+            "/Users",
+            "/System/Volumes/Data",
+        ];
+        let look = |p: &str| {
+            let path = Path::new(p);
+            let v = volume_info(path).unwrap();
+            let dev = stat(path).unwrap().dev;
+            (p.to_string(), dev, v.volume_id, v.mount_root, v.prefix)
+        };
+        let all = paths.map(look);
+        let (system, users, data) = (&all[0], &all[3], &all[4]);
+        assert!(system.2.is_some() && data.2.is_some(), "{all:#?}");
+        assert_ne!(system.2, data.2, "{all:#?}");
+        assert_eq!(users.2, data.2, "{all:#?}");
+        assert_eq!(users.4, "Users", "{all:#?}");
+        assert_ne!(system.1, data.1, "{all:#?}");
+        assert_eq!(users.1, data.1, "{all:#?}");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
