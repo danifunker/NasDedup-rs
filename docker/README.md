@@ -2,19 +2,32 @@
 
 One container for everything NasDedup does on the NAS. Today that is looking at the NAS's own shares every night and writing a report; taking in the other computers' indexes and a web page will be added to the same container. It needs no other computer and no network yet. It cannot change your files: the volume is mounted read-only.
 
-**Not tried on a real NAS yet.** It was tested on a PC under the same restrictions.
+**New on a real NAS.** It has started on a DS920+; a whole first round there is still to be seen.
 
 ## Set it up
 
-You need Container Manager (from Package Center) and a NAS with an Intel or AMD processor, such as the DS920+.
+You need Container Manager (from Package Center) or Portainer, and a NAS with an Intel or AMD processor, such as the DS920+.
 
-1. In the `docker` shared folder, make a folder `nasdedup-hub`. Copy into it:
-   - `compose.yml` from this folder
-   - `app/nasdedup-hub`, the Linux program (`x86_64-unknown-linux-gnu`)
-   - an empty folder `data`
-2. Open `compose.yml` in a text editor and check what is left out: see below. If your shares are not on `/volume1` (File Station shows it under Properties), change that everywhere in the file.
-3. In Container Manager, choose **Project**, then **Create**. Name it `nasdedup-hub`, choose the folder `docker/nasdedup-hub`, and use the `compose.yml` that is there. No web portal is needed.
-4. It starts at once. The project's log shows what it does.
+1. Make the folders. In a terminal on the NAS (SSH):
+
+   ```bash
+   mkdir -p /volume1/docker/nasdedup-hub/app
+   mkdir -p /volume1/docker/nasdedup-hub/data
+   ```
+
+   Or make them in File Station, in the `docker` share. `app` holds the program; `data` holds the index and the report, and is the only folder the container can write to.
+2. Copy the Linux program (`nasdedup-hub`, built for `x86_64-unknown-linux-gnu`) into `app`, and check that it is there:
+
+   ```bash
+   ls -l /volume1/docker/nasdedup-hub/app/nasdedup-hub
+   ```
+3. Open `compose.yml` from this folder in a text editor and check what is left out: see below. If your shares are not on `/volume1` (File Station shows it under Properties), change that everywhere in the file.
+4. Start it:
+   - **Portainer:** **Stacks**, **Add stack**, **Web editor**. Name it `nasdedup-hub` and paste `compose.yml`.
+   - **Container Manager:** copy `compose.yml` into `docker/nasdedup-hub`. Then **Project**, **Create**, name it `nasdedup-hub` and choose that folder. No web portal is needed.
+5. The first round starts at once. The container's log shows what it does: `scanning /volume1/...`.
+
+If it keeps restarting and the log says `cannot stat '/app/nasdedup-hub'`, the program is not in `app`.
 
 ## Scanning the NAS is optional
 
@@ -54,7 +67,7 @@ After each round, in `docker/nasdedup-hub/data/report`:
 
 They list the names of files on every share that is scanned. Whoever can open the `docker` share can read them.
 
-For more, open a terminal in the container (Container Manager, the container, **Action**, **Open terminal**):
+For more, open a terminal in the container (Portainer: the container, **Console**; Container Manager: the container, **Action**, **Open terminal**):
 
 ```
 /run/nasdedup/nasdedup-hub show duplicates
@@ -64,7 +77,6 @@ For more, open a terminal in the container (Container Manager, the container, **
 ## Good to know
 
 - Read-only holds for the volume itself. What is mounted inside it, such as an encrypted share that is open, may not be covered on the old kernel of a NAS; there it is only the program that never writes.
-
 - A path that does not exist stops the start with an error; no folder is created.
 - Stopping the project is safe at any time.
 - To update, stop the project, replace `app/nasdedup-hub`, and start it again.
