@@ -16,3 +16,6 @@ target
 
 # What is copied to a NAS: compose file and the Linux program (docker/README.md)
 /dist/
+
+# The made-up NAS of scripts/sample-nas.py
+/sample-nas/

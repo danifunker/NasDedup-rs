@@ -22,6 +22,15 @@ To build against `../rusty-backup` instead of the pinned revision, see [docs/rus
 
 See CLAUDE.md § Build Commands.
 
+### A made-up NAS to build against
+
+```bash
+python scripts/sample-nas.py           # two rounds as docker/compose.yml runs them, a few seconds
+python scripts/sample-nas.py --full    # the same, reading everything and opening archives
+```
+
+It makes a small volume under `sample-nas/` (not in git) with known contents: a film twice, a folder twice, an unpacked archive, a hard link, two files of one size that differ, and copies in places that are left out. It runs the hub on it, changes some files, runs it again, and checks what the hub found each time and that it changed nothing. Work on something new here first, and add the case it needs to `make()`; a real NAS takes a day to answer. The container itself is tried by `docker/hub/try-compose.sh`, in CI.
+
 ## Hard rules
 
 These are binding. A change that breaks one is wrong even if every test passes.
