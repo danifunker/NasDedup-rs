@@ -1,0 +1,151 @@
+# nasdedup CLI reference
+
+Generated from the clap definitions by
+`cargo run -p nasdedup-agent --example generate_cli_docs`. Do not edit by hand.
+
+Exit codes: 0 success, 1 failure, 2 usage error, 3 not found, 4 permission denied,
+6 scan completed but some paths could not be read, 130 interrupted.
+`--format json` wraps every result as
+`{ "schema_version": 1, "status": { "error", "code", "message" }, "result": ... }`.
+
+## Global flags
+
+| Argument | Description |
+| --- | --- |
+| `--format <FORMAT>` | Output format for the verb's result |
+| `--db <FILE>` | The agent's database. Defaults to the per-user data folder (`nasdedup/agent.db`), or `NASDEDUP_DB` when set |
+| `--log-level <LEVEL>` | Log verbosity on stderr |
+
+## `nasdedup scan`
+
+Scan a folder into the agent's database. A repeat scan is a delta: only new and changed files are read, renames keep their hash, and missing files are marked deleted (rows are never removed). Reads only; nothing under PATH is modified
+
+| Argument | Description |
+| --- | --- |
+| `--path <DIR>` | The folder to scan. Symlinks, junctions and mount points below it are recorded but never followed Required. |
+| `--rules <FILE>` | Rules file (TOML): path globs mapped to scan levels, excludes and tags. Defaults to the built-in rules; print those with `nasdedup show rules` |
+| `--level <N>` | Scan everything at one level (0 rollup, 1 metadata, 2 hash, 3 contents), ignoring the rules' levels and excludes. For tests and one-off checks |
+| `--verify` | Re-hash files the delta scan would trust, to catch content that changed without a metadata change. Add `--verify-sample` to check only a share |
+| `--verify-sample <PERCENT>` | With `--verify`: the percentage of unchanged hashed files to re-read |
+| `--quick` | Read names, sizes and dates only, and nothing inside any file. The way to begin with a large network share: follow it with `nasdedup compare`, which reads a little of the files that have the size of another one |
+| `--threads <N>` | Hashing threads. Default: the CPU count, at most 4 |
+| `--full-speed` | Compete with other programs for the CPU and the disk. By default a scan gives way to them, which also makes it slower on an idle machine |
+| `--volume-id <ID>` | Use this volume ID instead of the detected one. Needed where the mount's device cannot be seen, as inside the hub's container |
+
+## `nasdedup compare`
+
+Find copies without reading everything: files that have the same size as another are compared by three small samples, and with --confirm in full. Works on what was scanned before, also at level 1. Reads only
+
+| Argument | Description |
+| --- | --- |
+| `--confirm` | Then read likely copies in full, to be certain of them. That can take long: run it without this first, and it says how much there is to read |
+| `--min-size <MIB>` | Leave files smaller than this many MiB alone. Folders that hold such files are then not compared as a whole |
+| `--threads <N>` | Reading threads. Default: the CPU count, at most 4. More can help with a network share |
+| `--full-speed` | Compete with other programs for the CPU and the disk |
+
+## `nasdedup mark`
+
+Say whether a volume is always connected (permanent) or comes and goes (removable, the default), and which volumes or folders are the reference set, where the copies that count are kept. Changes the agent's database only
+
+| Argument | Description |
+| --- | --- |
+| `--volume <ID|DIR>` | The volume: its ID as `show volumes` prints it, or any folder on it. It need not have been scanned yet |
+| `--folder <DIR>` | Only this folder and what is in it. For `reference` and `not-reference` |
+| `--as <KIND>` | `permanent` for a drive that is always connected, `removable` for one that comes and goes. Every volume is removable until marked. `reference` for one that holds the copies that count, such as a NAS Required. |
+
+## `nasdedup service`
+
+Scan on a schedule and write a report: the one command a NAS container or a background service runs. Reads only
+
+| Argument | Description |
+| --- | --- |
+| `--path <DIR>` | A folder to scan. Give it once for each Required. |
+| `--at <HH:MM>` | When to start, every day, by this machine's clock. The first round starts at once, and so does one that was missed or cut off. A round runs until it is finished; times that pass meanwhile are skipped |
+| `--quick` | Read names, sizes and dates only |
+| `--compare` | After the scans, look for likely copies, as `nasdedup compare` does |
+| `--confirm` | And read likely copies in full, to be certain of them |
+| `--until <HH:MM>` | Stop reading files in full at this time; the next round goes on. Never stops a scan |
+| `--min-size <MIB>` | Leave files smaller than this many MiB out of the comparison |
+| `--report <DIR>` | Write report.html and duplicates.csv into this folder after each round. It cannot be inside a folder that is scanned |
+| `--rules <FILE>` | Rules file, as for `scan` |
+| `--full-speed` | Compete with other programs for the CPU and the disk |
+| `--once` | Do one round now and end |
+
+## `nasdedup show`
+
+Read the agent's database: past scans, the paths a scan could not read, the volumes it knows, and the scan rules in force
+
+### `nasdedup show scans`
+
+List the scans in the database, newest first
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many |
+
+### `nasdedup show errors`
+
+List every path one scan could not read, and its verify mismatches
+
+| Argument | Description |
+| --- | --- |
+| `<SCAN>` | The scan ID, as printed by `scan` and `show scans` Required. |
+
+### `nasdedup show volumes`
+
+List every volume the database knows, whether it is permanent or removable, and whether it is connected now
+
+### `nasdedup show space`
+
+Show where each volume's space went: what the system says is used, what the scan saw, and what is known about the difference
+
+| Argument | Description |
+| --- | --- |
+| `--scan <SCAN>` | One scan's figures instead of each volume's latest whole-volume scan |
+
+### `nasdedup show usage`
+
+Show how much each account owns and each home folder holds. Hard links are counted once
+
+### `nasdedup show flags`
+
+List the rolled-up folders that may be worth scanning in full: large, among the largest, or grown since the last scan
+
+### `nasdedup show duplicates`
+
+List the files and whole folders that are there more than once, those that would free most first. One copy is kept on every volume in these figures; copies on other volumes, which may be backups, are counted apart. Copies are certain when both were read in full, and likely when `nasdedup compare` found their size and samples the same. Files the rules exclude are not in the index, so look into a folder before removing it
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many. The totals are always of all |
+| `--reference` | Only copies in the reference set, such as those on a NAS. See `mark --as reference` |
+
+### `nasdedup show reference`
+
+Show what the reference set has already, for every volume outside it: which files and whole folders are there, and how much is not. Mark the reference set with `mark --as reference`
+
+| Argument | Description |
+| --- | --- |
+| `--missing` | List what the reference set does not have, instead of what it has |
+| `--limit <N>` | Show at most this many. The figures are always of all |
+
+### `nasdedup show extracted`
+
+List the archives whose files all lie on disk as well, unpacked
+
+### `nasdedup show contents`
+
+List what is inside an archive, inner archives included. Without FILE, list every archive that has been opened, those listed only in part first
+
+| Argument | Description |
+| --- | --- |
+| `<FILE>` | The archive, where it is now. It must have been scanned at level 3 |
+
+### `nasdedup show rules`
+
+Print the built-in rules as TOML, to save and edit for `scan --rules`
+
+### `nasdedup show version`
+
+Print the version, the database schema version and the handlers built in
+

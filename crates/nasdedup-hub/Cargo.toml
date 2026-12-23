@@ -1,0 +1,26 @@
+[package]
+name = "nasdedup-hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The NasDedup hub: central index, ingest API, analysis jobs and web console (Docker, on the NAS)"
+
+[[bin]]
+name = "nasdedup-hub"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+nasdedup-core.workspace = true
+nasdedup-controller.workspace = true
+nasdedup-agent = { path = "../nasdedup-agent", version = "0.1.0" }
+anyhow.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

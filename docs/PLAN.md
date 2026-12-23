@@ -1,0 +1,231 @@
+# Phase 1 implementation plan
+
+Phase 1 of [BRIEF.md](BRIEF.md) (Index), split into eight milestones. Each one is usable on its own and lists the acceptance checks from the brief it must pass, plus the checks of its own that say it is done. Phases 2 and 3 are not planned here.
+
+Status: milestone 3 is under way: every archive format in it is opened and listed, in a confined helper process, and tar, compressed files and LHA are hashed and listed from one read. **Milestone 1 is done** (2026-12-22); milestone 2 is under way: everything that can be built and tested on the Windows PC and WSL is; what is left needs a Mac or the NAS. The Windows desktop app, planned for milestone 7, was brought forward. Open items from it are in [OUTSTANDINGWORK.md](../OUTSTANDINGWORK.md).
+
+| # | Milestone | Brief acceptance checks it closes |
+| --- | --- | --- |
+| 1 | Scanner, delta scans, CI on every target | Level 2 rescan; unreadable folder; nothing modified; CI builds all targets (binaries) |
+| 2 | Controller layer; scan completeness: space, users, identity, load | Totals match `du` / Explorer; space report explains the gap |
+| 3 | Archive handlers and level 3 | ZIP reported as fully extracted; one member listing for identical copies |
+| 4 | Disk and optical images through rusty-backup | Same image as raw, CHD and zipped raw is one image |
+| 5 | Hub, pairing, sync, and agent / hub roles | Agent scans with the hub down, then syncs; a repeated batch changes nothing |
+| 6 | Analysis: duplicates and similarity | One changed file named; Equivalent on swap file / Desktop DB |
+| 7 | Console and shells (read-only) and reports | (reports are visible; no brief check of its own) |
+| 8 | Packaging and services | CI builds and tests all targets, with installers; nothing modified, end to end |
+
+## Decisions that change the brief
+
+Made 2026-12-22. [BRIEF.md](BRIEF.md) is left as written; where it and this section disagree, this section wins.
+
+| # | Decision | The brief says | Where it lands |
+| --- | --- | --- | --- |
+| D1 | **Model / controller / shell, as in rusty-backup.** A controller layer sits between `nasdedup-core` and every front end: state, actions in, effects out, validation, no toolkit and no raw threads. The CLI, the web console and any desktop shell drive the same controllers. | A web console served by the hub; no layering named | Milestone 2 (the layer, with the CLI moved onto it), milestone 7 (the shells) |
+| D2 | **Noise pairing instead of HTTPS**, modelled on MiSTerKVMS (`mkvm/src/secure.rs`, the `snow` crate, pure Rust). The hub has a permanent identity; each agent is issued its own key when it pairs; every connection gets fresh session keys. | "Transport is HTTPS"; enrolment with a console-issued token, then a per-agent credential | Milestone 5 |
+| D3 | **Any node can be an agent, a hub, or both.** Every node runs the agent; a node may also run the hub. A second NAS is one more agent. There is still exactly one hub and one central index. | One hub on the DS920+; "the NAS" is the single reference set | Milestone 5 (roles), milestone 6 (reference volumes) |
+| D4 | **Disk images are opened through the private `nasdedup-imageopen` crate** until rusty-backup has its own ([rusty-backup-dependency.md](rusty-backup-dependency.md)). | Link rusty-backup's crates; a small crate in rusty-backup if needed | Milestone 4 |
+
+What each one must not lose from the brief:
+
+- **D1** - the console stays read-only in phases 1 and 2, and login is still required.
+- **D2** - the brief's token survives as the approval step: an agent pairs inside the encrypted key-free handshake and is accepted only with a code issued in the console, so nothing joins by being on the network. The key never crosses the network in the clear (MiSTerKVMS sends it once over the trusted home network; here it does not). Phase 3 needs plans **signed** by the hub, and a Noise key encrypts but does not sign, so the hub also holds a signing key, shown to the agent at pairing.
+- **D3** - "a verified copy on the NAS" becomes "a verified copy on a **reference volume**": a flag on a volume, set in the console. The phase 3 rule "a NAS plan may only remove a file when another verified copy stays on the NAS itself" becomes "on a reference volume of the same node". More than one hub, or hubs syncing with each other, is out of scope.
+
+### Settled on 2026-12-22
+
+| Topic | Decision | Lands in |
+| --- | --- | --- |
+| Licence | The applications (`nasdedup`, `nasdedup-hub`) are AGPL-3.0. Any crate split out for others to use is MIT. | Before the first push |
+| Repository | GitHub; the owner creates it. CI first runs on the first push. | Before milestone 2 |
+| External drives | The user says at setup which drives to index. A drive is **removable** unless the user marks it **permanent**; removable is the default. An absent removable volume is "not connected", and nothing on it is ended. | Milestone 2 |
+| Synced folders | A folder inside a cloud sync root is labelled with its provider ("synced through OneDrive") where the provider can be identified, whether or not its files are placeholders. | Milestone 2 |
+| Secure channel (D2) | The code is copied from MiSTerKVMS as a starting point and is free to diverge; no dependency on `mkvm`. | Milestone 5 |
+| Hub signing key (D2) | Ed25519. The hub makes one at first start, or the user supplies their own (for a hub outside the Linux container, say). | Milestone 5 |
+| Reference flag (D3) | On a volume, or on a folder within one (a share). A folder inherits its volume's flag unless it has its own. | Milestone 6 |
+| Shells (D1) | A desktop shell **in addition to** the web console. The shared UI layer carries everything both need, as `../icon-emu` does with `icon-gui-core` and its web and native shells. | Milestone 7 |
+| Console login | Local accounts. A password is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
+| Console transport | A browser cannot speak Noise, so the web console sits behind the user's reverse proxy, which holds the certificate. The hub serves the console as plain HTTP on a port of its own, meant for the proxy only; the bind address is a setting and defaults to localhost. | Milestone 7 |
+
+Still open: the privilege model in [docs/security.md](security.md) has not been tried on the NAS.
+
+## Build targets
+
+Built and tested by `.github/workflows/release.yml` on every push.
+
+| Platform | Target | Runner | Tested | Artifact today |
+| --- | --- | --- | --- | --- |
+| Windows x64 | `x86_64-pc-windows-msvc` | `windows-latest` | yes | zip (command line and app) |
+| Windows x86 | `i686-pc-windows-msvc` | `windows-latest` | yes | zip |
+| Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | yes | zip |
+| macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binary (`lipo`), zip |
+| Linux x64 | `x86_64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04` | yes | tar.gz |
+| Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
+| NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate` | image (not pushed) |
+
+Every leg also builds `--features rb-disk` (must pass) and `--features rar` (may fail; the result is the data).
+
+---
+
+## Milestone 1 - scanner, delta scans, CI on every target (done)
+
+Workspace skeleton, `nasdedup scan` at levels 0-2 into SQLite, working delta scans, and a CI matrix that builds every target.
+
+**Brief acceptance checks**
+
+- [x] A level 2 scan of a test tree, rescanned after edits, renames and deletes, hashes only the changed files, keeps hashes across renames, and marks deletions without deleting rows. *(`scan_delta::a_rescan_hashes_only_what_changed`, `cli_scan::scan_reports_a_delta_as_json_and_exits_zero`)*
+- [x] A scan with an unreadable folder marks it incomplete and reports no deletions under it. *(`scan_delta::an_unreadable_folder_is_incomplete_and_nothing_under_it_is_deleted`, plus a real `chmod 000` test on Unix)*
+- [x] Nothing on any scanned volume is modified, verified by comparing the test trees before and after. *(`scan_delta::scanning_and_verifying_leave_the_tree_untouched`; the full-volume form of this check is milestone 8)*
+- [ ] CI builds and tests all targets in the Build section, including the three Windows targets and the macOS universal binary. *(The workflow is written and the three Windows targets build locally; it has not run on GitHub yet. Installers are milestone 8.)*
+
+**Also done**
+
+- [x] Levels 0 (rollup), 1 (metadata + sniffed type) and 2 (SHA-256 + CRC32); level 3 rules are accepted and scanned as 2.
+- [x] Rules file (TOML): globs to levels, excludes, tags; versioned, and every scan records its rules version.
+- [x] Renames and hard links keep their hash by file ID; hard links are counted once.
+- [x] `scan --path` rescans one subtree; `scan --verify [--verify-sample N]` re-hashes to catch silent changes.
+- [x] Symlinks, junctions and mount points are recorded and never followed; cloud placeholders are detected and never read.
+- [x] `--format json` envelope and exit codes matching `rb-cli`; `show scans | errors | rules | version`.
+- [x] Numbered SQL migrations applied at start-up; a newer schema is refused.
+
+## Milestone 2 - controller layer; scan completeness: space, users, identity, load
+
+The controller layer first, while the CLI is two verbs, then everything the Scanning section asks for beyond the walk itself.
+
+**Brief acceptance checks**
+
+- [ ] Totals match `du` (Linux, macOS) and Explorer (Windows) within hard-link and allocation differences, and the space report explains the gap on a volume with snapshots. *(Equal to `du` on Linux, with hard links, a sparse file and a rolled-up folder: `scan_delta::the_total_on_disk_is_what_du_says`. Open: macOS, and any volume with snapshots)*
+
+**Milestone checks**
+
+- [x] **Controller layer (D1):** a `nasdedup-controller` crate with one controller per task (scan, show). Actions in, effects out; slow work runs as a job with progress, cancel and a panic guard. No clap, no toolkit, no `println!`. *(`scan`, `show` and `volumes`; tests in `nasdedup-controller`)*
+- [x] `scan` and `show` are rebuilt on their controllers; the verb modules only parse arguments and render effects. The CLI tests pass unchanged. *(The seven milestone 1 tests in `cli_scan`, untouched)*
+- [ ] A boundary check in CI: shells do not import `nasdedup-core` directly, and controllers import no shell. *(`scripts/check-boundaries.sh` passes and was seen to fail on each kind of violation; the CI step is written but CI has not run)*
+- [x] **The write ban** (docs/security.md, layer 2): clippy refuses any write, delete, rename or plain open in `nasdedup-core`, `nasdedup-handlers` and `nasdedup-controller`, so `platform::open_read` is the only way a scanned file is opened. *(Seen to refuse violations in each crate)*
+- [ ] `space` table per volume and scan *(built, and run on a small FAT32 volume; vssadmin's figure needs an administrator, purgeable space on macOS is not asked for, and no volume with snapshots has been tried)*: capacity, used, free, sum of scanned bytes, and the platform extras (shadow copies, page and hibernation files, Recycle Bin; Time Machine local snapshots, APFS purgeable, Trash; Btrfs / LVM snapshots, Docker data; Synology snapshot list and `#recycle`).
+- [x] Owners resolved: Unix UID to name, Windows owner SID to account; usage rolled up per account and per user profile. *(`show usage`; `scan_delta::usage_is_rolled_up_per_owner_and_per_home_folder`)*
+- [ ] Volume identity on every platform: APFS volume UUID, Btrfs filesystem UUID inside the container, and a fallback that is stable across reboots. External drives recognised on any machine. *(Written for all three. Run on Windows (NTFS, FAT32, a network share) and Linux (ext4). Not run: macOS, Btrfs, and one drive moved between two machines.)*
+- [x] Two shares of one volume, mounted separately, keep their own paths and do not end each other's rows. *(`cli_scan::two_mounted_parts_of_one_volume_do_not_end_each_other`, on Linux)*
+- [x] Removable and permanent drives: removable by default, `mark` changes it, an absent one is "not connected" or "missing" and nothing on it is ended, even when it is pulled mid-scan. *(`volumes`, `scan_delta::a_volume_that_goes_away_mid_scan_ends_nothing`)*
+- [x] Folders inside a cloud sync root are labelled with the provider. *(`scan_delta::folders_in_a_sync_root_carry_the_provider`)*
+- [ ] Sync providers recognised on a real synced folder. *(Never met one: see OUTSTANDINGWORK.md 1c)*
+- [x] Expansion flags on level 0 folders (2% of capacity, top 20, growth since the last completed scan). *(`show flags`; thresholds in the rules file)*
+- [x] Ctrl-C ends a scan cleanly as `interrupted` (exit 130) and the next scan resumes. *(`cli_scan::ctrl_c_ends_a_scan_as_interrupted_and_the_next_one_resumes`, run on Windows and Linux)*
+- [ ] Low CPU and I/O priority. *(Built for all three and applied to the scan's own threads; `--full-speed` turns it off. Accepted by Windows; read back from the kernel on Linux; not run on macOS, and its effect on the NAS is unmeasured)*
+- [ ] Cloud placeholders verified on real iCloud and OneDrive folders: a scan triggers no download.
+- [x] `tags` table filled from the rules; tagged paths marked on their entries. *(`scan_delta::entries_carry_the_tags_of_the_rules_in_force`)*
+- [x] `scan --path` on a folder that has been deleted ends its rows when the parent is readable. *(`scan_delta::rescanning_a_deleted_folder_ends_what_was_in_it`)*
+- [ ] **Measure the first NAS share**: MB/s hashed on the DS920+, rows and database bytes per file. Replace the planning estimates in the brief's Index size table and size the scan schedule from it.
+
+## Milestone 3 - archive handlers and level 3
+
+The handler registry, the `IndexCtx` implementation, and the archive formats.
+
+**Brief acceptance checks**
+
+- [x] A ZIP whose members exist extracted elsewhere is reported as fully extracted, without unpacking the ZIP to disk. *(Size and stored CRC32 first, then a full hash of the extracted file. The report itself is milestone 6; this milestone must store what it needs, and does: `contents::zip_members_match_their_extracted_files_without_being_unpacked`.)* *(Done with the report, `nasdedup show extracted`)*
+- [x] Ten identical copies store one member listing. *(For archives: `contents::ten_copies_store_one_listing_and_the_tree_is_untouched`. For disk images in milestone 4.)*
+
+**Milestone checks**
+
+- [x] Handlers: ZIP, 7z, tar with gz / bz2 / xz / zst, and single compressed files. *(Listings of 4 real ZIPs and 200 real tarballs, over 14,000 files, equal Python's own readers)*
+- [x] Handlers: LHA, CAB, and RAR in both formats. *(RAR is listed by a reader of our own, in Rust, so it needs no C++ and no feature; the `rar` feature still only proves that unrar builds. On 38 RAR, 7 LHA and 18 CAB files from real use, names, sizes and CRC32 equal 7-Zip's wherever 7-Zip could read the file, but for the accented names in two LHA files that do not say which code page they use: we spell those letters `%xx`, 7-Zip guesses, wrongly)*
+- [x] `containers` table; member entries keyed by the container's content hash, not by path. *(Migration 4; members have a table of their own, since they belong to content and `entries` to paths)*
+- [x] Recursion (a ZIP inside a tar) with a chain of parents; each container records handler ID and version, and bumping a version re-indexes only that handler's containers. *(`contents::archives_inside_archives_are_listed_with_their_parents`, `a_new_handler_version_reindexes_only_its_own`)*
+- [x] Limits: nesting depth 8, expanded bytes per container and per scan, compression-ratio cap, members per container, scratch budget; all in the rules file. An archive bomb test. *(`contents::a_bomb_is_stopped_and_noted`, `each_other_limit_stops_what_it_should`; the per-scan limit has no test of its own)*
+- [x] A handler error, or a crash inside one, is a note on the container; the scan completes. *(`contents::damaged_archives_are_listed_as_far_as_they_go`, `a_handler_that_panics_is_a_note`)*
+- [x] External handler protocol (one JSON object per line), with 7-Zip as the fallback; the platform works fully without it. *(`[[external]]` in the rules file; nothing outside is run unless it is named there. `contents::an_outside_program_lists_what_the_user_gave_it`, `seven_zip_lists_a_format_nothing_here_reads`)*
+- [x] Containers are re-indexed only when their hash changes.
+- [x] The unprivileged helper process of docs/security.md, layer 3. *(`core/src/helper.rs`, `platform/confine/`. `isolation::a_confined_process_cannot_break_out` tries to read, create, run, connect and take memory, on Windows and on Linux, there also as root with and without capabilities; `a_crash_a_hang_and_greed_cost_one_file_each`, `limits_reach_into_the_helper`, `a_cancel_ends_a_helper_at_once`, `without_a_helper_archives_stay_closed`. 370 real archives give the same 31,327 members as without it, in about the same time. macOS is written and has never run. Outside programs are not confined yet)*
+
+## Milestone 4 - disk and optical images through rusty-backup
+
+**Brief acceptance checks**
+
+- [ ] The same disk image as raw, CHD and zipped raw is recognised as one image. *(Four hashes: raw container, decoded image, each partition, every file.)*
+- [ ] Ten identical copies store one member listing.
+
+**Milestone checks**
+
+- [x] The rusty-backup decision is made: the routing is ported into the private `nasdedup-imageopen` crate, to be replaced by rusty-backup's own crate later ([rusty-backup-dependency.md](rusty-backup-dependency.md)). First slice done: raw images, MBR / GPT / bare volumes, FAT / exFAT / NTFS, unparsed for the rest.
+- [ ] `nasdedup-imageopen` completed: container formats (VHD, VMDK, QCOW2, DMG, compressed raw, CHD), the remaining partition schemes (APM, RDB and the workstation labels), and the remaining filesystem drivers, HFS / HFS+ / ext first.
+- [ ] The pinned revision builds on all three Windows targets in CI. *(Builds locally on all three.)*
+- [ ] `rb-disk` handler: container, partition map, each partition, each filesystem, each file with data fork, resource fork, type and creator codes.
+- [ ] Boot blocks and partition-map area hashed separately.
+- [ ] A partition no filesystem crate can parse is stored as `unparsed` with its raw hash, and is never called a duplicate on file contents.
+- [ ] Optical images (ISO, BIN/CUE, CHD): every filesystem on a hybrid disc.
+- [ ] Classic Mac archives through `arc-mac` (StuffIt, BinHex, Compact Pro).
+
+## Milestone 5 - hub, pairing, sync, and agent / hub roles
+
+**Brief acceptance checks**
+
+- [ ] Agent keeps scanning with the hub down, then syncs; a repeated sync batch changes nothing.
+
+**Milestone checks**
+
+- [ ] `nasdedup-hub serve`: axum, central SQLite in WAL mode with one writer task; the hub's copy of each key carries the agent ID.
+- [ ] Sync batches keyed by agent ID, scan ID and sequence number, zstd-compressed JSON or MessagePack, inside the secure channel; the hub acknowledges the highest sequence stored; a schema mismatch is refused.
+- [ ] **Pairing (D2):** the hub has a permanent identity that agents remember; an agent pairs inside the encrypted key-free handshake, is approved with a code issued on the hub, and is issued its own key. The key is stored with owner-only permissions and never printed.
+- [ ] Later connections prove the agent's key; a connection without a known key gets nothing but the pairing exchange. An agent can be revoked on the hub, and paired again.
+- [ ] The hub's signing key exists and its public half is given to the agent at pairing (used from phase 3).
+- [ ] No connection carries index data in the clear; a test captures a sync and finds no path or hash in it.
+- [ ] **Roles (D3):** every node runs the agent; `nasdedup-hub` is optional on any node. An agent is configured with one hub address, and works with none.
+- [ ] Hub and agent run together on one development machine against localhost, with no container.
+- [ ] A second NAS joins as an agent only, from the same image with the hub switched off.
+- [ ] The agent on a hub node scans its shares mounted read-only, excluding the hub's data folder.
+- [x] The hub scans the machine it runs on, as an option: `nasdedup-hub serve --shares DIR` scans, compares and writes a report every day; one round at a time, however long it takes; missed and cut-off rounds are made up for. It uses the agent's code and a database of its own, which the hub takes in like any other machine's once it can. Other computers use `nasdedup service`. *(`controller/src/service.rs`, `hub/tests/serve.rs`. The command in `docker/compose.yml` ran on Ubuntu 24.04 with a read-only system, read-only shares, no network and two capabilities. Not run in Docker or on the NAS)*
+- [ ] `docker/compose.yml` runs in Container Manager on the DS920+.
+
+## Milestone 6 - analysis: duplicates and similarity
+
+**Brief acceptance checks**
+
+- [ ] A copy with one changed file is reported as such, with the file named.
+- [ ] Two copies that differ only in a swap file or Desktop DB are classed as Equivalent.
+- [x] A ZIP whose members exist extracted elsewhere is reported as fully extracted. *(`nasdedup show extracted`: `contents::an_archive_whose_files_all_lie_on_disk_is_reported_as_unpacked`, for every archive format)*
+
+**Milestone checks**
+
+- [x] **Exact duplicates in one index**, brought forward: files and whole folder trees, one copy kept per volume, copies on other volumes counted apart, hard links and tagged copies left out, a low and high figure with the method. *(`nasdedup show duplicates` and two pages in the app; `core/tests/duplicates.rs`, one test per rule. On 426 real files the extra bytes equal an independent count; 2 million files take about 6 seconds)*
+- [x] **Reference volumes (D3):** a mark on a volume or a folder, set by the user; "on the NAS" in every report below means "in the reference set". *(Migration 5; `nasdedup mark --as reference`, `show reference`, a button and a page in the app. `core/tests/reference.rs`)*
+- [x] **Copies without reading everything:** `scan --quick` reads names, sizes and dates; `compare` takes three 64 KiB samples of files that share their size with another, `compare --confirm` reads those in full. Likely copies are never in the certain figures. The app has all three steps, and asks before a full scan of a network share. *(Tried read-only on two real shares of the NAS over the network: 3,730 files in 5 s, 41,000 files in 150 s, and 18 s to compare all files over 50 MiB in 1.5 TB)*
+- [ ] Per file on a computer: verified copy on the NAS, copy only on another computer, duplicated within this machine, or the only copy anywhere; reclaimable bytes per machine, volume, user and folder.
+- [x] NAS duplicates within and across the shares; whole duplicated folder trees reported as one item. *(Shares of one server with the same capacity count as one disk, and a file reached through two shares as one file: `duplicates::shares_of_one_server_are_one_disk`, `a_share_inside_another_share_makes_no_duplicates`)*
+- [ ] Similarity classes (Identical, Equivalent, Superset or superseded, Similar, Unrelated) from file coverage per partition, with the volatile-file rules.
+- [ ] Bottom-k sketches of member sets for candidate search; families with a suggested best copy.
+- [ ] Downloads, intentional duplicates, large files and growth, rebuildable data.
+- [ ] Every figure carries a low and high estimate and its method.
+
+## Milestone 7 - console and shells (read-only) and reports
+
+- [ ] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only.
+- [ ] Native desktop apps, one per system, over one shared `AppController` (`nasdedup-controller::app`). They hold no logic, so what one can do they all can.
+  - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*
+  - [ ] macOS (AppKit), needs a Mac to build and look at.
+  - [ ] Linux (GTK 4).
+- [ ] Every milestone 6 report browsable; CSV and JSON export.
+- [ ] Scan status per agent, with every unreadable path listed.
+
+## Milestone 8 - packaging and services
+
+**Brief acceptance checks**
+
+- [ ] CI builds and tests all targets in the Build section, including the three Windows targets and the macOS universal binary. *(With installers.)*
+- [ ] Nothing on any scanned volume is modified, verified by comparing checksums of the test trees before and after. *(End to end: installed agent, scheduled scan, sync.)*
+
+**Milestone checks**
+
+- [ ] macOS `.pkg` with a launchd plist; Full Disk Access instructions on first run.
+- [ ] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`.
+- [ ] Windows MSI (`cargo-wix`) and a zip; the agent runs as a Windows service.
+- [ ] A release job; unsigned builds install and run; signing is optional.
+
+---
+
+## Risks found in milestone 1
+
+See the milestone 1 report in [OUTSTANDINGWORK.md](../OUTSTANDINGWORK.md) § Risks. The two that shape later milestones:
+
+1. **rusty-backup as a library** - the format crates are clean pure-Rust libraries; the dispatch that ties them together is not in any of them. Decided: port it into the private `nasdedup-imageopen` crate and keep it in step by hand until rusty-backup has its own.
+2. **Volume identity in the container and on macOS** - written in milestone 2, not yet run on either.

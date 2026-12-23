@@ -1,0 +1,454 @@
+//! Unix (Linux, macOS) side of the platform layer.
+//!
+//! Volume identity (IDs are described in `identity.rs`):
+//!
+//! - **Linux** finds the mount in `/proc/self/mountinfo` and asks the filesystem
+//!   itself for its UUID, which works inside a container where `/dev/disk` is
+//!   absent: Btrfs on any kernel, ext and XFS from Linux 6.9. Otherwise it looks
+//!   the device up in `/dev/disk/by-uuid`.
+//! - **macOS** asks `getattrlist` for the volume UUID. `/Users` and `/Applications`
+//!   are folders of the Data volume shown under `/`, so paths found that way are
+//!   stored as the Data volume has them.
+//!
+//! A mount with neither falls back to the scanner's ID, made of the machine and the
+//! mount point, which survives a reboot but is not recognised on another machine.
+
+use std::ffi::CString;
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+use super::mountinfo::{self, Mount};
+use super::{identity, FileMeta, Kind, VolumeInfo};
+
+pub fn stat(path: &Path) -> io::Result<FileMeta> {
+    let m = fs::symlink_metadata(path)?;
+    let ft = m.file_type();
+    let kind = if ft.is_symlink() {
+        Kind::Symlink
+    } else if ft.is_dir() {
+        Kind::Dir
+    } else if ft.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    };
+    Ok(FileMeta {
+        kind,
+        size: m.len(),
+        allocated: Some(m.blocks() * 512),
+        mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(),
+        ctime_ns: Some(m.ctime() * 1_000_000_000 + m.ctime_nsec()),
+        file_id: Some(format!("{:x}", m.ino())),
+        nlink: Some(m.nlink()),
+        owner: Some(m.uid().to_string()),
+        dev: Some(m.dev()),
+        placeholder: is_placeholder(&m),
+    })
+}
+
+// SF_DATALESS: an iCloud (or other file-provider) file whose content is not on disk.
+#[cfg(target_os = "macos")]
+fn is_placeholder(m: &Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt as _;
+    m.st_flags() & 0x4000_0000 != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_placeholder(_m: &Metadata) -> bool {
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[allow(clippy::disallowed_methods)]
+pub fn open_read(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // O_NOATIME is refused (EPERM) unless we own the file or are root; then read normally.
+    match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOATIME)
+        .open(path)
+    {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => File::open(path),
+        other => other,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[allow(clippy::disallowed_methods)]
+pub fn open_read(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Nice value for a scan: well behind normal work, yet it still moves on a busy machine.
+#[cfg(target_os = "linux")]
+const SCAN_NICE: libc::c_int = 10;
+
+/// `IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 7)`: last among normal readers. The idle class could
+/// starve on a NAS that is never idle, and older kernels keep it for root.
+#[cfg(target_os = "linux")]
+const SCAN_IOPRIO: libc::c_int = (2 << 13) | 7;
+
+// On Linux both calls act on one thread when given 0, whatever POSIX says about processes.
+#[cfg(target_os = "linux")]
+pub fn lower_thread_priority() -> io::Result<()> {
+    const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+    // SAFETY: plain system calls with integer arguments.
+    let io = unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, SCAN_IOPRIO) };
+    let io = if io == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    };
+    // SAFETY: as above.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, SCAN_NICE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    io
+}
+
+// Darwin's background state throttles CPU and disk together.
+#[cfg(target_os = "macos")]
+pub fn lower_thread_priority() -> io::Result<()> {
+    // SAFETY: a plain call; 0 is the calling thread.
+    match unsafe { libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn lower_thread_priority() -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub fn account_name(owner_id: &str) -> Option<String> {
+    let uid: libc::uid_t = owner_id.parse().ok()?;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: a zeroed passwd is only read once the call says it filled it in.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    // SAFETY: every pointer is to a live local buffer whose length is passed alongside.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found) };
+    if rc != 0 || found.is_null() {
+        return None;
+    }
+    // SAFETY: on success `pw_name` is a NUL-terminated string inside `buf`.
+    let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+    Some(name.to_string_lossy().into_owned())
+}
+
+/// What the OS says about the mount a path is on.
+struct Identity {
+    volume_id: Option<String>,
+    filesystem: Option<String>,
+    mount_root: PathBuf,
+    prefix: String,
+}
+
+/// By `/etc/localtime` or `TZ`, which a container has to be given.
+pub fn local_time() -> super::LocalTime {
+    let now = crate::scan::now_secs() as libc::time_t;
+    // SAFETY: both pointers are to live locals; `tm` is plain data.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    super::LocalTime {
+        year: tm.tm_year + 1900,
+        month: tm.tm_mon as u32 + 1,
+        day: tm.tm_mday as u32,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        second: tm.tm_sec as u32,
+    }
+}
+
+/// By the file system the path is on.
+pub fn is_network(path: &Path) -> bool {
+    let id = volume_info(path).ok().and_then(|v| v.volume_id);
+    id.is_some_and(|id| id.starts_with("share:"))
+}
+
+pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
+    let id = match identify(path) {
+        Some(id) => id,
+        None => Identity {
+            volume_id: None,
+            filesystem: None,
+            mount_root: highest_on_device(path)?,
+            prefix: String::new(),
+        },
+    };
+    let (capacity, free) = match statvfs(&id.mount_root) {
+        Ok((c, f)) => (Some(c), Some(f)),
+        Err(_) => (None, None),
+    };
+    Ok(VolumeInfo {
+        volume_id: id.volume_id,
+        mount_root: id.mount_root,
+        prefix: id.prefix,
+        label: None,
+        filesystem: id.filesystem,
+        capacity,
+        free,
+    })
+}
+
+// The highest ancestor still on the same device: the mount root, where nothing says better.
+fn highest_on_device(path: &Path) -> io::Result<PathBuf> {
+    let dev = fs::metadata(path)?.dev();
+    let mut root = path.to_path_buf();
+    while let Some(parent) = root.parent() {
+        match fs::metadata(parent) {
+            Ok(m) if m.dev() == dev => root = parent.to_path_buf(),
+            _ => break,
+        }
+    }
+    Ok(root)
+}
+
+// The statvfs field widths differ by platform, so the casts are not always no-ops.
+#[allow(clippy::unnecessary_cast)]
+fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
+    let c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `c` is a valid NUL-terminated path and `st` is a properly sized out-parameter.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unit = st.f_frsize as u64;
+    Ok((st.f_blocks as u64 * unit, st.f_bavail as u64 * unit))
+}
+
+#[cfg(target_os = "linux")]
+fn mounts() -> Vec<Mount> {
+    // The kernel's own list, not something a scan found.
+    #[allow(clippy::disallowed_methods)]
+    let text = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    mountinfo::parse(&text)
+}
+
+#[cfg(target_os = "linux")]
+fn identify(path: &Path) -> Option<Identity> {
+    let mounts = mounts();
+    let mount = mountinfo::mount_of(&mounts, path)?;
+    Some(Identity {
+        volume_id: mount_id(mount),
+        filesystem: Some(mount.fstype.clone()),
+        mount_root: mount.mount_point.clone(),
+        prefix: mount.root.trim_matches('/').to_string(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn mount_id(mount: &Mount) -> Option<String> {
+    match mount.fstype.as_str() {
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" => identity::from_share(&mount.source),
+        fstype => {
+            fs_uuid(&mount.mount_point, fstype).or_else(|| uuid_of_device(Path::new(&mount.source)))
+        }
+    }
+}
+
+/// `BTRFS_IOC_FS_INFO`: needs no privilege, and has been there since long before the NAS's kernel.
+#[cfg(target_os = "linux")]
+const BTRFS_IOC_FS_INFO: u32 = 0x8400_941F;
+
+/// `FS_IOC_GETFSUUID`, Linux 6.9 and later.
+#[cfg(target_os = "linux")]
+const FS_IOC_GETFSUUID: u32 = 0x8011_1500;
+
+// Ask the filesystem for its own UUID. Only kinds that keep it on disk: tmpfs makes one up per mount.
+#[cfg(target_os = "linux")]
+fn fs_uuid(mount_point: &Path, fstype: &str) -> Option<String> {
+    use std::os::fd::AsRawFd;
+    let (request, at) = match fstype {
+        // struct btrfs_ioctl_fs_info_args: max_id, num_devices (u64 each), then fsid.
+        "btrfs" => (BTRFS_IOC_FS_INFO, 16),
+        // struct fsuuid2: a length byte, then the UUID.
+        "ext2" | "ext3" | "ext4" | "xfs" | "f2fs" => (FS_IOC_GETFSUUID, 1),
+        _ => return None,
+    };
+    let dir = open_read(mount_point).ok()?;
+    let mut buf = [0u64; 128];
+    // SAFETY: both requests write at most 1024 bytes, which is the size of `buf`.
+    let rc = unsafe { libc::ioctl(dir.as_raw_fd(), request as _, buf.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    let bytes: Vec<u8> = buf[..5].iter().flat_map(|w| w.to_ne_bytes()).collect();
+    if request == FS_IOC_GETFSUUID && bytes[0] != 16 {
+        return None;
+    }
+    let uuid: [u8; 16] = bytes[at..at + 16].try_into().ok()?;
+    from_uuid_bytes(uuid)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn from_uuid_bytes(uuid: [u8; 16]) -> Option<String> {
+    (uuid != [0; 16])
+        .then(|| identity::from_uuid_name(&uuid::Uuid::from_bytes(uuid).to_string()))
+        .flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn uuid_of_device(source: &Path) -> Option<String> {
+    if !source.is_absolute() {
+        return None;
+    }
+    let source = fs::canonicalize(source).ok()?;
+    for entry in fs::read_dir("/dev/disk/by-uuid").ok()?.flatten() {
+        if fs::canonicalize(entry.path()).ok().as_deref() == Some(source.as_path()) {
+            return identity::from_uuid_name(&entry.file_name().to_string_lossy());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn mount_roots() -> Vec<PathBuf> {
+    mounts()
+        .into_iter()
+        // Disks and shares; the rest is proc, tmpfs and the like.
+        .filter(|m| m.source.starts_with('/') || m.source.contains(":/"))
+        .map(|m| m.mount_point)
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn identify(path: &Path) -> Option<Identity> {
+    let c = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c` is a valid path and `st` is a properly sized out-parameter.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let text = |field: &[libc::c_char]| -> String {
+        let bytes: Vec<u8> = field.iter().map(|c| *c as u8).collect();
+        let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..len]).into_owned()
+    };
+    let mount_point = PathBuf::from(text(&st.f_mntonname));
+    let fstype = text(&st.f_fstypename);
+    let volume_id = match fstype.as_str() {
+        "smbfs" | "nfs" | "afpfs" => identity::from_share(&text(&st.f_mntfromname)),
+        _ => volume_uuid(&mount_point),
+    };
+    let (mount_root, prefix) = if path.starts_with(&mount_point) {
+        (mount_point, String::new())
+    } else {
+        // Reached through a firmlink: `/Users` is `Users` on the Data volume.
+        let shown_at = highest_on_device(path).ok()?;
+        let prefix = super::relative(Path::new("/"), &shown_at);
+        (shown_at, prefix)
+    };
+    Some(Identity {
+        volume_id,
+        filesystem: Some(fstype),
+        mount_root,
+        prefix,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn volume_uuid(mount_point: &Path) -> Option<String> {
+    #[repr(C)]
+    struct Reply {
+        length: u32,
+        uuid: [u8; 16],
+    }
+    let c = CString::new(mount_point.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a zeroed attrlist asks for nothing; the fields below are the whole request.
+    let mut want: libc::attrlist = unsafe { std::mem::zeroed() };
+    want.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    want.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID;
+    let mut reply = Reply {
+        length: 0,
+        uuid: [0; 16],
+    };
+    // SAFETY: every pointer is live and the reply's size is passed alongside.
+    let rc = unsafe {
+        libc::getattrlist(
+            c.as_ptr(),
+            (&mut want as *mut libc::attrlist).cast(),
+            (&mut reply as *mut Reply).cast(),
+            std::mem::size_of::<Reply>(),
+            0,
+        )
+    };
+    (rc == 0 && reply.length as usize == std::mem::size_of::<Reply>())
+        .then(|| from_uuid_bytes(reply.uuid))
+        .flatten()
+}
+
+#[cfg(target_os = "macos")]
+pub fn mount_roots() -> Vec<PathBuf> {
+    let mut roots = vec![PathBuf::from("/"), PathBuf::from("/System/Volumes/Data")];
+    if let Ok(volumes) = fs::read_dir("/Volumes") {
+        roots.extend(volumes.flatten().map(|e| e.path()));
+    }
+    roots
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn identify(_path: &Path) -> Option<Identity> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn mount_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    // Milestone 2, volume identity in a container: the ioctl and the device lookup must agree.
+    #[test]
+    fn the_filesystem_and_dev_disk_give_the_same_id() {
+        let mut compared = 0;
+        for m in mounts() {
+            let (asked, looked_up) = (
+                fs_uuid(&m.mount_point, &m.fstype),
+                uuid_of_device(Path::new(&m.source)),
+            );
+            if let (Some(a), Some(b)) = (asked, looked_up) {
+                assert_eq!(a, b, "{m:?}");
+                compared += 1;
+            }
+        }
+        println!("compared {compared} mounts");
+    }
+
+    // Read back from the kernel, and from a second thread to show it was not touched.
+    #[test]
+    fn lower_priority_covers_cpu_and_disk_and_stays_on_its_thread() {
+        // SAFETY: plain system calls with integer arguments.
+        let current = || unsafe {
+            (
+                libc::getpriority(libc::PRIO_PROCESS, 0),
+                libc::syscall(libc::SYS_ioprio_get, 1, 0) as libc::c_int,
+            )
+        };
+        let before = std::thread::spawn(current).join().unwrap();
+        let lowered = std::thread::spawn(move || {
+            lower_thread_priority().unwrap();
+            current()
+        });
+        assert_eq!(lowered.join().unwrap(), (SCAN_NICE, SCAN_IOPRIO));
+        assert_eq!(std::thread::spawn(current).join().unwrap(), before);
+    }
+
+    #[test]
+    fn a_tmpfs_has_no_id() {
+        assert_eq!(fs_uuid(Path::new("/dev/shm"), "tmpfs"), None);
+    }
+}

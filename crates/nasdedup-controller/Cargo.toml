@@ -1,0 +1,37 @@
+[package]
+name = "nasdedup-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "What a NasDedup user is doing: one controller per task, shared by every front end"
+
+[features]
+# Passed straight through, so a shell never names the handlers crate.
+default = []
+gzip = ["nasdedup-handlers/gzip"]
+bzip2 = ["nasdedup-handlers/bzip2"]
+xz = ["nasdedup-handlers/xz"]
+zstd = ["nasdedup-handlers/zstd"]
+zip = ["nasdedup-handlers/zip"]
+tar = ["nasdedup-handlers/tar"]
+sevenz = ["nasdedup-handlers/sevenz"]
+lha = ["nasdedup-handlers/lha"]
+cab = ["nasdedup-handlers/cab"]
+rar = ["nasdedup-handlers/rar"]
+rb-disk = ["nasdedup-handlers/rb-disk"]
+
+[lints]
+workspace = true
+
+[dependencies]
+nasdedup-core.workspace = true
+nasdedup-handlers.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+log.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

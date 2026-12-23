@@ -1,0 +1,305 @@
+//! Finding copies without reading everything (docs/BRIEF.md: the reference set is far
+//! larger than what a network or a night can read).
+//!
+//! Two files can only be the same when they have the same size, and every scan
+//! records sizes. So only files that share their size with another are looked
+//! at, and of those three pieces are read: the first, the middle and the last
+//! 64 KiB. Files that agree in all are **likely** the same. Small files, up to the
+//! three pieces, are read whole and hashed as a scan would.
+//!
+//! With [`CompareOptions::confirm`], files that are likely copies are then read in full, which
+//! makes it certain or shows that they differ after all.
+//!
+//! The largest files come first and every batch is stored, so stopping early keeps
+//! the most useful part. A file is only trusted if it is still the one the index
+//! describes. Placeholders and links are never read, as in a scan.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+use anyhow::Result;
+use rayon::prelude::*;
+use rusqlite::params;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::db::Db;
+use crate::hash::HashResult;
+use crate::platform::{self, FileMeta, Kind, VolumeInfo};
+use crate::scan::{hash_file, hashing_pool, Counts, ScanError, ScanMonitor};
+use crate::{store, volumes};
+
+const PIECE: usize = 64 << 10;
+
+/// Up to this size the pieces are the whole file.
+const SMALL: u64 = 3 * PIECE as u64;
+
+/// Files done between two writes to the database.
+const BATCH: usize = 256;
+
+/// Errors named in the report; all are counted.
+const ERRORS_NAMED: usize = 100;
+
+#[derive(Debug, Clone, Default)]
+pub struct CompareOptions {
+    /// Read likely copies in full.
+    pub confirm: bool,
+    /// Leave files smaller than this alone.
+    pub min_size: u64,
+    /// Reading threads; 0 for the default.
+    pub threads: usize,
+    pub low_priority: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CompareReport {
+    /// False when it was stopped early. What was done is kept.
+    pub completed: bool,
+    /// Files that share their size with another and had not been looked at.
+    pub candidates: u64,
+    pub sampled: u64,
+    /// Files read in full, because they are small or to confirm them.
+    pub hashed: u64,
+    pub read_bytes: u64,
+    /// Likely copies left, and what reading them in full would take.
+    pub unconfirmed: u64,
+    pub unconfirmed_bytes: u64,
+    /// Files on volumes that are not connected now.
+    pub not_connected: u64,
+    /// Files that are gone or changed since they were scanned.
+    pub changed: u64,
+    pub errors: u64,
+    pub first_errors: Vec<ScanError>,
+}
+
+/// One file to read.
+struct Job {
+    entry_id: i64,
+    volume_id: String,
+    path: String,
+    size: u64,
+    mtime_ns: Option<i64>,
+    file_id: Option<String>,
+    scan: i64,
+}
+
+enum Done {
+    Sampled([u8; 32]),
+    Hashed(HashResult),
+    NotConnected,
+    Changed,
+    Failed(String),
+    Stopped,
+}
+
+pub fn compare(
+    db: &mut Db,
+    opts: &CompareOptions,
+    monitor: &dyn ScanMonitor,
+) -> Result<CompareReport> {
+    let mounts = volumes::mounts(db)?;
+    let pool = hashing_pool(opts.threads, opts.low_priority)?;
+    let mut run = Run {
+        mounts,
+        pool,
+        monitor,
+        report: CompareReport::default(),
+        counts: Counts::default(),
+    };
+    // Files of a size where not all are hashed yet. Those that are take part too: their samples
+    // are what the others are compared with. A small hashed file needs none.
+    let jobs = jobs(
+        db,
+        "e.size IN (SELECT size FROM entries
+             WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL
+             GROUP BY size HAVING COUNT(*) > 1 AND COUNT(content_hash) < COUNT(*))
+           AND (e.size > ?2 OR e.content_hash IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.entry_id = e.entry_id)",
+        opts.min_size.max(1),
+    )?;
+    run.report.candidates = jobs.len() as u64;
+    let mut going = run.all(db, &jobs, false)?;
+    if opts.confirm && going {
+        let jobs = unconfirmed(db, opts.min_size.max(1))?;
+        going = run.all(db, &jobs, true)?;
+    }
+    let left = unconfirmed(db, opts.min_size.max(1))?;
+    run.report.unconfirmed = left.len() as u64;
+    run.report.unconfirmed_bytes = left.iter().map(|j| j.size).sum();
+    run.report.completed = going;
+    Ok(run.report)
+}
+
+/// How many files are likely copies that were not read in full, and their size.
+pub(crate) fn left_to_confirm(db: &Db) -> Result<(u64, u64)> {
+    let left = unconfirmed(db, 1)?;
+    Ok((left.len() as u64, left.iter().map(|j| j.size).sum()))
+}
+
+/// Files not read in full that have the samples of another file.
+fn unconfirmed(db: &Db, min_size: u64) -> Result<Vec<Job>> {
+    jobs(
+        db,
+        "e.content_hash IS NULL AND ?2 = ?2 AND e.entry_id IN (
+             SELECT s.entry_id FROM samples s WHERE s.sample IN (
+                 SELECT s.sample FROM samples s JOIN entries o ON o.entry_id = s.entry_id
+                 WHERE o.deleted_in_scan IS NULL GROUP BY s.sample HAVING COUNT(*) > 1))",
+        min_size,
+    )
+}
+
+fn jobs(db: &Db, which: &str, min_size: u64) -> Result<Vec<Job>> {
+    db.large_cache()?;
+    // By place on the disk within one size, which is kinder to spinning ones.
+    let mut stmt = db.conn.prepare(&format!(
+        "SELECT e.entry_id, e.volume_id, d.path, e.name, e.size, e.mtime_ns, e.file_id, e.last_scan
+         FROM entries e JOIN dirs d ON d.dir_id = e.dir_id
+         WHERE e.kind = 'file' AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL
+           AND e.size >= ?1 AND {which}
+         ORDER BY e.size DESC, e.volume_id, d.path, e.name"
+    ))?;
+    let rows = stmt.query_map(params![min_size as i64, SMALL as i64], |r| {
+        Ok(Job {
+            entry_id: r.get(0)?,
+            volume_id: r.get(1)?,
+            path: crate::tree::join(&r.get::<_, String>(2)?, &r.get::<_, String>(3)?),
+            size: r.get::<_, i64>(4)? as u64,
+            mtime_ns: r.get(5)?,
+            file_id: r.get(6)?,
+            scan: r.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+struct Run<'a> {
+    mounts: HashMap<String, Vec<VolumeInfo>>,
+    pool: rayon::ThreadPool,
+    monitor: &'a dyn ScanMonitor,
+    report: CompareReport,
+    /// For the progress line.
+    counts: Counts,
+}
+
+impl Run<'_> {
+    /// Read and store every job; false when it was stopped.
+    fn all(&mut self, db: &mut Db, jobs: &[Job], in_full: bool) -> Result<bool> {
+        for batch in jobs.chunks(BATCH) {
+            let done: Vec<Done> = self.pool.install(|| {
+                let one = |job: &Job| self.read(job, in_full || job.size <= SMALL);
+                batch.par_iter().map(one).collect()
+            });
+            let tx = db.conn.transaction()?;
+            for (job, done) in batch.iter().zip(done) {
+                match done {
+                    Done::Sampled(sample) => {
+                        self.report.sampled += 1;
+                        self.report.read_bytes += SMALL;
+                        tx.prepare_cached(
+                            "INSERT INTO samples (entry_id, sample) VALUES (?1, ?2)
+                             ON CONFLICT (entry_id) DO UPDATE SET sample = excluded.sample",
+                        )?
+                        .execute(params![job.entry_id, sample])?;
+                    }
+                    Done::Hashed(h) => {
+                        self.report.hashed += 1;
+                        self.report.read_bytes += h.bytes;
+                        let kind = h.detected_type.as_deref();
+                        store::insert_content(&tx, &h.sha256, h.bytes, kind, job.scan)?;
+                        tx.prepare_cached(
+                            "UPDATE entries SET content_hash = ?2, crc32 = ?3,
+                                 detected_type = COALESCE(?4, detected_type)
+                             WHERE entry_id = ?1",
+                        )?
+                        .execute(params![
+                            job.entry_id,
+                            h.sha256,
+                            h.crc32,
+                            kind
+                        ])?;
+                    }
+                    Done::NotConnected => self.report.not_connected += 1,
+                    Done::Changed => self.report.changed += 1,
+                    Done::Failed(message) => {
+                        self.report.errors += 1;
+                        if self.report.first_errors.len() < ERRORS_NAMED {
+                            self.report.first_errors.push(ScanError {
+                                path: job.path.clone(),
+                                kind: "read".into(),
+                                message,
+                            });
+                        }
+                    }
+                    Done::Stopped => {}
+                }
+            }
+            tx.commit()?;
+            if self.monitor.cancelled() {
+                return Ok(false);
+            }
+            self.counts.files += batch.len() as u64;
+            self.counts.hashed_bytes = self.report.read_bytes;
+            let last = batch.last().map_or("", |j| &j.path);
+            self.monitor.progress(last, &self.counts);
+        }
+        Ok(true)
+    }
+
+    fn read(&self, job: &Job, in_full: bool) -> Done {
+        if self.monitor.cancelled() {
+            return Done::Stopped;
+        }
+        let mounts = self.mounts.get(&job.volume_id).into_iter().flatten();
+        let places: Vec<PathBuf> = mounts.filter_map(|m| m.locate(&job.path)).collect();
+        let Some(first) = places.first() else {
+            return Done::NotConnected;
+        };
+        let is_it = |m: &FileMeta| {
+            m.kind == Kind::File
+                && !m.placeholder
+                && m.size == job.size
+                && Some(m.mtime_ns) == job.mtime_ns
+                && m.file_id == job.file_id
+        };
+        let now = places
+            .iter()
+            .find_map(|p| Some((p, platform::stat(p).ok()?)));
+        let Some((path, meta)) = now else {
+            // Not at any place: gone, or not to be reached.
+            return match platform::stat(first) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Done::Failed(e.to_string()),
+                _ => Done::Changed,
+            };
+        };
+        if !is_it(&meta) {
+            return Done::Changed;
+        }
+        if in_full {
+            return match hash_file(path, &meta, self.monitor, &mut |_| {}) {
+                Ok(h) => Done::Hashed(h),
+                Err(_) if self.monitor.cancelled() => Done::Stopped,
+                Err(e) => Done::Failed(e),
+            };
+        }
+        let sample = platform::open_read(path).and_then(|mut f| sample(&mut f, job.size));
+        match (sample, platform::stat(path)) {
+            (Ok(sample), Ok(after)) if is_it(&after) => Done::Sampled(sample),
+            (Ok(_), _) => Done::Changed,
+            (Err(e), _) => Done::Failed(e.to_string()),
+        }
+    }
+}
+
+fn sample(src: &mut (impl Read + Seek), size: u64) -> std::io::Result<[u8; 32]> {
+    let mut sha = Sha256::new();
+    sha.update(size.to_le_bytes());
+    let mut piece = vec![0; PIECE];
+    let last = size - PIECE as u64;
+    for at in [0, last / 2, last] {
+        src.seek(SeekFrom::Start(at))?;
+        src.read_exact(&mut piece)?;
+        sha.update(&piece);
+    }
+    Ok(sha.finalize().into())
+}

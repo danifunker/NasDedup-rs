@@ -1,0 +1,56 @@
+# NasDedup-rs: a virtual workspace. Every crate lives under crates/ and takes its
+# version, edition and licence from here. See docs/PLAN.md for what each one owns.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "AGPL-3.0"
+authors = ["Dani <dani@funkervogt.com>"]
+
+[workspace.dependencies]
+nasdedup-controller = { path = "crates/nasdedup-controller", version = "0.1.0" }
+nasdedup-core = { path = "crates/nasdedup-core", version = "0.1.0" }
+nasdedup-handlers = { path = "crates/nasdedup-handlers", version = "0.1.0", default-features = false }
+nasdedup-imageopen = { path = "crates/nasdedup-imageopen" }
+
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+env_logger = "0.11"
+toml = "1"
+globset = "0.4"
+dirs = "7"
+rayon = "1"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.11"
+crc32fast = "1"
+# Content sniffing; the extension is only a tiebreaker (docs/BRIEF.md § Content handlers).
+file-format = "0.29"
+# `bundled` compiles SQLite from source, so no target needs a system libsqlite3.
+rusqlite = { version = "0.44", features = ["bundled"] }
+tempfile = "3"
+
+# rusty-backup's reusable crates, pinned to a pushed revision for CI and releases.
+# For local work against ../rusty-backup copy .cargo/config.toml.example to
+# .cargo/config.toml (a [patch] to the path). See docs/rusty-backup-dependency.md.
+disk-core = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false }
+part-tables = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-pc = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+
+# The write ban's list is in clippy.toml; the crates that touch scanned files deny it in lib.rs.
+[workspace.lints.clippy]
+disallowed_methods = "allow"
+
+# Line tables only, as in rusty-backup: full debuginfo makes test links slow and large.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,67 @@
+[package]
+name = "nasdedup-handlers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Built-in content handlers for NasDedup, each behind a cargo feature"
+
+[features]
+# Everything that builds on every target. `rar` and `rb-disk` are opt-in until
+# milestone 3 / 4 use them; CI builds both on every target from day one.
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"]
+# flate2 on its pure-Rust backend (miniz_oxide): no C zlib to cross-compile.
+gzip = ["dep:flate2"]
+# bzip2 0.6 defaults to the pure-Rust libbz2-rs-sys.
+bzip2 = ["dep:bzip2"]
+# liblzma builds its bundled C sources with `cc`.
+xz = ["dep:liblzma"]
+# The C libzstd, built by zstd-sys with `cc`.
+zstd = ["dep:zstd"]
+# Needs `gzip` for flate2's pure-Rust backend. Zstandard inside a ZIP is left out: the zip crate
+# would bring a second libzstd.
+zip = ["dep:zip", "gzip"]
+tar = ["dep:tar"]
+# Pure Rust.
+sevenz = ["dep:sevenz-rust2"]
+lha = ["dep:delharc"]
+cab = ["dep:cab"]
+# unrar (C++, RAR licence: read-only use is permitted). RAR files are listed without it;
+# this only proves that it builds, for reading compressed members later.
+rar = ["dep:unrar"]
+# rusty-backup's disk-image crates, reached through nasdedup-imageopen (milestone 4).
+rb-disk = ["dep:nasdedup-imageopen"]
+
+# It is its own helper program, so it needs its own `main`.
+[[test]]
+name = "isolation"
+harness = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The tests make 7z files too.
+sevenz-rust2 = { version = "0.20", default-features = false, features = ["compress"] }
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[dependencies]
+nasdedup-core.workspace = true
+anyhow.workspace = true
+crc32fast.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+bzip2 = { version = "0.6", optional = true }
+liblzma = { version = "0.4", optional = true }
+zstd = { version = "0.14", optional = true }
+unrar = { version = "0.5", optional = true }
+zip = { version = "7.3", optional = true, default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz"] }
+delharc = { version = "0.6", optional = true }
+cab = { version = "0.6", optional = true }
+tar = { version = "0.4", optional = true, default-features = false }
+sevenz-rust2 = { version = "0.20", optional = true, default-features = false, features = ["bzip2", "ppmd", "deflate"] }
+nasdedup-imageopen = { workspace = true, optional = true }

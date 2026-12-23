@@ -1,0 +1,46 @@
+[package]
+name = "nasdedup-win32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "NasDedup's native Windows app: Win32 over nasdedup-controller"
+publish = false
+
+# Not `nasdedup`: on Windows that is the command-line tool's file name.
+[[bin]]
+name = "nasdedup-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+# A pure view over nasdedup_controller::app. Everything is gated on Windows, so
+# `cargo build --workspace` elsewhere builds a program that only says so.
+[dependencies]
+nasdedup-controller = { workspace = true, features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Time",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+# The manifest (common controls 6, per-monitor DPI), the icon and the version information.
+embed-resource = "3"

@@ -1,0 +1,21 @@
+[package]
+name = "nasdedup-imageopen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Open a disk image, list its partitions and open a filesystem: a stand-in for a future rusty-backup crate"
+# A stopgap, not a product: rusty-backup is to grow its own crate for this, and
+# this one is deleted when it does. See docs/rusty-backup-dependency.md.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+disk-core = { workspace = true, features = ["fs"] }
+part-tables.workspace = true
+fs-pc.workspace = true
+

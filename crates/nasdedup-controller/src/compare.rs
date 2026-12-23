@@ -1,0 +1,97 @@
+//! Finding likely copies by size and samples, and confirming them
+//! (`nasdedup_core::compare`). One run at a time, as with a scan.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nasdedup_core::compare::{compare, CompareOptions, CompareReport};
+use nasdedup_core::{Db, ScanMonitor};
+
+use crate::job::{Job, JobCtx, Notify};
+use crate::{lock, Controller, Counts, Failure, FailureKind};
+
+#[derive(Debug)]
+pub enum CompareAction {
+    Start {
+        db: PathBuf,
+        options: CompareOptions,
+    },
+    /// What was done is kept, and the next run carries on from it.
+    Cancel,
+}
+
+#[derive(Debug)]
+pub enum CompareEffect {
+    Finished(CompareReport),
+    Failed(Failure),
+    AlreadyRunning,
+}
+
+pub struct CompareController {
+    notify: Arc<dyn Notify>,
+    job: Option<Job<Counts, CompareReport>>,
+}
+
+impl CompareController {
+    pub fn new(notify: Arc<dyn Notify>) -> Self {
+        CompareController { notify, job: None }
+    }
+
+    /// Files done and bytes read so far, or `None` when nothing runs.
+    pub fn progress(&self) -> Option<Counts> {
+        self.job.as_ref().map(Job::progress)
+    }
+}
+
+struct Monitor<'a>(&'a JobCtx<Counts, CompareReport>);
+
+impl ScanMonitor for Monitor<'_> {
+    fn cancelled(&self) -> bool {
+        self.0.cancelled()
+    }
+
+    fn progress(&self, _: &str, counts: &Counts) {
+        self.0.set_progress(counts.clone());
+    }
+}
+
+impl Controller for CompareController {
+    type Action = CompareAction;
+    type Effect = CompareEffect;
+
+    fn apply(&mut self, action: CompareAction) -> Vec<CompareEffect> {
+        match action {
+            CompareAction::Start { .. } if self.job.is_some() => {
+                return vec![CompareEffect::AlreadyRunning]
+            }
+            CompareAction::Start { db, options } => {
+                let notify = Arc::clone(&self.notify);
+                self.job = Some(Job::start("compare", notify, move |ctx| {
+                    if !db.exists() {
+                        return Err(Failure::new(
+                            FailureKind::NotFound,
+                            format!("no database at {}; scan something first", db.display()),
+                        ));
+                    }
+                    let _alone = lock(&db)?;
+                    let mut db = Db::open(&db)?;
+                    Ok(compare(&mut db, &options, &Monitor(ctx))?)
+                }));
+            }
+            CompareAction::Cancel => {
+                if let Some(job) = &self.job {
+                    job.cancel();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    fn tick(&mut self) -> Vec<CompareEffect> {
+        let Some(outcome) = self.job.as_ref().and_then(Job::take_outcome) else {
+            return Vec::new();
+        };
+        self.job = None;
+        vec![outcome.map_or_else(CompareEffect::Failed, CompareEffect::Finished)]
+    }
+}

@@ -1,0 +1,87 @@
+# The NasDedup hub on a Synology NAS (Container Manager). For now it does one of its two
+# jobs: it looks at the shares below every night and writes a report. Taking in
+# the other computers and the console come later, in this same container. How
+# to set it up: README.md in this folder.
+#
+# It cannot change your files: every share is mounted read-only, which the
+# kernel enforces, and only the data folder can be written to.
+services:
+  hub:
+    image: ubuntu:24.04
+    container_name: nasdedup-hub
+    restart: unless-stopped
+
+    # The program is copied first because files put on a share by hand are not always
+    # marked as programs.
+    entrypoint:
+      - sh
+      - -c
+      - 'cp /app/nasdedup-hub /run/nasdedup/ && chmod 755 /run/nasdedup/nasdedup-hub && exec /run/nasdedup/nasdedup-hub "$$@"'
+      - nasdedup-hub
+    command:
+      - serve
+      # Scan this NAS itself: every share under "volumes" below. Without this line the hub
+      # leaves the NAS's own files alone.
+      - --shares=/shares
+      # Every day at this time. The first round starts at once and runs until it is
+      # finished, however long that is; no second one starts meanwhile.
+      - --at=02:00
+      # Names, sizes and dates only; then a little of the files that may be copies.
+      - --quick
+      - --compare
+      # To read likely copies in full as well, and stop doing that in the morning,
+      # remove the # from these two lines:
+      # - --confirm
+      # - --until=07:00
+      - --report=/data/report
+
+    environment:
+      NASDEDUP_DB: /data/nas-agent.db
+      NASDEDUP_HUB_DB: /data/hub.db
+
+    volumes:
+      # The shares to look at. Keep "read_only: true". For another share, copy one of
+      # these blocks. If a share is on another volume, change
+      # /volume1. A path that does not exist stops the start; nothing is created.
+      - type: bind
+        source: /volume1/ConsoleGames
+        target: /shares/ConsoleGames
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /volume1/Media
+        target: /shares/Media
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: /volume1/Software
+        target: /shares/Software
+        read_only: true
+        bind: { create_host_path: false }
+      # This project's own folder: the program, and what it writes.
+      - ./app:/app:ro
+      - ./data:/data
+      # The NAS's own time zone, for --at.
+      - /etc/localtime:/etc/localtime:ro
+
+    # Everything a container has and this one does not need is taken away.
+    # The network comes back when the hub has something to receive.
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /run/nasdedup:exec,mode=755
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      # Read every file whoever owns it, and write to the data folder whoever owns that. The
+      # shares stay read-only: without CAP_SYS_ADMIN nothing in here can remount them.
+      - DAC_READ_SEARCH
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    # Leave the NAS usable for everything else.
+    mem_limit: 2g
+    cpu_shares: 256
+    # Time to store what was done when it is stopped.
+    stop_grace_period: 60s

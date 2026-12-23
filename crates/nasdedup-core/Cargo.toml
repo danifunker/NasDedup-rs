@@ -1,0 +1,35 @@
+[package]
+name = "nasdedup-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Schema, scanner, delta scans, hashing and the handler trait shared by the NasDedup agent and hub"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+toml.workspace = true
+globset.workspace = true
+rayon.workspace = true
+uuid.workspace = true
+sha2.workspace = true
+crc32fast.workspace = true
+file-format.workspace = true
+rusqlite.workspace = true
+# Scratch copies of archives inside archives, deleted by the system on close.
+tempfile.workspace = true
+
+# statvfs for volume capacity, thread priority, and O_NOATIME so a scan leaves access times alone.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# One handle per file gives the file ID, link count, change time and allocated size.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }

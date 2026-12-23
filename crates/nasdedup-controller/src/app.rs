@@ -1,0 +1,1627 @@
+//! The desktop app: which page is open, what its table holds, which commands
+//! can be used now, and the scan that runs behind it. Every desktop shell is a
+//! view over this one controller (docs/PLAN.md, "Shells").
+//!
+//! A shell draws [`AppController::view`], sends an [`AppAction`] for each thing
+//! the user does, and carries out the [`AppEffect`]s. It decides nothing: labels,
+//! order, which commands are enabled and what a key does all come from here.
+//! The app is read-only for scanned files, as everything is before phase 3.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use nasdedup_core::platform;
+
+use crate::compare::{CompareAction, CompareController, CompareEffect};
+use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
+use crate::show::{ShowAction, ShowController, ShowEffect};
+use crate::table::{format_size, Cell, Column, Row, Sort, Table};
+use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
+use crate::{
+    CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
+    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, ReferenceItem,
+    ReferenceQuery, ReferenceReport, ScanReport, ScanRow, SpaceReport, Standing, UsageRow, Verify,
+    VolumeFigures, VolumeState, VolumeStatus,
+};
+
+/// How many past scans the app lists.
+const SCANS_SHOWN: u32 = 500;
+
+/// How many duplicates the app lists; the status line has the total of all.
+const DUPLICATES_SHOWN: usize = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Volumes,
+    Space,
+    Usage,
+    Folders,
+    Duplicates,
+    Reference,
+    Extracted,
+    Scans,
+    Problems,
+}
+
+impl Page {
+    /// In the order the navigation lists them.
+    pub const ALL: [Page; 9] = [
+        Page::Volumes,
+        Page::Space,
+        Page::Usage,
+        Page::Folders,
+        Page::Duplicates,
+        Page::Reference,
+        Page::Extracted,
+        Page::Scans,
+        Page::Problems,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Volumes => "Volumes",
+            Page::Space => "Space",
+            Page::Usage => "Usage",
+            Page::Folders => "Large folders",
+            Page::Duplicates => "Duplicates",
+            Page::Reference => "On the reference",
+            Page::Extracted => "Unpacked archives",
+            Page::Scans => "Scans",
+            Page::Problems => "Problems",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Page::Volumes => "Every drive and share in the index, connected or not.",
+            Page::Space => "Where each volume's space went, from its last scan as a whole.",
+            Page::Usage => "What each account owns and each home folder holds.",
+            Page::Folders => {
+                "Folders counted as a whole that are large, or have grown since the last scan."
+            }
+            Page::Duplicates => {
+                "Files and folders that are there more than once. Copies on another volume may be backups."
+            }
+            Page::Reference => {
+                "What a reference volume has already. Mark one, such as your NAS, on the Volumes page."
+            }
+            Page::Extracted => "Archives whose files all lie on disk as well.",
+            Page::Scans => "Past scans, newest first.",
+            Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
+        }
+    }
+
+    fn when_empty(self) -> &'static str {
+        match self {
+            Page::Volumes => "Nothing has been scanned yet. Choose Scan folder to begin.",
+            Page::Space => "No volume has been scanned as a whole yet.",
+            Page::Usage => "Nothing has been scanned yet.",
+            Page::Folders => "No folder stands out.",
+            Page::Duplicates => "No duplicates among the files whose contents were read.",
+            Page::Reference => "Nothing outside a reference volume is known to be on one.",
+            Page::Extracted => "No archive has all of its files on disk as well.",
+            Page::Scans => "Nothing has been scanned yet.",
+            Page::Problems => "The scan read everything it visited.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Command {
+    ScanFolder,
+    /// Stops whatever runs: a scan or a comparison.
+    Stop,
+    ScanVolume,
+    /// Permanent if the selected volume is removable, and the other way round.
+    ToggleMark,
+    /// Make the selected volume a reference volume, or an ordinary one again.
+    ToggleReference,
+    ScanAgain,
+    ShowProblems,
+    Refresh,
+    /// Sample the files that have the size of another one.
+    FindCopies,
+    /// Read the likely copies in full.
+    ConfirmCopies,
+    /// A tick box: scan names, sizes and dates only.
+    Quick,
+    /// A tick box: scan without giving way to other programs.
+    FullSpeed,
+}
+
+impl Command {
+    /// A stable name for UI automation; never shown.
+    pub fn id(self) -> &'static str {
+        match self {
+            Command::ScanFolder => "scan-folder",
+            Command::Stop => "stop",
+            Command::ScanVolume => "scan-volume",
+            Command::ToggleMark => "toggle-mark",
+            Command::ToggleReference => "toggle-reference",
+            Command::ScanAgain => "scan-again",
+            Command::ShowProblems => "show-problems",
+            Command::Refresh => "refresh",
+            Command::FindCopies => "find-copies",
+            Command::ConfirmCopies => "confirm-copies",
+            Command::Quick => "quick",
+            Command::FullSpeed => "full-speed",
+        }
+    }
+}
+
+/// A key a shell reports. `Primary` is Ctrl, or Cmd on a Mac.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Primary(char),
+    F5,
+    Escape,
+}
+
+/// Every shortcut. The only place one is decided.
+pub const KEYS: &[(Key, Command)] = &[
+    (Key::Primary('N'), Command::ScanFolder),
+    (Key::Primary('R'), Command::Refresh),
+    (Key::F5, Command::Refresh),
+    (Key::Escape, Command::Stop),
+];
+
+/// One command as it stands now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Button {
+    pub command: Command,
+    pub label: &'static str,
+    pub enabled: bool,
+    /// `Some` for a tick box.
+    pub ticked: Option<bool>,
+}
+
+/// Everything a shell draws.
+#[derive(Debug, Clone, PartialEq)]
+pub struct View {
+    pub page: Page,
+    pub about: &'static str,
+    pub buttons: Vec<Button>,
+    pub table: Table,
+    pub sort: Option<Sort>,
+    /// The selected row of `table`.
+    pub selected: Option<usize>,
+    /// Shown in place of an empty table; empty while it is still being read.
+    pub empty: &'static str,
+    pub status: String,
+    /// Something is running whose end is not known.
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum AppAction {
+    Open(Page),
+    Command(Command),
+    Key(Key),
+    Select(Option<usize>),
+    /// A click on a column title.
+    Sort(usize),
+    /// A double click or Enter on a row.
+    Activate,
+    /// The answer to [`AppEffect::PickFolder`].
+    FolderPicked(Option<PathBuf>),
+    /// The answer to [`AppEffect::Ask`]: the place of the button, `None` when it was dismissed.
+    Answer(Option<usize>),
+    /// The user wants the window closed.
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppEffect {
+    /// Draw [`AppController::view`] again.
+    Redraw,
+    /// Ask for a folder to scan; answer with [`AppAction::FolderPicked`].
+    PickFolder {
+        title: &'static str,
+    },
+    /// Tell the user something went wrong.
+    Alert {
+        title: String,
+        text: String,
+    },
+    /// Ask a question with a button for each choice; answer with [`AppAction::Answer`].
+    Ask {
+        title: String,
+        text: String,
+        choices: Vec<&'static str>,
+        /// The button Enter presses: never one that starts something long or loses anything.
+        default: usize,
+    },
+    Quit,
+}
+
+#[derive(Default)]
+struct Data {
+    volumes: Vec<VolumeStatus>,
+    scans: Vec<ScanRow>,
+    space: Vec<SpaceReport>,
+    usage: Vec<UsageRow>,
+    folders: Vec<FlagRow>,
+    duplicates: DuplicateReport,
+    reference: ReferenceReport,
+    extracted: Vec<ExtractedRow>,
+    /// The scan whose problems are listed, and the list.
+    problems: Option<(i64, Vec<ErrorRow>)>,
+}
+
+/// What the open question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Question {
+    /// A full scan of a folder on another machine.
+    NetworkScan(PathBuf),
+    ConfirmCopies,
+    Close,
+}
+
+pub struct AppController {
+    db: PathBuf,
+    version: String,
+    scan: ScanController,
+    compare: CompareController,
+    show: ShowController,
+    marks: VolumesController,
+    page: Page,
+    data: Data,
+    /// The scan to list the problems of; the newest one with any until the user picks.
+    problems_of: Option<i64>,
+    selected: HashMap<Page, String>,
+    sorts: HashMap<Page, Sort>,
+    full_speed: bool,
+    quick: bool,
+    question: Option<Question>,
+    /// Queries not answered yet.
+    loading: usize,
+    last_result: String,
+    closing: bool,
+}
+
+impl AppController {
+    /// The controller and the effects of its first load.
+    pub fn new(notify: Arc<dyn Notify>, db: PathBuf, version: &str) -> Self {
+        let mut app = AppController {
+            scan: ScanController::new(Arc::clone(&notify)),
+            compare: CompareController::new(Arc::clone(&notify)),
+            show: ShowController::new(Arc::clone(&notify), db.clone(), version),
+            marks: VolumesController::new(notify, db.clone(), version),
+            db,
+            version: version.to_string(),
+            page: Page::Volumes,
+            data: Data::default(),
+            problems_of: None,
+            selected: HashMap::new(),
+            sorts: HashMap::new(),
+            full_speed: false,
+            quick: false,
+            question: None,
+            loading: 0,
+            last_result: String::new(),
+            closing: false,
+        };
+        app.reload();
+        app
+    }
+
+    pub fn view(&self) -> View {
+        let table = self.table();
+        let selected = self.selected.get(&self.page);
+        View {
+            page: self.page,
+            about: self.page.about(),
+            buttons: self.buttons(),
+            sort: self.sorts.get(&self.page).copied(),
+            selected: selected.and_then(|key| table.rows.iter().position(|r| r.key == *key)),
+            empty: if self.loading > 0 {
+                ""
+            } else {
+                self.page.when_empty()
+            },
+            table,
+            status: self.status(),
+            busy: self.working(),
+        }
+    }
+
+    /// Whether a row can be selected and sorted: the space report is read as a whole.
+    fn is_list(&self) -> bool {
+        self.page != Page::Space
+    }
+
+    /// Whether a scan or a comparison runs. Only one does at a time.
+    pub fn working(&self) -> bool {
+        self.scan.progress().is_some() || self.compare.progress().is_some()
+    }
+
+    fn status(&self) -> String {
+        if self.closing && self.working() {
+            return "Stopping...".into();
+        }
+        if let Some(p) = self.compare.progress() {
+            return format!(
+                "Comparing files of the same size - {}, {} read",
+                counted(p.files, "file"),
+                format_size(p.hashed_bytes)
+            );
+        }
+        if let Some(p) = self.scan.progress() {
+            return format!(
+                "Scanning {} - {}, {} read",
+                native(&p.folder),
+                counted(p.counts.files + p.counts.rollup_files, "file"),
+                format_size(p.counts.hashed_bytes)
+            );
+        }
+        if self.loading > 0 {
+            return "Reading the index...".into();
+        }
+        let d = &self.data.duplicates;
+        if self.page == Page::Duplicates && !d.items.is_empty() {
+            let mut out = format!(
+                "{} in extra copies, {} more on other volumes",
+                size_range(d.low, d.high),
+                format_size(d.other_volumes)
+            );
+            if d.likely > 0 {
+                out.push_str(&format!("; {} more likely", format_size(d.likely)));
+            }
+            if d.not_compared_files > 0 {
+                let files = counted(d.not_compared_files, "file");
+                out.push_str(&format!("; {files} not compared"));
+            }
+            return out;
+        }
+        let r = &self.data.reference;
+        if self.page == Page::Reference && !r.volumes.is_empty() {
+            let sum = |of: fn(&VolumeFigures) -> u64| r.volumes.iter().map(of).sum::<u64>();
+            return format!(
+                "{} there, {} likely there, {} not known, {} not there",
+                format_size(sum(|v| v.there.bytes)),
+                format_size(sum(|v| v.likely.bytes)),
+                format_size(sum(|v| v.not_known.bytes)),
+                format_size(sum(|v| v.not_there.bytes))
+            );
+        }
+        self.last_result.clone()
+    }
+
+    fn selected_volume(&self) -> Option<&VolumeStatus> {
+        let key = self.selected.get(&Page::Volumes)?;
+        self.data.volumes.iter().find(|v| v.volume_id == *key)
+    }
+
+    fn selected_scan(&self) -> Option<&ScanRow> {
+        let key = self.selected.get(&Page::Scans)?;
+        self.data
+            .scans
+            .iter()
+            .find(|s| s.scan_id.to_string() == *key)
+    }
+
+    // Where a past scan's folder is now, if its volume is connected.
+    fn folder_of(&self, scan: &ScanRow) -> Option<PathBuf> {
+        let v = self
+            .data
+            .volumes
+            .iter()
+            .find(|v| v.volume_id == scan.volume_id)?;
+        let mount = v.mount_point.as_ref()?;
+        (v.state == VolumeState::Connected).then(|| Path::new(mount).join(&scan.root_path))
+    }
+
+    fn buttons(&self) -> Vec<Button> {
+        let idle = !self.working();
+        let button = |command, label, enabled| Button {
+            command,
+            label,
+            enabled,
+            ticked: None,
+        };
+        let mut out = vec![if idle {
+            button(Command::ScanFolder, "Scan folder...", true)
+        } else {
+            button(Command::Stop, "Stop", !self.closing)
+        }];
+        match self.page {
+            Page::Volumes => {
+                let v = self.selected_volume();
+                let here = v.is_some_and(|v| v.state == VolumeState::Connected);
+                out.push(button(Command::ScanVolume, "Scan volume", idle && here));
+                let label = match v {
+                    Some(v) if v.permanent => "Mark as removable",
+                    _ => "Mark as permanent",
+                };
+                out.push(button(Command::ToggleMark, label, v.is_some()));
+                let label = match v {
+                    Some(v) if v.reference => "Not a reference",
+                    _ => "Use as reference",
+                };
+                out.push(button(Command::ToggleReference, label, v.is_some()));
+            }
+            Page::Scans => {
+                let s = self.selected_scan();
+                let again = idle && s.is_some_and(|s| self.folder_of(s).is_some());
+                out.push(button(Command::ScanAgain, "Scan again", again));
+                let problems = s.is_some_and(|s| s.error_count > 0);
+                out.push(button(Command::ShowProblems, "Show problems", problems));
+            }
+            Page::Duplicates | Page::Reference => {
+                let d = &self.data.duplicates;
+                let known = idle && self.loading == 0;
+                let find = known && d.not_compared_files > 0;
+                out.push(button(Command::FindCopies, "Find likely copies", find));
+                let confirm = known && d.unconfirmed_files > 0;
+                out.push(button(Command::ConfirmCopies, "Confirm...", confirm));
+            }
+            Page::Space | Page::Usage | Page::Folders | Page::Extracted | Page::Problems => {}
+        }
+        out.push(button(Command::Refresh, "Refresh", self.loading == 0));
+        for (command, label, ticked) in [
+            (Command::Quick, "Quick scan", self.quick),
+            (Command::FullSpeed, "Full speed", self.full_speed),
+        ] {
+            out.push(Button {
+                command,
+                label,
+                enabled: idle,
+                ticked: Some(ticked),
+            });
+        }
+        out
+    }
+
+    // --- tables -----------------------------------------------------------
+
+    /// What to call a volume in a table: its label, else where it is, else its ID.
+    fn volume_name(&self, id: &str) -> String {
+        let v = self.data.volumes.iter().find(|v| v.volume_id == id);
+        v.and_then(|v| {
+            v.label
+                .clone()
+                .or_else(|| v.mount_point.as_deref().map(native))
+        })
+        .unwrap_or_else(|| id.to_string())
+    }
+
+    fn table(&self) -> Table {
+        let mut table = match self.page {
+            Page::Volumes => self.volumes_table(),
+            Page::Space => self.space_table(),
+            Page::Usage => self.usage_table(),
+            Page::Folders => self.folders_table(),
+            Page::Duplicates => self.duplicates_table(),
+            Page::Reference => self.reference_table(),
+            Page::Extracted => self.extracted_table(),
+            Page::Scans => self.scans_table(),
+            Page::Problems => self.problems_table(),
+        };
+        if let Some(sort) = self.sorts.get(&self.page) {
+            table.sort(*sort);
+        }
+        table
+    }
+
+    fn volumes_table(&self) -> Table {
+        let row = |v: &VolumeStatus| Row {
+            key: v.volume_id.clone(),
+            cells: vec![
+                text(self.volume_name(&v.volume_id)),
+                text(match v.state {
+                    VolumeState::Connected => "Connected",
+                    VolumeState::NotConnected => "Not connected",
+                    VolumeState::Missing => "Missing",
+                }),
+                text(if v.permanent {
+                    "Permanent"
+                } else {
+                    "Removable"
+                }),
+                text(match (v.reference, v.marked_folders.is_empty()) {
+                    (true, true) => "Yes",
+                    (true, false) => "In part",
+                    (false, true) => "",
+                    (false, false) => "Folders on it",
+                }),
+                Cell::Size(v.capacity),
+                Cell::Size(v.free),
+                Cell::Time(v.last_seen_at),
+                text(native(v.mount_point.as_deref().unwrap_or_default())),
+                text(v.volume_id.clone()),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Name", 18),
+                left("State", 14),
+                left("Kind", 12),
+                left("Reference", 12),
+                right("Capacity", 11),
+                right("Free", 11),
+                left("Last seen", 18),
+                left("Location", 16),
+                left("Volume ID", 28),
+            ],
+            rows: self.data.volumes.iter().map(row).collect(),
+        }
+    }
+
+    fn space_table(&self) -> Table {
+        let mut rows = Vec::new();
+        for r in &self.data.space {
+            let volume = self.volume_name(&r.volume_id);
+            let mut line = |what: &str, size: Cell, note: String| {
+                rows.push(Row {
+                    key: format!("{}/{}", r.volume_id, rows.len()),
+                    cells: vec![text(volume.clone()), text(what), size, text(note)],
+                });
+            };
+            line("Capacity", Cell::Size(r.capacity), String::new());
+            line("Used", Cell::Size(r.used), String::new());
+            line("Free", Cell::Size(r.free), String::new());
+            let logical = format!(
+                "{} before compression and gaps",
+                format_size(r.scanned_bytes)
+            );
+            line("Scanned", Cell::Size(Some(r.scanned_allocated)), logical);
+            for i in &r.items {
+                let mut note = i.detail.clone();
+                if i.in_scan {
+                    note.push_str(", part of the scanned figure");
+                }
+                note.push_str(&format!(" ({})", i.method));
+                line(space_kind(&i.kind), Cell::Size(i.bytes), note);
+            }
+            match r.unexplained {
+                Some(b) if b < 0 => line(
+                    "Counted twice",
+                    Cell::Size(Some(b.unsigned_abs())),
+                    "files that share the same blocks".into(),
+                ),
+                Some(b) => line(
+                    "Not explained",
+                    Cell::Size(Some(b as u64)),
+                    "the file system itself, and anything the scan could not see".into(),
+                ),
+                None => {}
+            }
+        }
+        Table {
+            columns: vec![
+                left("Volume", 18),
+                left("What", 18),
+                right("On disk", 12),
+                left("Details", 70),
+            ],
+            rows,
+        }
+    }
+
+    fn usage_table(&self) -> Table {
+        let row = |u: &UsageRow| Row {
+            key: format!("{}/{}/{}", u.volume_id, u.by, u.name),
+            cells: vec![
+                text(u.name.clone()),
+                text(if u.by == "profile" {
+                    "Home folder"
+                } else {
+                    "Account"
+                }),
+                Cell::Size(Some(u.allocated)),
+                Cell::Size(Some(u.bytes)),
+                Cell::Count(u.files),
+                text(self.volume_name(&u.volume_id)),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Name", 32),
+                left("Kind", 13),
+                right("On disk", 12),
+                right("Size", 12),
+                right("Files", 12),
+                left("Volume", 18),
+            ],
+            rows: self.data.usage.iter().map(row).collect(),
+        }
+    }
+
+    fn folders_table(&self) -> Table {
+        let row = |f: &FlagRow| Row {
+            key: format!("{}/{}", f.volume_id, f.path),
+            cells: vec![
+                text(native(&f.path)),
+                Cell::Size(Some(f.bytes)),
+                Cell::Count(f.files),
+                text(f.reasons.join(", ")),
+                text(self.volume_name(&f.volume_id)),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Folder", 48),
+                right("Size", 12),
+                right("Files", 12),
+                left("Why", 44),
+                left("Volume", 18),
+            ],
+            rows: self.data.folders.iter().map(row).collect(),
+        }
+    }
+
+    fn duplicates_table(&self) -> Table {
+        let row = |i: &DuplicateItem| {
+            let place =
+                |c: &CopyRow| format!("{} ({})", native(&c.path), self.volume_name(&c.volume_id));
+            let others: Vec<String> = i.paths.iter().skip(1).take(5).map(place).collect();
+            let mut others = others.join("; ");
+            if i.copies > 6 {
+                others.push_str(&format!("; and {} more", i.copies - 6));
+            }
+            Row {
+                key: format!("{}/{}", i.paths[0].volume_id, i.paths[0].path),
+                cells: vec![
+                    text(name_of(&i.paths[0].path)),
+                    Cell::Size(Some(i.high)),
+                    Cell::Size(Some(i.low)),
+                    Cell::Size(Some(i.other_volumes)),
+                    text(match (i.kind, i.confirmed) {
+                        (ItemKind::Folder, true) => "Folder",
+                        (ItemKind::Folder, false) => "Folder, likely",
+                        (ItemKind::File, true) => "File",
+                        (ItemKind::File, false) => "File, likely",
+                    }),
+                    Cell::Count(i.copies),
+                    text(place(&i.paths[0])),
+                    text(others),
+                ],
+            }
+        };
+        Table {
+            columns: vec![
+                left("Name", 26),
+                right("Extra copies", 12),
+                right("At least", 11),
+                right("Other volumes", 13),
+                left("Kind", 13),
+                right("Copies", 8),
+                left("One copy", 46),
+                left("The others", 90),
+            ],
+            rows: self.data.duplicates.items.iter().map(row).collect(),
+        }
+    }
+
+    fn reference_table(&self) -> Table {
+        let row = |i: &ReferenceItem| Row {
+            key: format!("{}/{}", i.volume_id, i.path),
+            cells: vec![
+                text(match name_of(&i.path) {
+                    "" => "Whole volume",
+                    name => name,
+                }),
+                Cell::Size(Some(i.bytes)),
+                text(match i.standing {
+                    Standing::There => "Yes",
+                    Standing::Likely => "Likely",
+                    Standing::NotKnown => "Not known",
+                    Standing::NotThere => "No",
+                }),
+                text(match i.kind {
+                    ItemKind::Folder => "Folder",
+                    ItemKind::File => "File",
+                }),
+                Cell::Count(i.files),
+                text(native(&i.path)),
+                text(self.volume_name(&i.volume_id)),
+                text(i.example.as_ref().map_or(String::new(), |e| {
+                    format!("{} ({})", native(&e.path), self.volume_name(&e.volume_id))
+                })),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Name", 26),
+                right("Size", 11),
+                left("There", 10),
+                left("Kind", 8),
+                right("Files", 9),
+                left("Path", 46),
+                left("Volume", 18),
+                left("Copy of its largest file", 60),
+            ],
+            rows: self.data.reference.items.iter().map(row).collect(),
+        }
+    }
+
+    fn extracted_table(&self) -> Table {
+        let row = |e: &ExtractedRow| Row {
+            key: format!("{}/{}", e.volume_id, e.path),
+            cells: vec![
+                text(name_of(&e.path)),
+                Cell::Size(Some(e.high)),
+                Cell::Size(Some(e.low)),
+                Cell::Count(e.files),
+                Cell::Size(Some(e.unpacked_bytes)),
+                text(match &e.extracted_to {
+                    Some(p) => {
+                        format!("{} ({})", native(&p.path), self.volume_name(&p.volume_id))
+                    }
+                    None => "In more than one place".to_string(),
+                }),
+                text(native(&e.path)),
+                text(self.volume_name(&e.volume_id)),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Name", 26),
+                right("Archive", 11),
+                right("At least", 11),
+                right("Files", 9),
+                right("Unpacked", 11),
+                left("Unpacked in", 48),
+                left("Archive's path", 48),
+                left("Volume", 18),
+            ],
+            rows: self.data.extracted.iter().map(row).collect(),
+        }
+    }
+
+    fn scans_table(&self) -> Table {
+        let row = |s: &ScanRow| {
+            let stat = |name: &str| {
+                let n = s.stats.as_ref().and_then(|v| v.get(name)?.as_u64());
+                n.unwrap_or(0)
+            };
+            Row {
+                key: s.scan_id.to_string(),
+                cells: vec![
+                    Cell::Count(s.scan_id as u64),
+                    Cell::Time(Some(s.started_at)),
+                    text(match s.status.as_str() {
+                        "completed" => "Finished",
+                        "interrupted" => "Stopped early",
+                        "running" => "Running",
+                        _ => "Failed",
+                    }),
+                    text(self.volume_name(&s.volume_id)),
+                    text(if s.root_path.is_empty() {
+                        "Whole volume".to_string()
+                    } else {
+                        native(&s.root_path)
+                    }),
+                    Cell::Count(stat("files") + stat("rollup_files")),
+                    Cell::Count(stat("new") + stat("changed")),
+                    Cell::Count(stat("deleted")),
+                    Cell::Count(s.error_count.max(0) as u64),
+                ],
+            }
+        };
+        Table {
+            columns: vec![
+                right("Scan", 6),
+                left("Started", 18),
+                left("Result", 14),
+                left("Volume", 16),
+                left("Folder", 30),
+                right("Files", 11),
+                right("New or changed", 14),
+                right("Deleted", 9),
+                right("Problems", 10),
+            ],
+            rows: self.data.scans.iter().map(row).collect(),
+        }
+    }
+
+    fn problems_table(&self) -> Table {
+        let list = self.data.problems.iter().flat_map(|(_, list)| list);
+        let row = |(i, e): (usize, &ErrorRow)| Row {
+            key: i.to_string(),
+            cells: vec![
+                text(native(&e.path)),
+                text(match e.kind.as_str() {
+                    "read-dir" => "Folder could not be listed",
+                    "stat" => "Details could not be read",
+                    "read" => "Contents could not be read",
+                    "silent-change" => "Changed without a new date",
+                    "volume" => "Volume was disconnected",
+                    _ => "Problem",
+                }),
+                text(e.message.clone()),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Path", 60),
+                left("What happened", 28),
+                left("Reason", 50),
+            ],
+            rows: list.enumerate().map(row).collect(),
+        }
+    }
+
+    // --- doing ------------------------------------------------------------
+
+    fn ask(&mut self, action: ShowAction) {
+        self.loading += 1;
+        let answered = self.show.apply(action);
+        debug_assert!(
+            answered.is_empty(),
+            "every query the app makes runs as a job"
+        );
+    }
+
+    fn reload(&mut self) {
+        // No database yet is an empty app, not a failure.
+        if !self.db.exists() || self.loading > 0 {
+            return;
+        }
+        self.ask(ShowAction::Volumes);
+        self.ask(ShowAction::Scans { limit: SCANS_SHOWN });
+        self.ask(ShowAction::Space { scan: None });
+        self.ask(ShowAction::Usage);
+        self.ask(ShowAction::Flags);
+        self.ask(ShowAction::Extracted);
+        self.ask_about_copies();
+    }
+
+    fn ask_about_copies(&mut self) {
+        self.ask(ShowAction::Duplicates(DuplicateQuery {
+            limit: DUPLICATES_SHOWN,
+            reference_only: false,
+        }));
+        self.ask(ShowAction::Reference(ReferenceQuery {
+            limit: DUPLICATES_SHOWN,
+            missing: false,
+        }));
+    }
+
+    // The scans are known: list the problems of the chosen one, else of the newest with any.
+    fn load_problems(&mut self) {
+        let newest = || {
+            let mut scans = self.data.scans.iter();
+            scans.find(|s| s.error_count > 0).map(|s| s.scan_id)
+        };
+        match self.problems_of.or_else(newest) {
+            Some(scan) => self.ask(ShowAction::Errors { scan }),
+            None => self.data.problems = None,
+        }
+    }
+
+    fn ask_user(
+        &mut self,
+        question: Question,
+        title: &str,
+        text: String,
+        choices: Vec<&'static str>,
+        default: usize,
+    ) -> Vec<AppEffect> {
+        self.question = Some(question);
+        vec![AppEffect::Ask {
+            title: title.to_string(),
+            text,
+            choices,
+            default,
+        }]
+    }
+
+    /// Scan a folder, after a question if that would read all of a network share.
+    fn scan_or_ask(&mut self, path: PathBuf) -> Vec<AppEffect> {
+        if self.quick || !platform::is_network(&path) {
+            return self.start_scan(path, self.quick);
+        }
+        let text = format!(
+            "{} is on another machine. A full scan reads every new file there over the network, \
+             which can take days for a large one. A quick scan reads names, sizes and dates; \
+             Find likely copies then reads a little of the files that may be copies.",
+            path.display()
+        );
+        self.ask_user(
+            Question::NetworkScan(path),
+            "Read everything, or scan quickly?",
+            text,
+            vec!["Quick scan", "Read everything", "Cancel"],
+            0,
+        )
+    }
+
+    fn start_compare(&mut self, confirm: bool) -> Vec<AppEffect> {
+        self.last_result.clear();
+        let effects = self.compare.apply(CompareAction::Start {
+            db: self.db.clone(),
+            options: CompareOptions {
+                confirm,
+                low_priority: !self.full_speed,
+                ..CompareOptions::default()
+            },
+        });
+        self.compare_effects(effects)
+    }
+
+    fn compare_effects(&mut self, effects: Vec<CompareEffect>) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        for effect in effects {
+            match effect {
+                CompareEffect::Finished(r) => {
+                    self.last_result = compared(&r);
+                    out.extend(not_compared(&r));
+                    self.reload();
+                }
+                CompareEffect::Failed(f) => out.push(AppEffect::Alert {
+                    title: "The files could not be compared".into(),
+                    text: f.message,
+                }),
+                CompareEffect::AlreadyRunning => {}
+            }
+            if self.closing && !self.working() {
+                return vec![AppEffect::Quit];
+            }
+            out.push(AppEffect::Redraw);
+        }
+        out
+    }
+
+    fn answer(&mut self, button: Option<usize>) -> Vec<AppEffect> {
+        match (self.question.take(), button) {
+            (Some(Question::NetworkScan(path)), Some(0)) => self.start_scan(path, true),
+            (Some(Question::NetworkScan(path)), Some(1)) => self.start_scan(path, false),
+            (Some(Question::ConfirmCopies), Some(0)) => self.start_compare(true),
+            (Some(Question::Close), Some(0)) => {
+                if !self.working() {
+                    return vec![AppEffect::Quit];
+                }
+                self.closing = true;
+                self.stop();
+                vec![AppEffect::Redraw]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.scan.apply(ScanAction::Cancel);
+        self.compare.apply(CompareAction::Cancel);
+    }
+
+    fn start_scan(&mut self, path: PathBuf, quick: bool) -> Vec<AppEffect> {
+        let request = ScanRequest {
+            path,
+            db: self.db.clone(),
+            rules: RulesChoice::Builtin,
+            verify: Verify::None,
+            threads: 0,
+            full_speed: self.full_speed,
+            quick,
+            volume_id: None,
+            agent_version: self.version.clone(),
+        };
+        self.last_result.clear();
+        let effects = self.scan.apply(ScanAction::Start(Box::new(request)));
+        self.scan_effects(effects)
+    }
+
+    fn command(&mut self, command: Command) -> Vec<AppEffect> {
+        // A key can name a command that is greyed out or not on this page.
+        let button = self.buttons().into_iter().find(|b| b.command == command);
+        if !button.is_some_and(|b| b.enabled) {
+            return Vec::new();
+        }
+        match command {
+            Command::ScanFolder => {
+                return vec![AppEffect::PickFolder {
+                    title: "Choose a folder to scan",
+                }]
+            }
+            Command::Stop => self.stop(),
+            Command::ScanVolume => {
+                if let Some(mount) = self.selected_volume().and_then(|v| v.mount_point.clone()) {
+                    return self.scan_or_ask(mount.into());
+                }
+            }
+            Command::ToggleMark => {
+                if let Some(v) = self.selected_volume() {
+                    let mark = if v.permanent {
+                        Mark::Removable
+                    } else {
+                        Mark::Permanent
+                    };
+                    let target = v.volume_id.clone();
+                    self.marks.apply(VolumesAction::Mark { target, mark });
+                }
+            }
+            Command::ToggleReference => {
+                if let Some(v) = self.selected_volume() {
+                    let mark = if v.reference {
+                        Mark::NotReference
+                    } else {
+                        Mark::Reference
+                    };
+                    let target = v.volume_id.clone();
+                    self.marks.apply(VolumesAction::Mark { target, mark });
+                }
+            }
+            Command::ScanAgain => {
+                if let Some(path) = self.selected_scan().and_then(|s| self.folder_of(s)) {
+                    return self.scan_or_ask(path);
+                }
+            }
+            Command::FindCopies => return self.start_compare(false),
+            Command::ConfirmCopies => {
+                let d = &self.data.duplicates;
+                let text = format!(
+                    "{} in {} will be read in full, the largest first. You can stop at any time: \
+                     what was read is kept.",
+                    format_size(d.unconfirmed_bytes),
+                    counted(d.unconfirmed_files, "file")
+                );
+                let choices = vec!["Read them", "Cancel"];
+                let title = "Confirm the likely copies?";
+                return self.ask_user(Question::ConfirmCopies, title, text, choices, 1);
+            }
+            Command::Quick => self.quick = !self.quick,
+            Command::ShowProblems => {
+                self.problems_of = self.selected_scan().map(|s| s.scan_id);
+                self.page = Page::Problems;
+                self.load_problems();
+            }
+            Command::Refresh => self.reload(),
+            Command::FullSpeed => self.full_speed = !self.full_speed,
+        }
+        vec![AppEffect::Redraw]
+    }
+
+    fn scan_effects(&mut self, effects: Vec<ScanEffect>) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        for effect in effects {
+            match effect {
+                ScanEffect::Finished(report) => {
+                    self.last_result = summary(&report);
+                    self.problems_of = None;
+                    self.reload();
+                }
+                ScanEffect::Failed(f) => out.push(AppEffect::Alert {
+                    title: "The scan could not be done".into(),
+                    text: f.message,
+                }),
+                ScanEffect::AlreadyRunning => {}
+            }
+            if self.closing && !self.working() {
+                return vec![AppEffect::Quit];
+            }
+        }
+        out.push(AppEffect::Redraw);
+        out
+    }
+
+    fn show_effect(&mut self, effect: ShowEffect) -> Option<AppEffect> {
+        self.loading = self.loading.saturating_sub(1);
+        match effect {
+            ShowEffect::Volumes(rows) => self.data.volumes = rows,
+            ShowEffect::Scans(rows) => {
+                self.data.scans = rows;
+                self.load_problems();
+            }
+            ShowEffect::Space(rows) => self.data.space = rows,
+            ShowEffect::Usage(rows) => self.data.usage = rows,
+            ShowEffect::Flags(rows) => self.data.folders = rows,
+            ShowEffect::Duplicates(report) => self.data.duplicates = report,
+            ShowEffect::Reference(report) => self.data.reference = report,
+            ShowEffect::Extracted(rows) => self.data.extracted = rows,
+            ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
+            // Nothing the app asks for yet.
+            ShowEffect::Rules(_)
+            | ShowEffect::Version(_)
+            | ShowEffect::Containers(_)
+            | ShowEffect::Contents(_) => {}
+            ShowEffect::Failed(f) => {
+                return Some(AppEffect::Alert {
+                    title: "The index could not be read".into(),
+                    text: f.message,
+                })
+            }
+        }
+        None
+    }
+}
+
+impl Controller for AppController {
+    type Action = AppAction;
+    type Effect = AppEffect;
+
+    fn apply(&mut self, action: AppAction) -> Vec<AppEffect> {
+        match action {
+            AppAction::Open(page) => self.page = page,
+            AppAction::Command(command) => return self.command(command),
+            AppAction::Key(key) => {
+                let bound = KEYS.iter().find(|(k, _)| *k == key);
+                return bound.map_or(Vec::new(), |(_, command)| self.command(*command));
+            }
+            AppAction::Select(row) => {
+                let key = row
+                    .filter(|_| self.is_list())
+                    .and_then(|i| self.table().rows.get(i).map(|r| r.key.clone()));
+                match key {
+                    Some(key) => self.selected.insert(self.page, key),
+                    None => self.selected.remove(&self.page),
+                };
+            }
+            AppAction::Sort(column) => {
+                if !self.is_list() {
+                    return Vec::new();
+                }
+                let now = self.sorts.get(&self.page).copied();
+                let table = self.table();
+                let Some(title) = table.columns.get(column) else {
+                    return Vec::new();
+                };
+                let descending = match now {
+                    Some(s) if s.column == column => !s.descending,
+                    // Numbers are asked for largest first, names from A.
+                    _ => title.right,
+                };
+                self.sorts.insert(self.page, Sort { column, descending });
+            }
+            AppAction::Activate => {
+                return match self.page {
+                    Page::Scans => self.command(Command::ShowProblems),
+                    _ => Vec::new(),
+                }
+            }
+            AppAction::FolderPicked(None) => return Vec::new(),
+            AppAction::FolderPicked(Some(path)) => return self.scan_or_ask(path),
+            AppAction::Answer(button) => return self.answer(button),
+            AppAction::Close if !self.working() => return vec![AppEffect::Quit],
+            AppAction::Close if self.closing => return Vec::new(),
+            AppAction::Close => {
+                return self.ask_user(
+                    Question::Close,
+                    "Stop and close?",
+                    "What has been done is kept, and the next run carries on from it.".into(),
+                    vec!["Stop and close", "Keep going"],
+                    1,
+                )
+            }
+        }
+        vec![AppEffect::Redraw]
+    }
+
+    fn tick(&mut self) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        for effect in self.show.tick() {
+            out.extend(self.show_effect(effect));
+        }
+        for effect in self.marks.tick() {
+            match effect {
+                VolumesEffect::Marked(v) => {
+                    let known = self.data.volumes.iter_mut();
+                    if let Some(old) = known.into_iter().find(|o| o.volume_id == v.volume_id) {
+                        *old = v;
+                    }
+                    // Which copies stay, and what is on a reference volume, follow from the marks.
+                    self.ask_about_copies();
+                }
+                VolumesEffect::Failed(f) => out.push(AppEffect::Alert {
+                    title: "The volume could not be marked".into(),
+                    text: f.message,
+                }),
+            }
+        }
+        let finished = self.scan.tick();
+        out.extend(self.scan_effects(finished));
+        let finished = self.compare.tick();
+        out.extend(self.compare_effects(finished));
+        out
+    }
+}
+
+/// A stored path, which always has `/`, as this system writes paths.
+fn native(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
+    }
+}
+
+/// The last part of a stored path: what the file or folder is called.
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn size_range(low: u64, high: u64) -> String {
+    if low == high {
+        format_size(high)
+    } else {
+        format!("{} to {}", format_size(low), format_size(high))
+    }
+}
+
+fn counted(n: u64, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+fn text(t: impl Into<String>) -> Cell {
+    Cell::Text(t.into())
+}
+
+fn left(title: &'static str, width: u16) -> Column {
+    Column {
+        title,
+        width,
+        right: false,
+    }
+}
+
+fn right(title: &'static str, width: u16) -> Column {
+    Column {
+        title,
+        width,
+        right: true,
+    }
+}
+
+fn space_kind(kind: &str) -> &str {
+    match kind {
+        "page-file" => "Page file",
+        "hibernation-file" => "Hibernation file",
+        "windows-old" => "Previous Windows",
+        "recycle-bin" => "Recycle Bin",
+        "trash" => "Trash",
+        "shadow-copies" => "Shadow copies",
+        "snapshots" => "Snapshots",
+        "purgeable" => "Purgeable space",
+        "docker" => "Docker",
+        other => other,
+    }
+}
+
+fn compared(r: &CompareReport) -> String {
+    let mut out = format!(
+        "{} {}, {} read; {} likely to be copies and not confirmed",
+        if r.completed {
+            "Compared"
+        } else {
+            "Stopped after comparing"
+        },
+        counted(r.sampled + r.hashed, "file"),
+        format_size(r.read_bytes),
+        counted(r.unconfirmed, "file")
+    );
+    if r.errors > 0 {
+        out.push_str(&format!(", {}", counted(r.errors, "problem")));
+    }
+    out
+}
+
+/// What the user has to know when some files could not be looked at.
+fn not_compared(r: &CompareReport) -> Option<AppEffect> {
+    let mut lines = Vec::new();
+    if r.not_connected > 0 {
+        let files = counted(r.not_connected, "file");
+        lines.push(format!("{files} on volumes that are not connected."));
+    }
+    if r.changed > 0 {
+        let files = counted(r.changed, "file");
+        lines.push(format!("{files} gone or changed. Scan again to see them."));
+    }
+    if r.errors > 0 {
+        let first = r.first_errors.first();
+        let first = first.map_or(String::new(), |e| {
+            format!(" The first: {}: {}", native(&e.path), e.message)
+        });
+        let files = counted(r.errors, "file");
+        lines.push(format!("{files} could not be read.{first}"));
+    }
+    (!lines.is_empty()).then(|| AppEffect::Alert {
+        title: "Some files were not compared".into(),
+        text: lines.join("\n"),
+    })
+}
+
+fn summary(r: &ScanReport) -> String {
+    let c = &r.counts;
+    let mut out = format!(
+        "Scan {} {}: {}, {} new, {} changed, {} deleted",
+        r.scan_id,
+        if r.completed {
+            "finished"
+        } else {
+            "was stopped early"
+        },
+        counted(c.files + c.rollup_files, "file"),
+        c.new,
+        c.changed,
+        c.deleted
+    );
+    if c.errors > 0 {
+        out.push_str(&format!(", {}", counted(c.errors, "problem")));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NoNotify;
+    use std::time::{Duration, Instant};
+
+    struct Fixture {
+        tmp: tempfile::TempDir,
+        app: AppController,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            std::fs::create_dir(tmp.path().join("tree")).unwrap();
+            std::fs::write(tmp.path().join("tree/a.txt"), b"alpha").unwrap();
+            std::fs::write(tmp.path().join("tree/b.txt"), b"bravo").unwrap();
+            std::fs::write(tmp.path().join("tree/copy.txt"), b"bravo").unwrap();
+            let db = tmp.path().join("agent.db");
+            let app = AppController::new(Arc::new(NoNotify), db, "test");
+            Fixture { tmp, app }
+        }
+
+        /// Tick until nothing runs; every effect but the redraws.
+        fn settle(&mut self) -> Vec<AppEffect> {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut out = Vec::new();
+            loop {
+                out.extend(self.app.tick());
+                if !self.app.working() && self.app.loading == 0 {
+                    out.retain(|e| *e != AppEffect::Redraw);
+                    return out;
+                }
+                assert!(Instant::now() < deadline, "the app never settled");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        fn scan(&mut self) {
+            let tree = self.tmp.path().join("tree");
+            self.app.apply(AppAction::FolderPicked(Some(tree)));
+            assert!(self.settle().is_empty());
+        }
+
+        fn enabled(&self, command: Command) -> bool {
+            let view = self.app.view();
+            view.buttons
+                .iter()
+                .any(|b| b.command == command && b.enabled)
+        }
+    }
+
+    #[test]
+    fn a_first_run_has_no_database_and_says_how_to_begin() {
+        let mut fx = Fixture::new();
+        assert!(fx.settle().is_empty());
+        let view = fx.app.view();
+        assert!(view.table.rows.is_empty());
+        assert!(view.empty.contains("Scan folder"));
+        assert!(!fx.tmp.path().join("agent.db").exists());
+        let pick = fx.app.apply(AppAction::Key(Key::Primary('N')));
+        assert!(matches!(pick[..], [AppEffect::PickFolder { .. }]));
+        assert!(fx.app.apply(AppAction::FolderPicked(None)).is_empty());
+    }
+
+    #[test]
+    fn a_scan_fills_every_page() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        let view = fx.app.view();
+        assert!(view.status.starts_with("Scan 1 finished: 3 files, 3 new"));
+        assert!(!view.busy);
+        for (page, rows) in [
+            (Page::Volumes, 1),
+            (Page::Scans, 1),
+            (Page::Usage, 1),
+            (Page::Duplicates, 1),
+            (Page::Reference, 0),
+            (Page::Extracted, 0),
+            (Page::Problems, 0),
+            (Page::Space, 0),
+        ] {
+            fx.app.apply(AppAction::Open(page));
+            let view = fx.app.view();
+            assert!(view.table.rows.len() >= rows, "{page:?}");
+            for row in &view.table.rows {
+                assert_eq!(row.cells.len(), view.table.columns.len(), "{page:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_volume_is_marked_from_its_row_and_stays_selected() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        assert!(!fx.enabled(Command::ToggleMark), "nothing is selected");
+        fx.app.apply(AppAction::Select(Some(0)));
+        assert!(fx.enabled(Command::ToggleMark));
+        fx.app.apply(AppAction::Command(Command::ToggleMark));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !fx.app.data.volumes[0].permanent {
+            fx.app.tick();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let view = fx.app.view();
+        assert_eq!(view.selected, Some(0));
+        assert!(view.buttons.iter().any(|b| b.label == "Mark as removable"));
+        fx.app.apply(AppAction::Command(Command::Refresh));
+        fx.settle();
+        assert_eq!(fx.app.view().selected, Some(0), "a refresh keeps it");
+    }
+
+    #[test]
+    fn a_volume_becomes_the_reference_from_its_row() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        fx.app.apply(AppAction::Select(Some(0)));
+        fx.app.apply(AppAction::Command(Command::ToggleReference));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !fx.app.data.volumes[0].reference {
+            fx.app.tick();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(fx.settle().is_empty());
+        let view = fx.app.view();
+        assert!(view.buttons.iter().any(|b| b.label == "Not a reference"));
+        // The reports followed: both copies are now in the reference set.
+        let copies = &fx.app.data.duplicates.items[0].paths;
+        assert!(copies.iter().all(|c| c.reference));
+        assert_eq!(fx.app.data.reference.reference.len(), 1);
+    }
+
+    /// The page's buttons that can be pressed, by ID.
+    fn usable(fx: &Fixture) -> Vec<&'static str> {
+        let buttons = fx.app.view().buttons.into_iter();
+        let usable = buttons.filter(|b| b.enabled && b.ticked.is_none());
+        usable.map(|b| b.command.id()).collect()
+    }
+
+    // The whole way in the app: scan quickly, find likely copies, confirm them.
+    #[test]
+    fn copies_are_found_and_confirmed_after_a_quick_scan() {
+        let mut fx = Fixture::new();
+        for name in ["big1.bin", "big2.bin"] {
+            std::fs::write(fx.tmp.path().join("tree").join(name), vec![7; 1 << 20]).unwrap();
+        }
+        fx.app.apply(AppAction::Command(Command::Quick));
+        fx.scan();
+        fx.app.apply(AppAction::Open(Page::Duplicates));
+        assert_eq!(usable(&fx), ["scan-folder", "find-copies", "refresh"]);
+        assert!(fx.app.view().table.rows.is_empty(), "nothing was read");
+        fx.app.apply(AppAction::Command(Command::FindCopies));
+        assert!(fx.app.view().busy);
+        assert!(usable(&fx).contains(&"stop"));
+        assert!(fx.settle().is_empty());
+        let view = fx.app.view();
+        assert_eq!(view.table.rows[0].cells[4], text("File, likely"));
+        assert!(
+            view.status.contains("1.0 MiB more likely"),
+            "{}",
+            view.status
+        );
+        assert_eq!(usable(&fx), ["scan-folder", "confirm-copies", "refresh"]);
+
+        let ask = fx.app.apply(AppAction::Command(Command::ConfirmCopies));
+        let [AppEffect::Ask {
+            text: asked,
+            default: 1,
+            ..
+        }] = &ask[..]
+        else {
+            panic!("{ask:?}");
+        };
+        assert!(asked.starts_with("2.0 MiB in 2 files"), "{asked}");
+        assert!(fx.app.apply(AppAction::Answer(Some(1))).is_empty());
+        assert!(!fx.app.working());
+        fx.app.apply(AppAction::Command(Command::ConfirmCopies));
+        fx.app.apply(AppAction::Answer(Some(0)));
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.app.view().table.rows[0].cells[4], text("File"));
+        assert_eq!(usable(&fx), ["scan-folder", "refresh"], "nothing is left");
+    }
+
+    #[test]
+    fn files_that_are_gone_are_reported_after_a_comparison() {
+        let mut fx = Fixture::new();
+        fx.app.apply(AppAction::Command(Command::Quick));
+        fx.scan();
+        std::fs::remove_file(fx.tmp.path().join("tree/b.txt")).unwrap();
+        fx.app.apply(AppAction::Open(Page::Reference));
+        fx.app.apply(AppAction::Command(Command::FindCopies));
+        let effects = fx.settle();
+        assert!(
+            matches!(&effects[..], [AppEffect::Alert { text, .. }] if text.contains("1 file gone")),
+            "{effects:?}"
+        );
+    }
+
+    // Reading a whole NAS takes days: the app never starts that without asking.
+    #[cfg(windows)]
+    #[test]
+    fn a_full_scan_of_a_network_share_is_asked_about() {
+        let mut fx = Fixture::new();
+        let share = PathBuf::from(r"\\no-such-server.invalid\share");
+        let ask = fx.app.apply(AppAction::FolderPicked(Some(share.clone())));
+        let [AppEffect::Ask {
+            choices,
+            default: 0,
+            ..
+        }] = &ask[..]
+        else {
+            panic!("{ask:?}");
+        };
+        assert_eq!(choices[0], "Quick scan");
+        assert!(!fx.app.working(), "nothing starts before the answer");
+        assert!(fx.app.apply(AppAction::Answer(Some(2))).is_empty());
+        assert!(!fx.app.working());
+        assert!(
+            fx.app.apply(AppAction::Answer(Some(0))).is_empty(),
+            "it was answered"
+        );
+        assert!(!platform::is_network(fx.tmp.path()));
+    }
+
+    #[test]
+    fn a_click_on_a_title_sorts_and_the_selection_follows_its_row() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        fx.scan();
+        fx.app.apply(AppAction::Open(Page::Scans));
+        fx.app.apply(AppAction::Select(Some(0)));
+        assert_eq!(fx.app.view().table.rows[0].key, "2", "newest first");
+        fx.app.apply(AppAction::Sort(0));
+        assert!(fx.app.view().sort.unwrap().descending);
+        fx.app.apply(AppAction::Sort(0));
+        let view = fx.app.view();
+        assert_eq!(view.table.rows[0].key, "1");
+        assert_eq!(view.selected, Some(1));
+        assert!(fx.enabled(Command::ScanAgain));
+        assert!(!fx.enabled(Command::ShowProblems), "it had none");
+        fx.app.apply(AppAction::Command(Command::ScanAgain));
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.app.view().table.rows.len(), 3);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_an_alert() {
+        let mut fx = Fixture::new();
+        let nope = fx.tmp.path().join("nope");
+        fx.app.apply(AppAction::FolderPicked(Some(nope)));
+        assert!(matches!(fx.settle()[..], [AppEffect::Alert { .. }]));
+    }
+
+    #[test]
+    fn closing_during_a_scan_asks_then_stops_it_and_quits() {
+        let mut fx = Fixture::new();
+        assert_eq!(fx.app.apply(AppAction::Close), [AppEffect::Quit]);
+        let big = std::fs::File::create(fx.tmp.path().join("tree/big.bin")).unwrap();
+        big.set_len(256 << 20).unwrap();
+        let tree = fx.tmp.path().join("tree");
+        fx.app.apply(AppAction::FolderPicked(Some(tree)));
+        assert!(!fx.enabled(Command::FullSpeed), "not while it runs");
+        let ask = fx.app.apply(AppAction::Close);
+        assert!(matches!(ask[..], [AppEffect::Ask { default: 1, .. }]));
+        assert!(fx.app.apply(AppAction::Answer(None)).is_empty());
+        assert!(fx.app.working());
+        fx.app.apply(AppAction::Close);
+        fx.app.apply(AppAction::Answer(Some(0)));
+        assert_eq!(fx.settle(), [AppEffect::Quit]);
+    }
+
+    #[test]
+    fn every_key_names_a_command_and_ids_are_unique() {
+        let mut ids: Vec<_> = KEYS.iter().map(|(_, c)| c.id()).collect();
+        ids.dedup();
+        assert!(ids.iter().all(|id| !id.is_empty()));
+        for (i, (key, _)) in KEYS.iter().enumerate() {
+            assert!(KEYS[i + 1..].iter().all(|(k, _)| k != key), "{key:?} twice");
+        }
+    }
+}

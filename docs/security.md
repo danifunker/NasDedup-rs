@@ -1,0 +1,104 @@
+# Security model
+
+Proposed 2026-12-22. Nothing here is built yet except the read-only scanner and the write ban (layer 2 below); each section names the milestone that builds it. The Synology parts are from documentation and general Docker behaviour and have **not been tried on the DS920+**.
+
+## What needs protecting
+
+1. **The scanned files.** Phases 1 and 2 never change them; phase 3 changes them only on the machine that holds them, from a plan the user approved.
+2. **The index.** It holds every file name, size, hash and owner on the network. It is as sensitive as a directory listing of everything.
+3. **The scanner itself.** It runs with wide read access and parses archives and disk images it did not create. That is the largest attack surface in the system.
+
+## Reading everything: privilege per platform
+
+The scanner needs to read every file and needs nothing else. Each platform has a way to grant exactly that.
+
+| Platform | Runs as | How it reads everything | How writes are prevented |
+| --- | --- | --- | --- |
+| NAS (Docker) | root in the container | `CAP_DAC_READ_SEARCH`, and `CAP_DAC_OVERRIDE` to write to `/data` whoever owns that folder; all others dropped | Shares are bind-mounted `:ro`; root filesystem read-only; only `/data` is writable |
+| Linux | a systemd service | `AmbientCapabilities=CAP_DAC_READ_SEARCH`, no full root | `ProtectSystem=strict`, `ReadWritePaths=` the database folder only |
+| Windows | a service as LocalSystem | `SeBackupPrivilege` with `FILE_FLAG_BACKUP_SEMANTICS` (already how files are opened) | Handles are opened for read only; no write access is ever requested |
+| macOS | a launchd daemon as root | root, **plus Full Disk Access granted by the user** | Files opened `O_RDONLY` |
+
+Notes:
+
+- **NAS.** Root in the container with the shares mounted read-only can read every file regardless of owner, mode or Synology ACL, and cannot write to them even if the code tried. The container needs no network privilege, no `--privileged`, and no Docker socket. Things root still cannot read: an encrypted shared folder that is not unlocked, and anything not mounted into the container. `#recycle`, `#snapshot` and `@eaDir` are excluded by rule.
+- **NAS, as built** (`docker/compose.yml`). `CAP_DAC_OVERRIDE` gives nothing on the shares: a read-only mount refuses everyone, and remounting takes `CAP_SYS_ADMIN`. Tried under the same restrictions on a PC (`touch`, `rm` and a remount all fail as root), not in Docker and not on a NAS. It has no network at all until the hub has something to receive.
+- **macOS.** Root is not enough. Mail, Messages, Photos, Desktop, Documents and other apps' containers are behind TCC, and only a user can grant Full Disk Access, in System Settings. Without it those folders are recorded as unreadable, and the scan report says so.
+- **Not running privileged** is always allowed. The agent then indexes what its account can read and lists the rest under `show errors`. This is today's behaviour.
+- `O_NOATIME` needs ownership or `CAP_FOWNER`. On a read-only mount access times are not updated anyway, so the NAS container does not need it.
+
+## Read-only by construction (milestones 2 to 4)
+
+The aim: no write can reach a scanned file by accident, and a handler can read a file it has no permission on without holding any privilege itself. Four layers, each of which holds if the one above it fails.
+
+**1. Handlers never see a path.** A handler is given an open reader (`IndexCtx`), not a file name, so it has nothing to open, rename or delete. This is already how the `Handler` trait is written.
+
+**2. One place opens files, and it opens them read-only.** `platform::open_read` is the only function that opens anything under a scan root. A CI check enforces it: clippy's `disallowed-methods` bans `File::create`, `OpenOptions::write`, `fs::write`, `fs::remove_file`, `fs::rename` and the rest in `nasdedup-core` and `nasdedup-handlers`, with the database code as named exceptions (scratch code joins them in milestone 3). Built in milestone 2: the list is in `clippy.toml`, `nasdedup-controller` is under it too, and plain opens (`File::open`, `fs::read`) are banned with the writes. Two limits: a lint sees Rust calls, not what a C library does, and `unsafe` code, which could make the system calls itself, is allowed only in `platform/`.
+
+**3. The parsing runs in a helper process that holds no privilege.** The privileged parent walks the tree and opens each file read-only, then hands the **open handle** to the helper. An open read-only handle carries its access with it, so the helper reads the file even though its own account could not open it, and it cannot turn that handle into a writable one. The helper has no access to the scan roots at all; the handles it is given are the only way in.
+
+| Platform | Handle passed by | Helper confined by |
+| --- | --- | --- |
+| Linux, NAS | `SCM_RIGHTS` over a socket | a seccomp filter with a short list of allowed calls, none of which opens, creates, runs or connects anything; `no_new_privs`, no capabilities, an unprivileged UID when the agent is root and may change it; a memory limit |
+| Windows | `DuplicateHandle` with read access only | a token that grants nothing: no privileges, low integrity, restricted to the null SID, which also keeps it off the network; a job that allows no second process and limits memory |
+| macOS | `SCM_RIGHTS` over a socket | the `pure-computation` sandbox profile |
+
+Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested on Windows and on x86_64 Linux by a helper that tries to get out. macOS compiles and has never run; the NAS and the container are untried. The DS920+ kernel is old (4.4 as far as is known, not checked on the device), which seccomp does not mind.
+
+- The helper is the same program started again with one argument, so there is nothing extra to install.
+- A file that is hashed and only read forward by its handler is read once: the scanner hashes it and passes the bytes on through a pipe. The hash is never the helper's word, since phase 3 decides by it.
+- It is trusted with nothing. What it says about an archive is checked for form and size, and it can store a listing only for content it asked about first. A fooled parser can still lie about the archive it was reading.
+- One that crashes, hangs or runs out of memory is ended, and that file gets a note.
+- If no helper can be started, or it cannot be confined, archives stay closed and the scan says so. They are never read unconfined instead.
+
+**4. The operating system refuses writes, whatever the code does.**
+
+| Platform | How |
+| --- | --- |
+| NAS (Docker) | Shares bind-mounted `:ro`, capabilities dropped so root cannot remount. Even root's writes fail in the kernel. |
+| Linux | `ProtectSystem=strict` with no scan root in `ReadWritePaths`: systemd gives the service a read-only view of the whole filesystem. |
+| Windows | A dedicated service account (not LocalSystem) whose only privilege is `SeBackupPrivilege`. It reads everything by privilege and has no write permission on user files by ACL; `SeRestorePrivilege`, the write-side twin, is not in its token. |
+| macOS | No read-only view for a root daemon; layers 1 to 3 and the sandbox profile carry it. The weakest of the four. |
+
+As built in milestone 3: an outside program runs only when the rules file names it by its full path, and is given a temporary copy in scratch. It is not confined yet: it runs with the agent's rights, so name only programs you trust with the files they open.
+
+The aim is that external programs (7-Zip, FFmpeg) get the same treatment as the helper and are fed on a pipe or from the scratch folder; they never get a path under a scan root.
+
+Cost: one process boundary per container file, and the handle-passing code is per platform. The helper is long-lived and takes many files, so the cost is a pipe message, not a process start.
+
+## Between machines (milestone 5)
+
+- Agents connect out to the hub. The hub never connects to an agent and holds no credential for any machine.
+- Pairing: an agent pairs inside an encrypted Noise handshake and is accepted only with a code issued on the hub. It gets its own key; a lost machine is revoked alone.
+- An agent sends metadata and hashes. File contents never leave the machine that holds them.
+- A compromised hub can read the index. It cannot read file contents, and it cannot delete anything without the signing key and a plan the agent validates against its own disk.
+
+## Plans (phase 3)
+
+- The hub signs each plan with its Ed25519 key; an agent acts only on a plan with a valid signature, and only on its own files.
+- Before each removal the agent re-checks that the file still matches the hash in the plan and that the verified copy still exists.
+- The scanning service never holds write access (see above), so carrying out a plan is a different program run at a different privilege, not a mode of the scanner.
+
+### Under consideration: a script the user runs
+
+Instead of acting, the agent writes the approved plan out as a script (bash, zsh or PowerShell) for the user to read and run in their own session. Nothing in the system then holds delete rights at all.
+
+- For: the strongest form of "nothing deletes by itself"; the user sees every path; no privileged write service to build or trust.
+- Against: a script has to re-check each file itself (hash still matches, verified copy still there) or it acts on stale data; file names with quotes, newlines or leading dashes must be quoted perfectly in three shell dialects; the hub learns the outcome only from the next scan.
+- A middle form: the script is a list of `nasdedup apply --plan <file> --item <n>` lines. The user still reviews and runs it, and the checks and quoting stay in Rust.
+
+Not decided. Phase 3.
+
+## The console (milestone 7)
+
+- Local accounts, passwords stored as Argon2id hashes, read-only in phases 1 and 2.
+- A password is reset with `nasdedup-hub reset-password` inside the container: whoever can `docker exec` on the node is already its administrator.
+- A browser cannot speak Noise, so the web console goes through the user's reverse proxy, which holds the certificate (decided 2026-12-22). The hub serves the console as plain HTTP on its own port, separate from the agent port.
+- That port binds to localhost by default; the user sets the address the proxy reaches it on. Anyone who can reach the port directly bypasses TLS, not the login, so on the NAS it should be published to the proxy only.
+- The hub trusts `X-Forwarded-For` and `X-Forwarded-Proto` only from the proxy's address, and marks its session cookie `Secure` when the proxy says the request came over HTTPS.
+- The desktop shell does not use this path: it pairs like an agent.
+
+## The index at rest
+
+- Each database is readable only by the service account (`0600`, or an ACL for LocalSystem and Administrators on Windows).
+- The hub's database, pairing keys and signing key live in `/data`, which on the NAS is one folder to protect and back up.

@@ -1,0 +1,105 @@
+//! Built-in content handlers, each behind a cargo feature so a target that
+//! cannot build one C dependency still gets the rest.
+//!
+//! [`registry`] is every archive handler this build has. Disk images join in
+//! milestone 4. A handler sees an open reader and never a path; limits,
+//! hashing and archives inside archives are `nasdedup-core`'s `contents` module.
+
+// The write ban (clippy.toml): a handler is given a reader and opens nothing itself.
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use nasdedup_core::handler::{Confidence, Handler};
+use nasdedup_core::rules::ExternalDef;
+use nasdedup_core::Registry;
+
+#[cfg(feature = "sevenz")]
+mod archive_7z;
+#[cfg(feature = "cab")]
+mod archive_cab;
+#[cfg(feature = "lha")]
+mod archive_lha;
+mod archive_rar;
+#[cfg(feature = "tar")]
+mod archive_tar;
+#[cfg(feature = "zip")]
+mod archive_zip;
+pub mod codec;
+mod external;
+
+/// Every archive handler in this build, then the outside programs the rules name.
+pub fn registry(externals: &[ExternalDef]) -> Registry {
+    let mut handlers: Vec<Arc<dyn Handler>> = vec![
+        #[cfg(feature = "zip")]
+        Arc::new(archive_zip::Zip),
+        #[cfg(feature = "sevenz")]
+        Arc::new(archive_7z::SevenZ),
+        Arc::new(archive_rar::Rar),
+        #[cfg(feature = "cab")]
+        Arc::new(archive_cab::Cab),
+        #[cfg(feature = "lha")]
+        Arc::new(archive_lha::Lha),
+        // After the others: a tar is known by a checksum, not by a mark of its own.
+        #[cfg(feature = "tar")]
+        Arc::new(archive_tar::Compressed),
+        #[cfg(feature = "tar")]
+        Arc::new(archive_tar::Tar),
+    ];
+    for def in externals {
+        if let Some(program) = external::External::new(def) {
+            handlers.push(Arc::new(program));
+        }
+    }
+    Registry::new(handlers)
+}
+
+/// `Maybe` when the name has one of these extensions.
+fn by_extension(name: &str, extensions: &[&str]) -> Confidence {
+    let ending = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if ending.is_some_and(|e| extensions.contains(&e.as_str())) {
+        Confidence::Maybe
+    } else {
+        Confidence::No
+    }
+}
+
+/// A member's path as stored: `/` between folders, none at either end, no `./` in front.
+fn clean_path(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    path.trim_start_matches("./").trim_matches('/').to_string()
+}
+
+/// Disk images, through the one crate that knows rusty-backup's types.
+#[cfg(feature = "rb-disk")]
+pub use nasdedup_imageopen as imageopen;
+
+/// A Windows file time (100 ns since 1601) as Unix nanoseconds.
+fn from_filetime(ticks: u64) -> i64 {
+    const EPOCH_DIFF: i64 = 116_444_736_000_000_000;
+    let ticks = i64::try_from(ticks).unwrap_or(i64::MAX);
+    ticks.saturating_sub(EPOCH_DIFF).saturating_mul(100)
+}
+
+/// The handler features compiled into this build, for `nasdedup --version`-style reports.
+pub fn compiled_features() -> Vec<&'static str> {
+    let all = [
+        ("gzip", cfg!(feature = "gzip")),
+        ("bzip2", cfg!(feature = "bzip2")),
+        ("xz", cfg!(feature = "xz")),
+        ("zstd", cfg!(feature = "zstd")),
+        ("zip", cfg!(feature = "zip")),
+        ("tar", cfg!(feature = "tar")),
+        ("7z", cfg!(feature = "sevenz")),
+        ("lha", cfg!(feature = "lha")),
+        ("cab", cfg!(feature = "cab")),
+        ("rar-list", true),
+        ("rar", cfg!(feature = "rar")),
+        ("rb-disk", cfg!(feature = "rb-disk")),
+    ];
+    all.iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| *name)
+        .collect()
+}

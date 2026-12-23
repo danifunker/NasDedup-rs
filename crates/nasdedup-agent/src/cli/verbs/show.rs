@@ -1,0 +1,499 @@
+//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|contents|rules|version}` - read-only views of the agent's database.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::Subcommand;
+use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
+use nasdedup_controller::{
+    Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
+    FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SpaceReport, Standing,
+    UsageRow, VolumeStatus,
+};
+
+use crate::cli::drive::{self, Waker};
+use crate::cli::exit;
+use crate::cli::logging::GlobalFlags;
+use crate::cli::output::{emit_envelope, format_size, OutputFormat};
+
+#[derive(Debug, Subcommand)]
+pub enum ShowCommand {
+    /// List the scans in the database, newest first.
+    Scans {
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 20)]
+        limit: u32,
+    },
+    /// List every path one scan could not read, and its verify mismatches.
+    Errors {
+        /// The scan ID, as printed by `scan` and `show scans`.
+        scan: i64,
+    },
+    /// List every volume the database knows, whether it is permanent or
+    /// removable, and whether it is connected now.
+    Volumes,
+    /// Show where each volume's space went: what the system says is used, what
+    /// the scan saw, and what is known about the difference.
+    Space {
+        /// One scan's figures instead of each volume's latest whole-volume scan.
+        #[arg(long, value_name = "SCAN")]
+        scan: Option<i64>,
+    },
+    /// Show how much each account owns and each home folder holds. Hard links
+    /// are counted once.
+    Usage,
+    /// List the rolled-up folders that may be worth scanning in full: large,
+    /// among the largest, or grown since the last scan.
+    Flags,
+    /// List the files and whole folders that are there more than once, those
+    /// that would free most first. One copy is kept on every volume in these
+    /// figures; copies on other volumes, which may be backups, are counted
+    /// apart. Copies are certain when both were read in full, and likely when
+    /// `nasdedup compare` found their size and samples the same. Files the rules exclude are not in the index, so look
+    /// into a folder before removing it.
+    Duplicates {
+        /// Show at most this many. The totals are always of all.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+        /// Only copies in the reference set, such as those on a NAS. See
+        /// `mark --as reference`.
+        #[arg(long)]
+        reference: bool,
+    },
+    /// Show what the reference set has already, for every volume outside it:
+    /// which files and whole folders are there, and how much is not. Mark the
+    /// reference set with `mark --as reference`.
+    Reference {
+        /// List what the reference set does not have, instead of what it has.
+        #[arg(long)]
+        missing: bool,
+        /// Show at most this many. The figures are always of all.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
+    /// List the archives whose files all lie on disk as well, unpacked.
+    Extracted,
+    /// List what is inside an archive, inner archives included. Without FILE,
+    /// list every archive that has been opened, those listed only in part first.
+    Contents {
+        /// The archive, where it is now. It must have been scanned at level 3.
+        file: Option<PathBuf>,
+    },
+    /// Print the built-in rules as TOML, to save and edit for `scan --rules`.
+    Rules,
+    /// Print the version, the database schema version and the handlers built in.
+    Version,
+}
+
+pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
+    let action = match cmd {
+        ShowCommand::Scans { limit } => ShowAction::Scans { limit },
+        ShowCommand::Errors { scan } => ShowAction::Errors { scan },
+        ShowCommand::Volumes => ShowAction::Volumes,
+        ShowCommand::Space { scan } => ShowAction::Space { scan },
+        ShowCommand::Usage => ShowAction::Usage,
+        ShowCommand::Flags => ShowAction::Flags,
+        ShowCommand::Duplicates { limit, reference } => ShowAction::Duplicates(DuplicateQuery {
+            limit,
+            reference_only: reference,
+        }),
+        ShowCommand::Reference { missing, limit } => {
+            ShowAction::Reference(ReferenceQuery { limit, missing })
+        }
+        ShowCommand::Extracted => ShowAction::Extracted,
+        ShowCommand::Contents { file: None } => ShowAction::Containers,
+        ShowCommand::Contents { file: Some(file) } => ShowAction::Contents { file },
+        ShowCommand::Rules => ShowAction::Rules,
+        ShowCommand::Version => ShowAction::Version,
+    };
+    let waker = Waker::new();
+    let mut controller = ShowController::new(waker.clone(), globals.db_path(), env!("APP_VERSION"));
+    let effect = drive::run(&mut controller, &waker, action);
+    let json = globals.format == OutputFormat::Json;
+    match effect {
+        ShowEffect::Scans(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Scans(rows) => print_scans(&rows),
+        ShowEffect::Errors { rows, .. } if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Errors { scan, rows } => print_errors(scan, &rows),
+        ShowEffect::Volumes(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Volumes(rows) => print_volumes(&rows),
+        ShowEffect::Space(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Space(rows) => print_space(&rows),
+        ShowEffect::Usage(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Usage(rows) => print_usage(&rows),
+        ShowEffect::Flags(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Flags(rows) => print_flags(&rows),
+        ShowEffect::Duplicates(r) if json => emit_envelope(&r, exit::SUCCESS)?,
+        ShowEffect::Duplicates(r) => print_duplicates(&r),
+        ShowEffect::Reference(r) if json => emit_envelope(&r, exit::SUCCESS)?,
+        ShowEffect::Reference(r) => print_reference(&r),
+        ShowEffect::Extracted(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Extracted(rows) => print_extracted(&rows),
+        ShowEffect::Containers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Containers(rows) => print_containers(&rows),
+        ShowEffect::Contents(c) if json => emit_envelope(&c, exit::SUCCESS)?,
+        ShowEffect::Contents(c) => print_contents(&c),
+        ShowEffect::Rules(rules) if json => emit_envelope(&rules, exit::SUCCESS)?,
+        ShowEffect::Rules(rules) => print!("{}", rules.toml),
+        ShowEffect::Version(version) if json => emit_envelope(&version, exit::SUCCESS)?,
+        ShowEffect::Version(version) => print_version(&version),
+        ShowEffect::Failed(failure) => return Err(exit::from_failure(failure)),
+    }
+    Ok(exit::SUCCESS)
+}
+
+fn print_version(v: &VersionInfo) {
+    println!("nasdedup {}", v.version);
+    println!("  database schema  {}", v.schema_version);
+    println!("  handlers         {}", v.handlers.join(", "));
+}
+
+fn print_scans(rows: &[ScanRow]) {
+    println!(
+        "{:>6}  {:<12} {:>6}  {:<24} ROOT",
+        "SCAN", "STATUS", "ERRORS", "VOLUME"
+    );
+    for s in rows {
+        let root = if s.root_path.is_empty() {
+            "(volume root)"
+        } else {
+            &s.root_path
+        };
+        println!(
+            "{:>6}  {:<12} {:>6}  {:<24} {}",
+            s.scan_id, s.status, s.error_count, s.volume_id, root
+        );
+    }
+}
+
+fn print_volumes(rows: &[VolumeStatus]) {
+    println!(
+        "{:<24} {:<9}  {:<13}  {:<16} MOUNTED AT",
+        "VOLUME", "KIND", "STATE", "LABEL"
+    );
+    for v in rows {
+        println!(
+            "{:<24} {:<9}  {:<13}  {:<16} {}",
+            v.volume_id,
+            if v.permanent {
+                "permanent"
+            } else {
+                "removable"
+            },
+            v.state.as_str(),
+            v.label.as_deref().unwrap_or("-"),
+            v.mount_point.as_deref().unwrap_or("-")
+        );
+        if v.reference {
+            println!("  is the reference set");
+        }
+        for f in &v.marked_folders {
+            let what = if f.is_reference { "in" } else { "not in" };
+            println!("  {} is {what} the reference set", f.path);
+        }
+    }
+}
+
+fn print_space(rows: &[SpaceReport]) {
+    if rows.is_empty() {
+        println!("No whole volume has been scanned yet.");
+    }
+    let size = |b: Option<u64>| b.map_or("not known".to_string(), format_size);
+    for r in rows {
+        println!("{} (scan {})", r.volume_id, r.scan_id);
+        println!(
+            "  capacity {}, used {}, free {}",
+            size(r.capacity),
+            size(r.used),
+            size(r.free)
+        );
+        println!(
+            "  scanned  {} on disk ({} logical)",
+            format_size(r.scanned_allocated),
+            format_size(r.scanned_bytes)
+        );
+        for i in &r.items {
+            println!(
+                "  {:<17} {:<12} {} [{}{}]",
+                i.kind,
+                size(i.bytes),
+                i.detail,
+                if i.in_scan {
+                    "in the scanned figure; "
+                } else {
+                    ""
+                },
+                i.method
+            );
+        }
+        match r.unexplained {
+            Some(b) if b < 0 => println!(
+                "  unexplained       -{} (files that share blocks count more than once)",
+                format_size(b.unsigned_abs())
+            ),
+            Some(b) => println!("  unexplained       {}", format_size(b as u64)),
+            None => {}
+        }
+    }
+}
+
+fn print_usage(rows: &[UsageRow]) {
+    println!(
+        "{:<8} {:>12} {:>12} {:>9}  {:<32} VOLUME",
+        "BY", "ON DISK", "SIZE", "FILES", "NAME"
+    );
+    for u in rows {
+        println!(
+            "{:<8} {:>12} {:>12} {:>9}  {:<32} {}",
+            u.by,
+            format_size(u.allocated),
+            format_size(u.bytes),
+            u.files,
+            u.name,
+            u.volume_id
+        );
+    }
+}
+
+fn print_flags(rows: &[FlagRow]) {
+    if rows.is_empty() {
+        println!("No rolled-up folder is flagged.");
+    }
+    for f in rows {
+        println!(
+            "{:>12}  {} ({} files): {}",
+            format_size(f.bytes),
+            f.path,
+            f.files,
+            f.reasons.join(", ")
+        );
+    }
+}
+
+/// `3.0 GiB`, or `0 B to 3.0 GiB` when it is not certain.
+fn range(low: u64, high: u64) -> String {
+    if low == high {
+        format_size(high)
+    } else {
+        format!("{} to {}", format_size(low), format_size(high))
+    }
+}
+
+fn print_duplicates(r: &DuplicateReport) {
+    /// Copies named in the text; JSON has more.
+    const NAMED: usize = 10;
+    for i in &r.items {
+        let what = match i.kind {
+            ItemKind::Folder => format!("folder, {} files, {}", i.files, format_size(i.bytes)),
+            ItemKind::File => format!("file, {}", format_size(i.bytes)),
+        };
+        let gain = match (i.high, i.other_volumes) {
+            (0, other) => format!("{} on other volumes", format_size(other)),
+            (_, 0) => format!("{} extra", range(i.low, i.high)),
+            (_, other) => format!(
+                "{} extra, {} on other volumes",
+                range(i.low, i.high),
+                format_size(other)
+            ),
+        };
+        let sure = if i.confirmed { "" } else { ", likely" };
+        println!("{gain} ({} copies of a {what}{sure})", i.copies);
+        for c in i.paths.iter().take(NAMED) {
+            let role = match c.role {
+                Role::Kept => "one",
+                Role::Extra => "extra",
+                Role::OtherVolume => "other",
+            };
+            let mark = if c.reference { ", reference" } else { "" };
+            println!("    {role:<6} {} [{}{mark}]", c.path, c.volume_id);
+        }
+        if i.copies > NAMED as u64 {
+            println!("    and {} more", i.copies - NAMED as u64);
+        }
+    }
+    let groups = r.folder_groups + r.file_groups;
+    if groups == 0 {
+        println!("No duplicates among the files that were hashed.");
+    } else {
+        if groups > r.items.len() as u64 {
+            println!("({} of {groups} shown; --limit shows more)", r.items.len());
+        }
+        println!(
+            "Total: {} in extra copies, {} more in copies on other volumes",
+            range(r.low, r.high),
+            format_size(r.other_volumes)
+        );
+        println!(
+            "  {} folders and {} files are there more than once",
+            r.folder_groups, r.file_groups
+        );
+        if r.likely + r.likely_other_volumes > 0 {
+            println!(
+                "  Likely, not in the total: {} in extra copies, {} on other volumes",
+                format_size(r.likely),
+                format_size(r.likely_other_volumes)
+            );
+        }
+        println!("  method: {}", r.method);
+    }
+    for t in &r.intentional {
+        println!(
+            "Kept on purpose: {} files, {} ({})",
+            t.files,
+            format_size(t.bytes),
+            t.reason
+        );
+    }
+    if r.not_compared_files > 0 {
+        println!(
+            "Not compared yet: {} files, {}, that have the size of another one (nasdedup compare)",
+            r.not_compared_files,
+            format_size(r.not_compared_bytes)
+        );
+    }
+    if r.rolled_up_files > 0 {
+        println!(
+            "Not looked into: {} files, {}, in folders that are only counted as a whole",
+            r.rolled_up_files,
+            format_size(r.rolled_up_bytes)
+        );
+    }
+}
+
+fn print_reference(r: &ReferenceReport) {
+    if r.reference.is_empty() {
+        println!("Nothing is marked as the reference set. Mark a volume, a share or a folder:");
+        println!("  nasdedup mark --volume ID|DIR --as reference");
+        println!("  nasdedup mark --folder DIR --as reference");
+        return;
+    }
+    let name = |volume: &str, path: &str| match path {
+        "" => format!("all of {volume}"),
+        path => format!("{path} [{volume}]"),
+    };
+    for i in &r.items {
+        let what = match i.kind {
+            ItemKind::Folder => format!("folder, {} files", i.files),
+            ItemKind::File => "file".to_string(),
+        };
+        let standing = match i.standing {
+            Standing::There => "there",
+            Standing::Likely => "likely there",
+            Standing::NotKnown => "not known",
+            Standing::NotThere => "not there",
+        };
+        println!(
+            "{:>12}  {standing:<12}  {} ({what})",
+            format_size(i.bytes),
+            name(&i.volume_id, &i.path)
+        );
+        if let Some(e) = &i.example {
+            let of = if i.kind == ItemKind::Folder {
+                "its largest file is "
+            } else {
+                ""
+            };
+            println!("{:28}{of}{}", "", name(&e.volume_id, &e.path));
+        }
+    }
+    if r.item_count > r.items.len() as u64 {
+        println!(
+            "({} of {} shown; --limit shows more)",
+            r.items.len(),
+            r.item_count
+        );
+    }
+    println!("Reference set:");
+    for m in &r.reference {
+        let not = if m.is_reference { "" } else { "without " };
+        println!("  {not}{}", name(&m.volume_id, &m.path));
+    }
+    let amount = |a: &Amount| format!("{} files, {}", a.files, format_size(a.bytes));
+    for v in &r.volumes {
+        println!("{}", v.volume_id);
+        println!("  there         {}", amount(&v.there));
+        if v.there.files > 0 {
+            println!("                {} on disk", range(v.low, v.high));
+        }
+        println!("  likely there  {}", amount(&v.likely));
+        println!(
+            "  not known     {}{}",
+            amount(&v.not_known),
+            if v.not_known.files > 0 {
+                " (nasdedup compare)"
+            } else {
+                ""
+            }
+        );
+        println!("  not there     {}", amount(&v.not_there));
+        if v.not_there_but_elsewhere.files > 0 {
+            println!(
+                "                of which {} also elsewhere",
+                amount(&v.not_there_but_elsewhere)
+            );
+        }
+    }
+}
+
+fn print_extracted(rows: &[ExtractedRow]) {
+    if rows.is_empty() {
+        println!("No archive has all of its files on disk as well.");
+    }
+    for e in rows {
+        println!("{:>12}  {} [{}]", range(e.low, e.high), e.path, e.volume_id);
+        let place = match &e.extracted_to {
+            Some(p) if p.path.is_empty() => format!("in the top folder of {}", p.volume_id),
+            Some(p) => format!("in {} [{}]", p.path, p.volume_id),
+            None => "in more than one place".to_string(),
+        };
+        println!(
+            "{:14}its {} files, {}, are {place}; {}",
+            "",
+            e.files,
+            format_size(e.unpacked_bytes),
+            e.method
+        );
+    }
+}
+
+fn print_containers(rows: &[ContainerRow]) {
+    if rows.is_empty() {
+        println!("No archive has been opened yet.");
+    }
+    for c in rows {
+        println!(
+            "{:>9} members  {:<10}  {} [{}]",
+            c.members, c.handler, c.path, c.volume_id
+        );
+        if let Some(note) = &c.note {
+            let part = if c.complete { "Note" } else { "Listed in part" };
+            println!("{:19}{part}: {note}", "");
+        }
+    }
+}
+
+fn print_contents(c: &Contents) {
+    for m in &c.members {
+        let size = match m.kind.as_str() {
+            "file" => format_size(m.size),
+            other => other.to_string(),
+        };
+        let note = m.note.as_ref().map(|n| format!("  ({n})"));
+        println!("{size:>12}  {}{}", m.path, note.unwrap_or_default());
+    }
+    if let Some(note) = &c.note {
+        println!("Note: {note}");
+    }
+    if !c.complete {
+        println!("Warning: the archive could only be listed in part");
+    }
+}
+
+fn print_errors(scan: i64, rows: &[ErrorRow]) {
+    if rows.is_empty() {
+        println!("Scan {scan} read every path it visited.");
+    }
+    for e in rows {
+        println!("{} [{}] {}", e.path, e.kind, e.message);
+    }
+}

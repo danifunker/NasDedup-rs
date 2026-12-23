@@ -1,0 +1,51 @@
+# Lint against the workspace rust-version, so no fix needs a newer std than CI's floor.
+msrv = "1.85"
+
+# The write ban (docs/security.md, "Read-only by construction", layer 2). Denied in
+# nasdedup-core, nasdedup-handlers and nasdedup-controller (see each lib.rs), off
+# elsewhere and in tests (Cargo.toml, [workspace.lints]). `platform::open_read` is
+# the one way a scanned file is opened, so plain opens are banned with the writes.
+# An exception is a `#[allow]` on one statement or function, saying what it touches.
+# `allow-invalid`: the path exists only on one OS, or in a crate not all of them use.
+disallowed-methods = [
+    # Opening: use platform::open_read.
+    { path = "std::fs::File::open", reason = "open scanned files with platform::open_read" },
+    { path = "std::fs::File::options", reason = "open scanned files with platform::open_read" },
+    { path = "std::fs::OpenOptions::new", reason = "open scanned files with platform::open_read" },
+    { path = "std::fs::read", reason = "stream through platform::open_read" },
+    { path = "std::fs::read_to_string", reason = "stream through platform::open_read" },
+    # Creating and writing.
+    { path = "std::fs::File::create", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::File::create_new", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::OpenOptions::write", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::OpenOptions::append", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::OpenOptions::create", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::OpenOptions::create_new", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::OpenOptions::truncate", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::write", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::copy", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::create_dir", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::create_dir_all", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::DirBuilder::create", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::hard_link", reason = "phases 1 and 2 never write" },
+    { path = "std::os::unix::fs::symlink", reason = "phases 1 and 2 never write", allow-invalid = true },
+    { path = "std::os::windows::fs::symlink_file", reason = "phases 1 and 2 never write", allow-invalid = true },
+    { path = "std::os::windows::fs::symlink_dir", reason = "phases 1 and 2 never write", allow-invalid = true },
+    # Moving and deleting.
+    { path = "std::fs::rename", reason = "nothing is moved before phase 3" },
+    { path = "std::fs::remove_file", reason = "nothing is deleted before phase 3" },
+    { path = "std::fs::remove_dir", reason = "nothing is deleted before phase 3" },
+    { path = "std::fs::remove_dir_all", reason = "nothing is deleted before phase 3" },
+    # Changing what is there.
+    { path = "std::fs::File::set_len", reason = "phases 1 and 2 never write" },
+    { path = "std::fs::File::set_times", reason = "a scan leaves file times alone" },
+    { path = "std::fs::File::set_modified", reason = "a scan leaves file times alone" },
+    { path = "std::fs::File::set_permissions", reason = "a scan leaves permissions alone" },
+    { path = "std::fs::set_permissions", reason = "a scan leaves permissions alone" },
+    { path = "std::os::unix::fs::chown", reason = "a scan leaves owners alone", allow-invalid = true },
+    { path = "std::os::unix::fs::lchown", reason = "a scan leaves owners alone", allow-invalid = true },
+    { path = "std::os::unix::fs::fchown", reason = "a scan leaves owners alone", allow-invalid = true },
+    # A database is a file too: db.rs opens the agent's own and nothing else does.
+    { path = "rusqlite::Connection::open", reason = "open the database with Db::open", allow-invalid = true },
+    { path = "rusqlite::Connection::open_with_flags", reason = "open the database with Db::open", allow-invalid = true },
+]

@@ -1,0 +1,192 @@
+//! Read-only views of the agent's database, the built-in rules and this build.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use nasdedup_core::{db, duplicates, query, reference, volumes, Db, Rules};
+use serde::Serialize;
+
+use crate::job::{Job, Notify};
+use crate::{
+    ContainerRow, Contents, Controller, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
+    Failure, FailureKind, FlagRow, ReferenceQuery, ReferenceReport, ScanRow, SpaceReport, UsageRow,
+    VolumeStatus,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShowAction {
+    /// The newest scans, at most this many.
+    Scans {
+        limit: u32,
+    },
+    /// Every path one scan could not read.
+    Errors {
+        scan: i64,
+    },
+    /// Every volume in the index, and whether it is connected.
+    Volumes,
+    /// Where a volume's space went: one scan's, or each volume's latest.
+    Space {
+        scan: Option<i64>,
+    },
+    /// Usage per account and per home folder.
+    Usage,
+    /// Rolled-up folders worth a closer look.
+    Flags,
+    /// What is there more than once, at most this many items.
+    Duplicates(DuplicateQuery),
+    /// What is in the reference set already, and what is not.
+    Reference(ReferenceQuery),
+    /// Archives whose files all lie on disk as well.
+    Extracted,
+    /// Every archive that has been opened.
+    Containers,
+    /// What is inside one archive.
+    Contents {
+        file: PathBuf,
+    },
+    /// The rules compiled into this build.
+    Rules,
+    Version,
+}
+
+#[derive(Debug)]
+pub enum ShowEffect {
+    Scans(Vec<ScanRow>),
+    Errors { scan: i64, rows: Vec<ErrorRow> },
+    Volumes(Vec<VolumeStatus>),
+    Space(Vec<SpaceReport>),
+    Usage(Vec<UsageRow>),
+    Flags(Vec<FlagRow>),
+    Duplicates(DuplicateReport),
+    Reference(ReferenceReport),
+    Extracted(Vec<ExtractedRow>),
+    Containers(Vec<ContainerRow>),
+    Contents(Contents),
+    Rules(RulesInfo),
+    Version(VersionInfo),
+    Failed(Failure),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RulesInfo {
+    pub version: String,
+    pub toml: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VersionInfo {
+    pub version: String,
+    pub schema_version: u32,
+    pub handlers: Vec<&'static str>,
+}
+
+pub struct ShowController {
+    notify: Arc<dyn Notify>,
+    db: PathBuf,
+    app_version: String,
+    /// Queries still running, oldest first; each answers on its own.
+    jobs: Vec<Job<(), ShowEffect>>,
+}
+
+impl ShowController {
+    pub fn new(notify: Arc<dyn Notify>, db: PathBuf, app_version: &str) -> Self {
+        ShowController {
+            notify,
+            db,
+            app_version: app_version.to_string(),
+            jobs: Vec::new(),
+        }
+    }
+
+    fn query(&mut self, run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static) {
+        let path = self.db.clone();
+        self.jobs
+            .push(Job::start("show", Arc::clone(&self.notify), move |_| {
+                Ok(run(&open(&path)?)?)
+            }));
+    }
+}
+
+fn open(path: &Path) -> Result<Db, Failure> {
+    // Looking must not create an empty database.
+    if !path.exists() {
+        return Err(Failure::new(
+            FailureKind::NotFound,
+            format!(
+                "no database at {}; nothing has been scanned into it",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Db::open(path)?)
+}
+
+impl Controller for ShowController {
+    type Action = ShowAction;
+    type Effect = ShowEffect;
+
+    fn apply(&mut self, action: ShowAction) -> Vec<ShowEffect> {
+        match action {
+            ShowAction::Rules => {
+                let rules = Rules::builtin();
+                return vec![ShowEffect::Rules(RulesInfo {
+                    version: rules.version().to_string(),
+                    toml: rules.text().to_string(),
+                })];
+            }
+            ShowAction::Version => {
+                return vec![ShowEffect::Version(VersionInfo {
+                    version: self.app_version.clone(),
+                    schema_version: db::SCHEMA_VERSION,
+                    handlers: nasdedup_handlers::compiled_features(),
+                })];
+            }
+            ShowAction::Scans { limit } => {
+                self.query(move |db| Ok(ShowEffect::Scans(query::scans(db, limit)?)));
+            }
+            ShowAction::Volumes => {
+                self.query(|db| Ok(ShowEffect::Volumes(volumes::list(db)?)));
+            }
+            ShowAction::Space { scan } => {
+                self.query(move |db| Ok(ShowEffect::Space(query::space(db, scan)?)));
+            }
+            ShowAction::Usage => self.query(|db| Ok(ShowEffect::Usage(query::usage(db)?))),
+            ShowAction::Flags => self.query(|db| Ok(ShowEffect::Flags(query::flags(db)?))),
+            ShowAction::Duplicates(q) => {
+                self.query(move |db| Ok(ShowEffect::Duplicates(duplicates::duplicates(db, &q)?)));
+            }
+            ShowAction::Reference(q) => {
+                self.query(move |db| Ok(ShowEffect::Reference(reference::reference(db, &q)?)));
+            }
+            ShowAction::Extracted => {
+                self.query(|db| Ok(ShowEffect::Extracted(duplicates::extracted(db)?)));
+            }
+            ShowAction::Containers => {
+                self.query(|db| Ok(ShowEffect::Containers(query::containers(db)?)));
+            }
+            ShowAction::Contents { file } => {
+                self.query(move |db| Ok(ShowEffect::Contents(query::contents(db, &file)?)));
+            }
+            ShowAction::Errors { scan } => self.query(move |db| {
+                Ok(ShowEffect::Errors {
+                    scan,
+                    rows: query::scan_errors(db, scan)?,
+                })
+            }),
+        }
+        Vec::new()
+    }
+
+    fn tick(&mut self) -> Vec<ShowEffect> {
+        let mut effects = Vec::new();
+        self.jobs.retain(|job| match job.take_outcome() {
+            None => true,
+            Some(outcome) => {
+                effects.push(outcome.unwrap_or_else(ShowEffect::Failed));
+                false
+            }
+        });
+        effects
+    }
+}

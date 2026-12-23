@@ -1,0 +1,34 @@
+// Icon 1 (Explorer, the taskbar, the window class), the manifest and the version
+// information. build.rs fills in VER_NUM and VER_STR and makes the paths absolute.
+// winver.h's constants are spelled out: rc.exe finds no headers unless INCLUDE is set.
+
+1 ICON "assets/app.ico"
+1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION VER_NUM
+PRODUCTVERSION VER_NUM
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "NasDedup"
+            VALUE "FileVersion", VER_STR
+            VALUE "InternalName", "nasdedup-app"
+            VALUE "LegalCopyright", "AGPL-3.0"
+            VALUE "OriginalFilename", "nasdedup-app.exe"
+            VALUE "ProductName", "NasDedup"
+            VALUE "ProductVersion", VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

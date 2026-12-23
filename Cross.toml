@@ -1,0 +1,11 @@
+# For `cross build` from a development machine. CI does not use cross: it has a
+# native runner for every Linux architecture (.github/workflows/release.yml).
+#
+#   cross build --release --target aarch64-unknown-linux-gnu  -p nasdedup-agent
+#   cross build --release --target x86_64-unknown-linux-musl  -p nasdedup-agent
+#
+# cross only forwards the environment variables listed here. Without
+# RELEASE_VERSION the build script bakes the Cargo.toml version instead of the
+# release's (crates/nasdedup-agent/build.rs).
+[build.env]
+passthrough = ["RELEASE_VERSION"]

@@ -1,0 +1,111 @@
+# Built-in scan rules, used when the agent has no rules file of its own.
+# Print them with `nasdedup show rules`, save, edit, and pass with `--rules`.
+#
+# Globs match the absolute path with '/' separators. A directory's level is
+# inherited by everything under it; the LAST rule that matches a path wins.
+#   0 = rollup (bytes and file count only)   1 = metadata   2 = hash   3 = contents
+
+default_level = 2
+
+# Never walked at all. The Synology entries are the NAS excludes from the brief.
+exclude = [
+    "**/#snapshot",
+    "**/#recycle",
+    "**/@eaDir",
+    "**/@tmp",
+    "**/.SynologyWorkingDirectory",
+    "**/_nasdedup_quarantine",
+]
+
+# Files to open and list (level 3), wherever files are hashed. Case is ignored.
+contents = [
+    "**/*.zip",
+    "**/*.{7z,rar,lha,lzh,cab}",
+    "**/*.{tar,tgz,tbz,tbz2,txz,tzst}",
+    "**/*.{gz,bz2,xz,zst}",
+]
+
+# What opening archives may cost. An archive that passes a limit is listed as far as it got.
+[limits]
+depth = 8                       # archives inside archives, counting the outermost
+members = 1000000               # entries in one archive
+container_bytes = 274877906944  # decompressed from one archive (256 GiB)
+scan_bytes = 4398046511104      # and in one scan (4 TiB)
+ratio = 2000                    # decompressed bytes per stored byte
+scratch_bytes = 4294967296      # temporary copies of archives inside archives (4 GiB)
+memory_bytes = 2147483648       # memory of each process that reads archives (2 GiB)
+
+# Programs that may list what NasDedup cannot open itself. None is run unless it is named
+# here, by its full path. It is given a temporary copy, never the file. `speaks` is "7-zip",
+# or "json" for a program of your own (crates/nasdedup-handlers/src/external.rs).
+# [[external]]
+# name = "7-zip"
+# program = "C:/Program Files/7-Zip/7z.exe"
+# speaks = "7-zip"
+# extensions = ["arj", "z", "cpio", "rpm", "deb", "wim", "msi", "chm"]
+# timeout_seconds = 300
+
+# When a rolled-up (level 0) folder is worth a closer look. Reported, never acted on.
+[expansion]
+volume_percent = 2          # at least this share of the volume
+largest = 20                # or among this many largest on the volume
+growth_bytes = 1073741824   # or grown by this much since the last scan...
+growth_percent = 25         # ...or by this share, if that is 16 MiB or more
+
+# Level 0: system areas, caches and app bundles.
+[[rule]]
+glob = "C:/Windows"
+level = 0
+
+[[rule]]
+glob = "?:/$Recycle.Bin"
+level = 0
+
+[[rule]]
+glob = "/System"
+level = 0
+
+[[rule]]
+glob = "/Library/Caches"
+level = 0
+
+[[rule]]
+glob = "**/Library/Caches"
+level = 0
+
+[[rule]]
+glob = "**/*.app"
+level = 0
+
+[[rule]]
+glob = "**/.cargo/registry"
+level = 0
+
+[[rule]]
+glob = "**/.npm"
+level = 0
+
+[[rule]]
+glob = "**/.cache"
+level = 0
+
+# Level 1: build trees and other rebuildable output.
+[[rule]]
+glob = "**/target"
+level = 1
+
+[[rule]]
+glob = "**/node_modules"
+level = 1
+
+[[rule]]
+glob = "**/output_files"
+level = 1
+
+[[rule]]
+glob = "**/incremental_db"
+level = 1
+
+[[rule]]
+glob = "**/.git"
+level = 1

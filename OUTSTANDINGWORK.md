@@ -1,0 +1,157 @@
+# Outstanding work
+
+Written 2026-12-22, at the end of milestone 1. Companion to [docs/PLAN.md](docs/PLAN.md), which holds the milestones and their acceptance checks; this file holds what is known to be open, unverified or risky right now. Remove an item in the commit that closes it.
+
+---
+
+## What landed in milestone 1 (context, not work)
+
+- The workspace: `nasdedup-core`, `nasdedup-handlers`, `nasdedup-agent` (`nasdedup`), `nasdedup-hub` (`nasdedup-hub`, skeleton).
+- `nasdedup-imageopen`: the private stand-in for rusty-backup's image-opening routing, first slice (see 3a).
+- `nasdedup scan` at levels 0-2 into SQLite with delta scans, `--verify`, subtree rescans, and `show scans | errors | rules | version`.
+- 48 tests, green on `x86_64-pc-windows-msvc` and `i686-pc-windows-msvc`.
+- Full builds (default, `rb-disk`, `rar`) for all three Windows MSVC targets.
+- A real scan of a 141,000-file, 153 GiB tree: 298 s first scan (24.7 GiB hashed, the rest at level 1), 28 s rescan that read 9 files.
+
+---
+
+## 1. Not verified yet
+
+### 1a. CI has never run
+
+`.github/workflows/release.yml` is written but the repository has no remote, so nothing has executed on GitHub. Expect a round of fixes on first push. Specific unknowns:
+
+- `windows-11-arm` and `macos-26` runner labels are taken from GitHub's documentation and rusty-backup's workflow, not from a run.
+- The x86_64 macOS tests run under Rosetta and are `continue-on-error`.
+- The hub image build fetches the rusty-backup git dependency inside `docker build`.
+
+### 1b. macOS has only been type-checked; Linux has run once, under WSL
+
+The core, controller and handler tests (172) pass on Ubuntu under WSL 2 (kernel 6.18, ext4), cross-built from Windows with WSL's gcc, the hub's included and with every archive format. `nasdedup-imageopen` and musl have not run on Linux. On macOS the platform layer passes clippy for `aarch64-apple-darwin` and nothing has run: the `getattrlist` volume UUID, the background priority, the firmlink paths (`/Users` on the Data volume), `SF_DATALESS` and the iCloud folders are unexecuted.
+
+### 1c. Cloud placeholders
+
+Detection is implemented from the documented attributes (Windows `OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS`; macOS `SF_DATALESS`) and has never met a real OneDrive or iCloud folder. Until it has, do not point a scan at one. Milestone 2.
+
+Two things to look at first when a real one is available:
+
+- `platform/windows.rs` calls every reparse point a link. OneDrive marks its files and folders with reparse points of its own, which Windows usually hides from programs. If it does not hide them from us, a synced folder would be recorded as a link and never walked: safe, but wrong.
+- Sync providers are read from Explorer's sync root registration, `~/Library` and Dropbox's `info.json`. The development PC cannot test this: its one OneDrive registration belongs to another account and names no folder, and `~/OneDrive` there is not being synced.
+
+### 1e. The Windows app
+
+Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalings or moving between monitors, Windows 10, high contrast, Narrator, the 32-bit and ARM64 builds (they compile), and an index of real size. The progress line only moves between folders, so one very large file looks like a pause. Task dialogs stay light in dark mode; Windows has no dark form.
+
+### 1d. Btrfs, the NAS and moving drives
+
+- The Btrfs UUID ioctl is written from the kernel's header and has never met a Btrfs mount. On the NAS, check that `show volumes` lists one `uuid:` volume for all three shares and that `scan` stores `.../Media/...` paths. The same logic is tested with bind mounts on ext4.
+- Windows and Linux should give one NTFS or FAT drive the same ID. The Windows half matches `vol` on four real drives and the spellings are unit-tested, but no drive has been moved between the two.
+
+---
+
+## 2. Known gaps in the scanner
+
+| Gap | Effect today | Milestone |
+| --- | --- | --- |
+| NTFS and FAT drives on macOS | macOS reports a UUID it derives itself, so such a drive has another ID on a Mac than on Windows or Linux | 2 |
+| Owner names in the NAS container | The container does not know the NAS's accounts, so owners stay numbers there unless `/etc/passwd` is mounted | 2 |
+| Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |
+| Files the system holds open | `pagefile.sys` and the like cannot be opened, so they are a problem in the scan's list and an item in its space report | 2 |
+| Building fills a small disk | `target` takes several GB for all targets. C: on the development PC filled up once; `cargo clean` frees it | - |
+| Sector-level clones | A clone has its original's ID on every platform and is taken for the same volume; scanning it ends the original's rows. Give it its own `--volume-id`. The volume GUID path is no answer: Windows makes it up per machine for many external drives | 2 |
+| Btrfs on Windows (WinBtrfs) | Identified by a 32-bit serial (`win:`), so not recognised on Linux | 2 |
+| Network share names | `nas`, `nas.local` and an IP address are three different shares. A share scanned over the network is also a different volume from the same folder scanned by the NAS's own agent, so its files must not count as a second copy | 6 |
+| Scanning `/` on macOS | Stops at the Data volume, which is another device; scan `/System/Volumes/Data` or `/Users` | 2 |
+| Databases from before milestone 2 | Windows volume IDs changed from `win:` to `ntfs:` or `fat:`, so the next scan sees a new volume. Start a new database | - |
+| Cost of low priority | On the development PC's SSD it halves single-thread hashing (893 against 1,804 MB/s, eight files of 64-577 MB). `scan --full-speed` turns it off. Measure both on the NAS | 2 |
+| Members that cannot be read | Encrypted ones; Shrink, Reduce and Implode in a ZIP; anything compressed in a RAR. They are listed with size and CRC32, and an archive among them stays closed, with a note | 3 |
+| RAR in several volumes | Each volume is listed on its own; a file that crosses two has no usable checksum in the first | 3 |
+| Large cabinets | The reader starts over for each file, so past 2 GiB of that work the rest are listed without a hash | 3 |
+| LHA names | UTF-8 names, and Latin-1 ones in an archive marked as made on an Amiga, are read. Any other letter outside ASCII is spelled `%xx`, since the archive does not say its code page; that includes Amiga files packed on Unix | 3 |
+| Outside programs | Run with the agent's own rights, on a copy, outside the helper that confines our own handlers. The copy costs a full write to scratch | 3 |
+| Member times | ZIP, RAR 4, LHA and CAB often store local time only, which is ignored, since its zone is unknown | 3 |
+| 7z memory | A 7z with a very large dictionary is decompressed with that much memory when it holds an inner archive; the reader version we can use has no working limit | 3 |
+| Old Rust floor | `zip` 7.x and `sevenz-rust2` 0.20 are the newest that build on Rust 1.85; newer ones need 1.89 and 1.93. Raise the floor or watch for fixes | - |
+| Archives in the Windows app | Opened by its scans, but no page lists them; use `show contents` | 7 |
+| Hashing parallelism | Parallel within one directory only; a folder of single large files hashes one at a time | 2 (measure on the NAS first: parallel reads on spinning disks may not help) |
+| Level 1 sniffing | Reads the first 64 KiB of each new or changed file, as the brief asks; on a build tree that is most of the scan time | 2 (measure, then consider a rule to turn it off) |
+| Windows last-access time | Reads do not update it on a default install, but the scanner does not suppress it where an admin has turned it on | 2 |
+
+---
+
+## 3. Risks
+
+### 3a. rusty-backup as a library - decided: a private stand-in crate
+
+Full detail in [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md).
+
+- The format crates (`disk-core`, `part-tables`, `dsk-*`, `fs-*`, `arc-mac`) are clean: no GUI, no C, and they build on all three Windows targets.
+- The dispatch ("open any image, list partitions, open a filesystem") is in rusty-backup's application, not in a crate. Rather than wait for that to change, it is being ported into `crates/nasdedup-imageopen` (`publish = false`), behind an API with no rusty-backup types in it, to be replaced by rusty-backup's own crate later.
+- The first slice works and is tested: raw images, MBR / GPT / bare volumes, FAT, exFAT and NTFS, with anything else returned as unparsed. The rest (container formats, the other partition schemes, about 60 more filesystem drivers) is milestone 4.
+- **The cost of this choice:** the port has to be kept in step with rusty-backup by hand each time the pin moves, and the probe order matters. The risk is drift, not build trouble.
+- The checkout is on an unpushed branch (`totalimage-gap-audit`, 19 or more commits ahead of `origin/main`, with uncommitted edits, and being worked on during this session). The pin is `origin/main` at `ddd6c98f`, so drivers added on that branch are out of reach until it is pushed.
+
+### 3b. Windows MSVC builds of C dependencies - fine so far
+
+SQLite (bundled), liblzma, libzstd and unrar (C++) all build and link on `x86_64`, `i686` and `aarch64` MSVC with nothing but the Visual Studio Build Tools. No CMake, no vcpkg. The libz-ng-sys / CMake problem rusty-backup hit does not arise because flate2 is on its pure-Rust backend. Risks that remain:
+
+- Any future dependency that wants CMake or NASM (the `image` crate's `rav1e`, for one) reopens this. Check with `cargo tree -e build` before adding.
+- `rar` is not in `default`. It built on every Windows target; musl is expected to fail (no C++ compiler in `musl-tools`). Decide per platform in milestone 3.
+- libchdman (rusty-backup's `chd` feature) is a downloaded prebuilt archive, not a source build. It was not tried here.
+
+### 3c. Index size is above the brief's estimate
+
+The 141,000-file test scan produced a 56 MB database: about 330 bytes per entry row including indexes, against the brief's planning figure of 250. Most of those rows were level 1 (no hash). Measure again on the first NAS share before indexing the computers; `file_id` as hex text and the five indexes are the first things to look at.
+
+### 3d. NAS throughput is unmeasured
+
+The local figure (about 83 MB/s hashed, NVMe, 4 threads) says nothing about a Celeron over spinning disks. Milestone 2 measures it.
+
+### 3e. Licence - decided, not applied
+
+The applications are AGPL-3.0; any crate split out for others to use is MIT. `Cargo.toml` still says `AGPL-3.0` for every crate and there is no LICENSE file. To do before the first push: add LICENSE, and set `license = "MIT"` on a crate when it is published. `nasdedup-imageopen` is ported from rusty-backup's AGPL application, so it stays AGPL unless its owner relicenses that code.
+
+### 3f. The privilege model is untried on the NAS
+
+[docs/security.md](docs/security.md) says root in the container with `CAP_DAC_READ_SEARCH` and read-only mounts reads every file past Synology's ACLs. That is from documentation, not from a run on the DS920+. Milestone 2 tries it; `docker/compose.yml` does not drop capabilities yet.
+
+---
+
+## 4. Open items from the brief
+
+- Default quarantine holding period (suggested 14 days) - phase 3.
+
+## 5. Open under the plan's decisions
+
+Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Still open:
+
+- **Handler isolation:** built for the handlers in this repo (docs/security.md, layer 3). Open:
+  - macOS has never run it. The sandbox call it uses is deprecated, and macOS does not enforce the memory limit.
+  - Not tried in the hub's container or on the NAS, whose kernel is old, nor on ARM or musl Linux: the list of allowed system calls was only exercised on x86_64 with glibc, and a library that needs one more fails there with a note.
+  - Outside programs still run with the agent's rights.
+  - Landlock is not used; the filter already refuses every call that opens a file.
+  - A handler that keeps reading without end counts as alive. There is no limit on the time one file may take.
+- **One read per file:** done for tar, compressed files and LHA: the scanner hashes and passes the same bytes to the helper. The hash stays on the scanner's side, so a fooled parser cannot pass one file off as another. What is left:
+  - ZIP, 7z and RAR need to jump around in the file: after the hashing read, their directory is read, and any archive inside them that has to be opened.
+  - A CAB is still read twice in full, and so is a file for an outside program, which gets a copy.
+  - An archive with the same size and first MiB as one already seen in the scan is hashed first; if it turns out to differ, it is read again.
+  - Not measured on the NAS. On this PC a 2 GB tar took 1.9 s instead of 2.6 s with the file in the system's cache, which hides most of the gain.
+- **Duplicate reports, first version** (`nasdedup show duplicates`, `show extracted`). Open:
+  - Copies are only known within one database; across computers they need the hub (milestone 5).
+  - The reference report covers one database. It does not say yet which of the files it lacks are on another *computer*, or sum them by user.
+  - `compare` was tried on part of one real share; its three reads per file take about a second there, so a share with very many files of equal size takes hours. The largest come first, and it carries on where it stopped.
+  - Shares of one server count as one disk when they report the same capacity. Two volumes of exactly the same size on one NAS would wrongly count as one, and a server scanned under two names (`nas`, `nas.local`) counts as two.
+  - A file only seen by a quick scan has no detected type until it is hashed or changes.
+  - The app compares files of every size; only the command line has `--min-size`.
+  - Files the rules exclude are not in the index, so two folders called the same may differ in those. The help text says so; phase 3 must look at the disk.
+  - A folder with a link, a placeholder, a tagged file or a file whose contents were not read is not compared as a whole; its files are.
+  - An archive counts as unpacked when its files are anywhere on disk. Links and empty files inside it are not looked for, and members with only a CRC32 are matched by size and CRC32.
+  - No CSV export, and no filter by folder or size.
+- **The hub's container** (`docker/`, `nasdedup-hub serve`). Open:
+  - The hub only scans its own machine. Receiving, the central index and the console are milestones 5 and 7; the network is off until then.
+  - Never run in Docker, in Container Manager, or on a NAS. Unknown there: the kernel's age, Docker's own system call filter on top of ours, Btrfs volume IDs, and how paths look when shares are Btrfs subvolumes.
+  - No check that the program is alive beyond the container's own restart.
+  - The report is not sent anywhere; it is a file in the data folder.
+  - The Windows service and the systemd unit (milestone 8) can use the same command and do not exist yet.
+- **Phase 3 as a review script:** the agent writes a script for the user to run instead of deleting anything itself. Under consideration, not decided.
+- **The GitHub repository** does not exist yet; CI has never run (1a).

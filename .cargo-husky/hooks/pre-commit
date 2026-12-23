@@ -1,0 +1,40 @@
+#!/bin/sh
+#
+# NasDedup pre-commit hook (managed via cargo-husky `user-hooks`).
+# Edit THIS file, not .git/hooks/pre-commit - cargo-husky regenerates the
+# installed copy from here on the next `cargo test`.
+#
+#   1. cargo fmt     - auto-format and re-stage (always; cheap)
+#   2. cargo clippy  - type-check + lint the workspace, warnings denied
+#   3. CLI docs      - regenerate + re-stage docs/cli-reference.md when the CLI changed
+#
+# Steps 2-3 only run when the commit touches Rust sources or Cargo manifests,
+# so docs-only commits stay fast. Any failure aborts the commit.
+
+set -e
+
+echo "pre-commit: cargo fmt --all"
+cargo fmt --all
+git add -u
+
+staged_rust=$(git diff --cached --name-only --diff-filter=ACMR \
+  | grep -E '\.rs$|\.sql$|(^|/)Cargo\.(toml|lock)$' || true)
+
+if [ -z "$staged_rust" ]; then
+  echo "pre-commit: no Rust/Cargo changes staged; skipping clippy"
+  exit 0
+fi
+
+echo "pre-commit: cargo clippy --workspace --all-targets -- -D warnings"
+cargo clippy --workspace --all-targets -- -D warnings
+
+staged_cli=$(git diff --cached --name-only --diff-filter=ACMR \
+  | grep -E '^crates/nasdedup-agent/(src/cli/|examples/generate_cli_docs)' || true)
+
+if [ -n "$staged_cli" ]; then
+  echo "pre-commit: CLI changed - regenerating docs/cli-reference.md"
+  cargo run --quiet -p nasdedup-agent --example generate_cli_docs
+  git add docs/cli-reference.md
+fi
+
+echo "pre-commit: all checks passed"

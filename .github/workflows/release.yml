@@ -1,0 +1,283 @@
+name: Release
+
+# Builds and tests every target on every push, from the first commit: the C
+# dependencies (SQLite, liblzma, libzstd, unrar) are the likeliest thing to
+# break on one platform. Installers and the release job itself arrive in
+# milestone 8 (docs/PLAN.md); until then this uploads plain binaries.
+on:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a feature branch supersedes the run still building the older one.
+# main runs always finish.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && format('release-{0}', github.run_id) || format('release-{0}-{1}', github.ref, github.event_name) }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Ubuntu runners are pinned to ubuntu-24.04, never `ubuntu-latest`: a glibc-linked
+# binary needs at least the build host's glibc, so the label decides where the
+# gnu builds run. Move to a newer image deliberately, all jobs at once.
+jobs:
+  generate-version:
+    name: Generate Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Generate version from date
+        id: version
+        run: |
+          VERSION=$(date -u +"%Y-%m-%d-%H-%M")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "Generated version: $VERSION"
+
+  lint:
+    name: Format, lint, docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Layer boundaries (shell -> controller -> core)
+        run: bash scripts/check-boundaries.sh
+      - name: Clippy (warnings denied)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy with the opt-in features
+        run: cargo clippy -p nasdedup-agent --all-targets --locked --features rb-disk -- -D warnings
+      - name: CLI reference matches the code
+        run: cargo run --locked -p nasdedup-agent --example generate_cli_docs -- --check
+
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: [generate-version]
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
+    strategy:
+      # Run every arch to completion: an arch-specific C build failure is the thing we are looking for.
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+            runs-on: windows-latest
+          # 32-bit tests execute fine on the x64 runner.
+          - target: i686-pc-windows-msvc
+            arch: x86
+            runs-on: windows-latest
+          # A native ARM64 runner, so the tests run instead of only cross-compiling.
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+            runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --workspace --locked --release --target ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --workspace --locked --release --target ${{ matrix.target }}
+
+      # rusty-backup has hit MSVC build problems before; keep its pinned revision building here.
+      - name: Build with rusty-backup's crates (rb-disk)
+        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rb-disk
+
+      # unrar is C++; a failure here is reported, not fatal, until milestone 3 decides its default.
+      - name: Build with unrar (rar)
+        continue-on-error: true
+        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rar
+
+      - name: Package
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          7z a "../../../nasdedup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.zip" nasdedup.exe nasdedup-app.exe
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}
+          path: nasdedup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.zip
+
+  build-macos:
+    name: Build macOS (universal)
+    needs: [generate-version]
+    # Pinned, not `macos-latest`, so a run is deterministic. An arm64 image.
+    runs-on: macos-26
+    env:
+      RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Test (arm64, native)
+        run: cargo test --workspace --locked --release --target aarch64-apple-darwin
+
+      # Rosetta runs the x86_64 test binaries; non-fatal in case an image ships without it.
+      - name: Test (x86_64, under Rosetta)
+        continue-on-error: true
+        run: cargo test --workspace --locked --release --target x86_64-apple-darwin
+
+      - name: Build both architectures
+        run: |
+          cargo build --workspace --locked --release --target aarch64-apple-darwin
+          cargo build --workspace --locked --release --target x86_64-apple-darwin
+
+      - name: Build with rusty-backup's crates (rb-disk)
+        run: |
+          cargo build -p nasdedup-agent --locked --release --target aarch64-apple-darwin --features rb-disk
+          cargo build -p nasdedup-agent --locked --release --target x86_64-apple-darwin --features rb-disk
+
+      - name: Build with unrar (rar)
+        continue-on-error: true
+        run: cargo build -p nasdedup-agent --locked --release --target aarch64-apple-darwin --features rar
+
+      # The rb-disk / rar steps above rebuilt the binary with extra features; rebuild the default set to ship.
+      - name: Join into one universal binary
+        run: |
+          cargo build --workspace --locked --release --target aarch64-apple-darwin
+          cargo build --workspace --locked --release --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/nasdedup \
+            target/aarch64-apple-darwin/release/nasdedup \
+            target/x86_64-apple-darwin/release/nasdedup
+          lipo -info dist/nasdedup
+          lipo -info dist/nasdedup | grep -q "x86_64 arm64"
+          dist/nasdedup show version
+
+      - name: Package
+        run: |
+          cd dist
+          zip "../nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}.zip" nasdedup
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}
+          path: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}.zip
+
+  build-linux:
+    name: Build Linux (${{ matrix.target }})
+    needs: [generate-version]
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native runners for both architectures: no cross toolchain, and the tests run.
+          - target: x86_64-unknown-linux-gnu
+            runs-on: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runs-on: ubuntu-24.04-arm
+          # musl: static binaries that run on any Linux, whatever its glibc.
+          - target: x86_64-unknown-linux-musl
+            runs-on: ubuntu-24.04
+            apt: musl-tools
+          - target: aarch64-unknown-linux-musl
+            runs-on: ubuntu-24.04-arm
+            apt: musl-tools
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install musl toolchain
+        if: ${{ matrix.apt != '' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --workspace --locked --release --target ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --workspace --locked --release --target ${{ matrix.target }}
+
+      - name: Build with rusty-backup's crates (rb-disk)
+        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rb-disk
+
+      # unrar is C++, and musl-tools ships no C++ compiler: expected to fail on the musl legs for now.
+      - name: Build with unrar (rar)
+        continue-on-error: true
+        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rar
+
+      - name: Package
+        run: |
+          cargo build --workspace --locked --release --target ${{ matrix.target }}
+          tar -C "target/${{ matrix.target }}/release" -czf \
+            "nasdedup-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}.tar.gz" \
+            nasdedup nasdedup-hub
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}
+          path: nasdedup-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}.tar.gz
+
+  build-hub-image:
+    name: Build hub image (linux/amd64)
+    needs: [generate-version]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      # linux/amd64 is the DS920+. arm64 would build under emulation here; add it if it turns out cheap.
+      - name: Build
+        run: |
+          docker build -f docker/hub/Dockerfile \
+            --build-arg RELEASE_VERSION=${{ needs.generate-version.outputs.version }} \
+            -t nasdedup-hub:ci .
+
+      - name: Smoke test
+        run: |
+          docker run --rm nasdedup-hub:ci --version
+          docker run --rm nasdedup-hub:ci show version
+          docker run --rm nasdedup-hub:ci migrate --hub-db /tmp/hub.db
+          docker run --rm --entrypoint sh nasdedup-hub:ci -c 'mkdir -p /shares/a && cp /etc/hostname /shares/a/ && (timeout -s TERM 20 nasdedup-hub serve --quick --shares /shares; nasdedup-hub show scans)'

@@ -1,0 +1,75 @@
+[package]
+name = "nasdedup-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The NasDedup agent and CLI: scans this machine into its own SQLite database"
+default-run = "nasdedup"
+
+# One binary per platform serves as both the CLI and (from milestone 6) the service.
+[[bin]]
+name = "nasdedup"
+path = "src/bin/nasdedup.rs"
+
+# Regenerates docs/cli-reference.md from the clap definitions; run by the pre-commit hook.
+[[example]]
+name = "generate_cli_docs"
+path = "examples/generate_cli_docs.rs"
+
+[features]
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"]
+gzip = ["nasdedup-controller/gzip"]
+bzip2 = ["nasdedup-controller/bzip2"]
+xz = ["nasdedup-controller/xz"]
+zstd = ["nasdedup-controller/zstd"]
+zip = ["nasdedup-controller/zip"]
+tar = ["nasdedup-controller/tar"]
+sevenz = ["nasdedup-controller/sevenz"]
+lha = ["nasdedup-controller/lha"]
+cab = ["nasdedup-controller/cab"]
+# Opt-in until their milestones; see crates/nasdedup-handlers/Cargo.toml.
+rar = ["nasdedup-controller/rar"]
+rb-disk = ["nasdedup-controller/rb-disk"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The only NasDedup crate a shell may use (scripts/check-boundaries.sh).
+nasdedup-controller.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+# Ctrl-C and, for a service being stopped, SIGTERM.
+ctrlc = { version = "3.5.4", features = ["termination"] }
+
+# Only the test that presses Ctrl-Break needs these.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+# Installs .cargo-husky/hooks/pre-commit on the first `cargo test`.
+cargo-husky = { version = "1.5.0", default-features = false, features = ["user-hooks"] }
+
+[package.metadata.deb]
+maintainer = "Dani <dani@funkervogt.com>"
+copyright = "2026, Dani <dani@funkervogt.com>"
+extended-description = """\
+NasDedup indexes files across a home network, including the contents of \
+archives and disk images, to find exact and near-duplicate files. This \
+package installs the agent and command-line tool."""
+section = "utils"
+priority = "optional"
+assets = [["target/release/nasdedup", "usr/bin/", "755"]]
+
+[package.metadata.generate-rpm]
+assets = [{ source = "target/release/nasdedup", dest = "/usr/bin/nasdedup", mode = "755" }]

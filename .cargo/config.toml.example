@@ -1,0 +1,10 @@
+# Copy to .cargo/config.toml (gitignored) to build against the rusty-backup
+# checkout beside this repo instead of the pinned git revision in Cargo.toml.
+#
+# While this is active Cargo.lock records the crates as path packages. Do not
+# commit that lockfile: CI builds with --locked against the pinned revision.
+# See docs/rusty-backup-dependency.md.
+[patch."https://github.com/danifunker/rusty-backup"]
+disk-core = { path = "../rusty-backup/crates/disk-core" }
+part-tables = { path = "../rusty-backup/crates/part-tables" }
+fs-pc = { path = "../rusty-backup/crates/fs-pc" }
