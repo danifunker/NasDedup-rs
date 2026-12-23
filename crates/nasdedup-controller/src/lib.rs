@@ -38,7 +38,7 @@ pub use nasdedup_core::duplicates::{
     CopyRow, DuplicateItem, DuplicateQuery, DuplicateReport, ExtractedRow, IntentionalRow,
     ItemKind, Place, Role,
 };
-pub use nasdedup_core::platform::{local_time, SyncRoot};
+pub use nasdedup_core::platform::{local_time, local_time_at, LocalTime, SyncRoot};
 pub use nasdedup_core::query::{
     ContainerRow, Contents, ErrorRow, FlagRow, MemberRow, ScanRow, SpaceItem, SpaceReport, UsageRow,
 };

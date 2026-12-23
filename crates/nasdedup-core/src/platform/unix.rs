@@ -186,7 +186,11 @@ struct Identity {
 
 /// By `/etc/localtime` or `TZ`, which a container has to be given.
 pub fn local_time() -> super::LocalTime {
-    let now = crate::scan::now_secs() as libc::time_t;
+    local_time_at(crate::scan::now_secs())
+}
+
+pub fn local_time_at(unix: i64) -> super::LocalTime {
+    let now = unix as libc::time_t;
     // SAFETY: both pointers are to live locals; `tm` is plain data.
     let tm = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();

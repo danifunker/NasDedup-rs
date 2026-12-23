@@ -6,6 +6,9 @@
 //! the user does, and carries out the [`AppEffect`]s. It decides nothing: labels,
 //! order, which commands are enabled and what a key does all come from here.
 //! The app is read-only for scanned files, as everything is before phase 3.
+//!
+//! [`AppController::viewer`] is the same app with nothing to press: the web
+//! console, which shows the index and sees none of the disks.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,8 +24,8 @@ use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
     DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, ReferenceItem,
-    ReferenceQuery, ReferenceReport, ScanReport, ScanRow, SpaceReport, Standing, UsageRow, Verify,
-    VolumeFigures, VolumeState, VolumeStatus,
+    ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SpaceReport, Standing, UsageRow,
+    Verify, VolumeFigures, VolumeState, VolumeStatus,
 };
 
 /// How many past scans the app lists.
@@ -261,6 +264,8 @@ enum Question {
 pub struct AppController {
     db: PathBuf,
     version: String,
+    /// Shows what is in the index and starts nothing.
+    viewer: bool,
     scan: ScanController,
     compare: CompareController,
     show: ShowController,
@@ -285,7 +290,17 @@ pub struct AppController {
 impl AppController {
     /// The controller and the effects of its first load.
     pub fn new(notify: Arc<dyn Notify>, db: PathBuf, version: &str) -> Self {
+        Self::start(notify, db, version, false)
+    }
+
+    /// One that has no commands and does not ask which disks are connected.
+    pub fn viewer(notify: Arc<dyn Notify>, db: PathBuf, version: &str) -> Self {
+        Self::start(notify, db, version, true)
+    }
+
+    fn start(notify: Arc<dyn Notify>, db: PathBuf, version: &str, viewer: bool) -> Self {
         let mut app = AppController {
+            viewer,
             scan: ScanController::new(Arc::clone(&notify)),
             compare: CompareController::new(Arc::clone(&notify)),
             show: ShowController::new(Arc::clone(&notify), db.clone(), version),
@@ -314,12 +329,20 @@ impl AppController {
         let selected = self.selected.get(&self.page);
         View {
             page: self.page,
-            about: self.page.about(),
+            about: match self.page {
+                Page::Volumes if self.viewer => "Every drive and share in the index.",
+                Page::Reference if self.viewer => {
+                    "What a reference volume has already. Mark one with the mark command."
+                }
+                page => page.about(),
+            },
             buttons: self.buttons(),
             sort: self.sorts.get(&self.page).copied(),
             selected: selected.and_then(|key| table.rows.iter().position(|r| r.key == *key)),
             empty: if self.loading > 0 {
                 ""
+            } else if self.viewer && self.page == Page::Volumes {
+                Page::Usage.when_empty()
             } else {
                 self.page.when_empty()
             },
@@ -327,6 +350,98 @@ impl AppController {
             status: self.status(),
             busy: self.working(),
         }
+    }
+
+    /// [`Self::view`] of a page, sorted as asked, for a shell that keeps neither itself.
+    pub fn view_of(&mut self, page: Page, sort: Option<Sort>) -> View {
+        self.page = page;
+        match sort {
+            Some(sort) if self.is_list() => self.sorts.insert(page, sort),
+            _ => self.sorts.remove(&page),
+        };
+        self.view()
+    }
+
+    /// Whether the index is being read.
+    pub fn loading(&self) -> bool {
+        self.loading > 0
+    }
+
+    /// Read the index again.
+    pub fn refresh(&mut self) {
+        self.reload();
+    }
+
+    /// The folder being scanned now, by whichever program.
+    pub fn scanning(&self) -> Option<String> {
+        let newest = self.data.scans.first().filter(|s| s.status == "running")?;
+        Some(if newest.root_path.is_empty() {
+            self.volume_name(&newest.volume_id)
+        } else {
+            native(&newest.root_path)
+        })
+    }
+
+    /// The figures to begin with, each with what it says.
+    pub fn overview(&self) -> Vec<(&'static str, String)> {
+        let d = &self.data.duplicates;
+        // Account and profile rows count the same files twice; accounts cover them all.
+        let accounts = || self.data.usage.iter().filter(|u| u.by != "profile");
+        let unpacked = &self.data.extracted;
+        let mut out = vec![
+            ("Extra copies, certain", size_range(d.low, d.high)),
+            ("Extra copies, likely", format_size(d.likely)),
+            (
+                "Found more than once",
+                format!(
+                    "{}, {}",
+                    counted(d.folder_groups, "folder"),
+                    counted(d.file_groups, "file")
+                ),
+            ),
+            (
+                "Archives that are unpacked as well",
+                format!(
+                    "{}, {}",
+                    unpacked.len(),
+                    format_size(unpacked.iter().map(|e| e.high).sum())
+                ),
+            ),
+            (
+                "In the index",
+                format!(
+                    "{}, {}",
+                    counted(accounts().map(|u| u.files).sum(), "file"),
+                    format_size(accounts().map(|u| u.bytes).sum())
+                ),
+            ),
+        ];
+        if d.not_compared_files > 0 {
+            out.push((
+                "Same size as another, not compared yet",
+                counted(d.not_compared_files, "file"),
+            ));
+        }
+        out
+    }
+
+    /// Every place of one row of the duplicates page, and what the figures assume of it.
+    pub fn places(&self, key: &str) -> Vec<(String, &'static str)> {
+        let mut items = self.data.duplicates.items.iter();
+        let Some(item) = items.find(|i| copies_key(i) == key) else {
+            return Vec::new();
+        };
+        let place = |c: &CopyRow| {
+            let role = match (c.role, c.reference) {
+                (_, true) => "On the reference",
+                (Role::Kept, _) => "Counted as the one that stays",
+                (Role::Extra, _) => "Extra",
+                (Role::OtherVolume, _) => "The only one on its volume",
+            };
+            let at = format!("{} ({})", native(&c.path), self.volume_name(&c.volume_id));
+            (at, role)
+        };
+        item.paths.iter().map(place).collect()
     }
 
     /// Whether a row can be selected and sorted: the space report is read as a whole.
@@ -416,6 +531,9 @@ impl AppController {
     }
 
     fn buttons(&self) -> Vec<Button> {
+        if self.viewer {
+            return Vec::new();
+        }
         let idle = !self.working();
         let button = |command, label, enabled| Button {
             command,
@@ -535,7 +653,7 @@ impl AppController {
                 text(v.volume_id.clone()),
             ],
         };
-        Table {
+        let mut table = Table {
             columns: vec![
                 left("Name", 18),
                 left("State", 14),
@@ -548,7 +666,15 @@ impl AppController {
                 left("Volume ID", 28),
             ],
             rows: self.data.volumes.iter().map(row).collect(),
+        };
+        if self.viewer {
+            // It sees no disk, so it cannot say which are connected.
+            table.columns.remove(1);
+            for row in &mut table.rows {
+                row.cells.remove(1);
+            }
         }
+        table
     }
 
     fn space_table(&self) -> Table {
@@ -664,11 +790,7 @@ impl AppController {
                 others.push_str(&format!("; and {} more", i.copies - 6));
             }
             Row {
-                // A path can be in a certain group and in a likely one.
-                key: format!(
-                    "{:?}/{}/{}/{}",
-                    i.kind, i.confirmed, i.paths[0].volume_id, i.paths[0].path
-                ),
+                key: copies_key(i),
                 cells: vec![
                     text(name_of(&i.paths[0].path)),
                     Cell::Size(Some(i.high)),
@@ -870,7 +992,11 @@ impl AppController {
             self.reload_after = true;
             return;
         }
-        self.ask(ShowAction::Volumes);
+        self.ask(if self.viewer {
+            ShowAction::KnownVolumes
+        } else {
+            ShowAction::Volumes
+        });
         self.ask(ShowAction::Scans { limit: SCANS_SHOWN });
         self.ask(ShowAction::Space { scan: None });
         self.ask(ShowAction::Usage);
@@ -1242,6 +1368,15 @@ fn native(path: &str) -> String {
     }
 }
 
+/// A path can be in a certain group and in a likely one.
+fn copies_key(i: &DuplicateItem) -> String {
+    let first = &i.paths[0];
+    format!(
+        "{:?}/{}/{}/{}",
+        i.kind, i.confirmed, first.volume_id, first.path
+    )
+}
+
 /// The last part of a stored path: what the file or folder is called.
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -1409,6 +1544,36 @@ mod tests {
                 .iter()
                 .any(|b| b.command == command && b.enabled)
         }
+    }
+
+    // Milestone 7, the web console: the same pages, and nothing on them starts anything.
+    #[test]
+    fn a_viewer_shows_the_index_and_has_no_commands() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        let db = fx.app.db.clone();
+        fx.app = AppController::viewer(Arc::new(NoNotify), db, "test");
+        assert!(fx.settle().is_empty());
+        for page in Page::ALL {
+            assert!(fx.app.view_of(page, None).buttons.is_empty());
+        }
+        let scan = AppAction::Command(Command::ScanFolder);
+        assert!(fx.app.apply(scan).is_empty());
+        let volumes = fx.app.view_of(Page::Volumes, None).table;
+        assert!(volumes.columns.iter().all(|c| c.title != "State"));
+        assert_eq!(volumes.columns.len(), volumes.rows[0].cells.len());
+
+        let sort = Sort {
+            column: 0,
+            descending: true,
+        };
+        let copies = fx.app.view_of(Page::Duplicates, Some(sort)).table;
+        let places = fx.app.places(&copies.rows[0].key);
+        assert_eq!(places.len(), 2);
+        assert!(places.iter().any(|(at, _)| at.contains("copy.txt")));
+        assert!(fx.app.places("nothing").is_empty());
+        let found = ("Found more than once", "0 folders, 1 file".to_string());
+        assert!(fx.app.overview().contains(&found));
     }
 
     // A scan can end while the last one's figures are still being worked out.

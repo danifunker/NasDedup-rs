@@ -1,8 +1,10 @@
 # The NasDedup hub on a Synology NAS
 
-One container for everything NasDedup does on the NAS. Today that is looking at the NAS's own shares every night and writing a report; taking in the other computers' indexes and a web page will be added to the same container. It needs no other computer and no network yet. It cannot change your files: the volume is mounted read-only.
+Everything NasDedup does on the NAS. Today that is looking at the NAS's own shares every night, writing a report, and showing the result in a browser; taking in the other computers' indexes will be added. It cannot change your files: the volume is mounted read-only.
 
-**Not run on a real NAS yet.** CI runs this very `compose.yml` in Docker, with a made-up `/volume1`.
+It is two containers from one image. `nasdedup-hub` reads the shares and has no network. `nasdedup-hub-web` shows the web pages and sees only the index, none of the shares.
+
+CI runs these very files in Docker, with a made-up `/volume1`. On a real DS920+ scanning works (2026-12-23); opening archives and the web pages have not been seen there yet.
 
 ## Set it up
 
@@ -18,6 +20,18 @@ You need Container Manager (from Package Center) or Portainer, and a NAS with an
    - **Portainer:** **Stacks**, **Add stack**, **Web editor**. Name it `nasdedup-hub` and paste `compose.yml`.
    - **Container Manager:** copy `compose.yml` into `docker/nasdedup-hub`. Then **Project**, **Create**, name it `nasdedup-hub` and choose that folder. No web portal is needed.
 4. The first round starts at once. The container's log shows what it does: `scanning /volume1/...`.
+
+## The web pages
+
+They are at `http://<your NAS>:8420`, for whoever signs in. Make the password in a terminal on the NAS:
+
+```bash
+sudo docker exec nasdedup-hub-web nasdedup-hub reset-password
+```
+
+It prints the name, `admin`, and a new password. Run it again for another one; that also signs everybody out. To choose the password yourself, pipe it into `reset-password --stdin`, with `docker exec -i`.
+
+They show the same as the report and more, and nothing on them changes anything. They speak plain HTTP, so a password crosses your home network readable: do not forward the port to the internet. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add `--https` to the command.
 
 ## Update it
 
@@ -84,7 +98,7 @@ nasdedup-hub show errors 1
    ```bash
    mkdir -p /volume1/docker/nasdedup-hub-test/data
    ```
-3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`.
+3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and its password comes from `sudo docker exec nasdedup-hub-test-web nasdedup-hub reset-password`.
 
 It is done within minutes. `README.txt` among the files says which copies the report must name. To run it again from nothing, stop it and empty that `data` folder.
 

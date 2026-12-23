@@ -60,6 +60,13 @@ impl Link {
         rc == 0 && usage.ri_phys_footprint > self.memory
     }
 
+    /// Whether the helper can be ended at any time. It has another account than a scanner that
+    /// runs as root, which then needs the right to: CAP_KILL, in a container.
+    pub fn can_end(&self) -> bool {
+        // SAFETY: a plain call with integers; signal 0 only asks.
+        unsafe { libc::kill(self.child.id() as libc::pid_t, 0) == 0 }
+    }
+
     pub fn reader(&mut self) -> Box<dyn Read + Send> {
         match self.socket.try_clone() {
             Ok(socket) => Box::new(socket),
@@ -82,8 +89,13 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // One that may not be ended is not waited for: it goes when its connection does.
+        if self.child.kill().is_ok() {
+            let _ = self.child.wait();
+        } else {
+            let _ = self.socket.shutdown(std::net::Shutdown::Both);
+            let _ = self.child.try_wait();
+        }
     }
 }
 
@@ -193,8 +205,8 @@ fn recv_with(socket: &UnixStream, data: &mut [u8]) -> io::Result<(usize, Option<
 }
 
 /// Give up everything but reading, writing and seeking what is open. Returns what this
-/// system would not do; without the filter or sandbox itself, the process ends here.
-pub fn confine(memory: u64) -> Vec<String> {
+/// system would not do, or why that is too much: then nothing may be read.
+pub fn confine(memory: u64) -> Result<Vec<String>, String> {
     let mut missing = Vec::new();
     let mut limit = |what: &str, which, value: u64| {
         let value = libc::rlimit {
@@ -212,11 +224,8 @@ pub fn confine(memory: u64) -> Vec<String> {
     if cfg!(not(target_os = "macos")) {
         limit("a memory limit", libc::RLIMIT_AS, memory);
     }
-    if let Err(e) = lock_down(&mut missing) {
-        log::error!("no confinement: {e}");
-        std::process::exit(3);
-    }
-    missing
+    lock_down(&mut missing).map_err(|e| e.to_string())?;
+    Ok(missing)
 }
 
 #[cfg(target_os = "macos")]
@@ -250,13 +259,27 @@ fn lock_down(missing: &mut Vec<String>) -> io::Result<()> {
         // SAFETY: a plain call with integers.
         unsafe { libc::prctl(what, value, NONE, NONE, NONE) }
     };
+    let filtered = filter_known();
+    // What takes the filter's place, and how it went.
+    let mut instead: Vec<String> = Vec::new();
     // SAFETY: plain calls with integers or live local structs.
     unsafe {
         ok(set(libc::PR_SET_DUMPABLE, 0))?;
+        if !filtered {
+            if let Err(e) = jail() {
+                instead.push(format!("an empty root folder ({e})"));
+            }
+            if libc::geteuid() != 0 {
+                instead.push("an account of its own (it does not start as root)".into());
+            }
+        }
         if libc::geteuid() == 0 {
             let left = ok(libc::setgroups(0, std::ptr::null()))
                 .and_then(|()| ok(libc::setresgid(NOBODY, NOBODY, NOBODY)))
                 .and_then(|()| ok(libc::setresuid(NOBODY, NOBODY, NOBODY)));
+            if let (Err(e), false) = (&left, filtered) {
+                instead.push(format!("an account of its own ({e})"));
+            }
             if left.is_err() {
                 // As in a container without CAP_SETUID. The filter below still holds.
                 missing
@@ -271,10 +294,68 @@ fn lock_down(missing: &mut Vec<String>) -> io::Result<()> {
         let none = [0u32; 6];
         if libc::syscall(libc::SYS_capset, who.as_ptr(), none.as_ptr()) != 0 {
             missing.push("dropping capabilities".into());
+            instead.push("dropping capabilities".into());
         }
         ok(set(libc::PR_SET_NO_NEW_PRIVS, 1))?;
     }
-    filter()
+    if filtered {
+        return filter();
+    }
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: a plain call with a live struct.
+    if let Err(e) = ok(unsafe { libc::setrlimit(libc::RLIMIT_NPROC, &none) }) {
+        instead.push(format!("no new processes ({e})"));
+    }
+    if !instead.is_empty() {
+        return Err(io::Error::other(format!(
+            "this kernel has no seccomp filter, and what takes its place is not to be had: {}",
+            instead.join(", ")
+        )));
+    }
+    missing.push(
+        "a seccomp filter, which this kernel does not have (they were read in an empty root \
+         folder, by an account without rights)"
+            .into(),
+    );
+    Ok(())
+}
+
+/// Whether the kernel can filter system calls. Synology's cannot. Asked with no filter at all:
+/// a kernel that knows the call finds fault with the address, any other with the question.
+#[cfg(target_os = "linux")]
+fn filter_known() -> bool {
+    const NONE: libc::c_ulong = 0;
+    let mode = libc::SECCOMP_MODE_FILTER as libc::c_ulong;
+    // SAFETY: a null filter is never read; the call fails either way.
+    let rc = unsafe { libc::prctl(libc::PR_SET_SECCOMP, mode, NONE, NONE, NONE) };
+    rc != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EFAULT)
+}
+
+/// The folder a helper is shut in where there is no filter. The container's image has it.
+#[cfg(target_os = "linux")]
+const JAIL: &std::ffi::CStr = c"/var/empty";
+
+/// Make an empty folder nobody else can write to the whole file system of this process.
+#[cfg(target_os = "linux")]
+fn jail() -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let path = Path::new("/var/empty");
+    let at = |e: io::Error| io::Error::other(format!("{}: {e}", path.display()));
+    let found = std::fs::symlink_metadata(path).map_err(at)?;
+    let empty = std::fs::read_dir(path).map_err(at)?.next().is_none();
+    if !found.is_dir() || found.uid() != 0 || found.mode() & 0o022 != 0 || !empty {
+        return Err(at(io::Error::other(
+            "it must be an empty folder only root can write to",
+        )));
+    }
+    // SAFETY: plain calls with NUL-terminated paths.
+    if unsafe { libc::chroot(JAIL.as_ptr()) != 0 || libc::chdir(c"/".as_ptr()) != 0 } {
+        return Err(at(io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 /// The system calls a helper has a use for. All others fail with "not permitted": opening,

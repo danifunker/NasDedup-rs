@@ -199,7 +199,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 ## Milestone 7 - console and shells (read-only) and reports
 
-- [ ] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only.
+- [x] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only. *(`nasdedup-hub web`; `tests/web.rs`, and `docker/hub/try-compose.sh` in CI. A first version: the desktop app's pages, over one machine's index)*
 - [ ] Native desktop apps, one per system, over one shared `AppController` (`nasdedup-controller::app`). They hold no logic, so what one can do they all can.
   - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*
   - [ ] macOS (AppKit), needs a Mac to build and look at.

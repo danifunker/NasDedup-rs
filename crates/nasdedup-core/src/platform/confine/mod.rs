@@ -9,7 +9,13 @@
 //! On Windows the parent confines the process before it runs; a step that fails
 //! means no process. On Unix the process confines itself before it reads its
 //! first file and reports what it could not do. The one layer it insists on is
-//! the filter or sandbox: without it [`confine`] does not return.
+//! the filter or sandbox: without it [`confine`] fails and nothing is read.
+//!
+//! A Linux kernel without seccomp, such as Synology's, is the one exception, and only for a
+//! helper that starts as root: it must then get all of an empty root folder
+//! (`/var/empty`), an account of its own, no capabilities and no new processes.
+//! That leaves it no file to open and nothing to run. It could still open a socket, so
+//! the container that scans has no network.
 //!
 //! A frame is a length, a mark for an attached file, a handle (Windows), and the
 //! message.

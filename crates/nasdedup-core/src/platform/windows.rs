@@ -223,6 +223,27 @@ pub fn local_time() -> super::LocalTime {
         windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
         t
     };
+    from_system(&t)
+}
+
+pub fn local_time_at(unix: i64) -> super::LocalTime {
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // File times count 100 ns from 1601.
+    let ticks = (unix.saturating_add(11_644_473_600).max(0) as u64).saturating_mul(10_000_000);
+    let ft = windows_sys::Win32::Foundation::FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    // SAFETY: plain conversions between live locals; one that fails leaves zeros.
+    unsafe {
+        let (mut utc, mut local) = (std::mem::zeroed(), std::mem::zeroed());
+        FileTimeToSystemTime(&ft, &mut utc);
+        SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local);
+        from_system(&local)
+    }
+}
+
+fn from_system(t: &windows_sys::Win32::Foundation::SYSTEMTIME) -> super::LocalTime {
     super::LocalTime {
         year: t.wYear as i32,
         month: t.wMonth as u32,

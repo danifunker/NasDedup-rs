@@ -43,13 +43,15 @@ The aim: no write can reach a scanned file by accident, and a handler can read a
 | Windows | `DuplicateHandle` with read access only | a token that grants nothing: no privileges, low integrity, restricted to the null SID, which also keeps it off the network; a job that allows no second process and limits memory |
 | macOS | `SCM_RIGHTS` over a socket | the `pure-computation` sandbox profile; the scanner watches its memory |
 
-Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested by a helper that tries to get out, on Windows, Linux and macOS in CI. macOS does not enforce a memory limit, so there the scanner looks every 50 ms how much the helper holds and ends one with too much; the NAS and the container are untried. The DS920+ kernel is old (4.4 as far as is known, not checked on the device), which seccomp does not mind.
+Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested by a helper that tries to get out, on Windows, Linux and macOS in CI. macOS does not enforce a memory limit, so there the scanner looks every 50 ms how much the helper holds and ends one with too much.
+
+**A kernel without seccomp.** On the DS920+ the helper ended at once (2026-12-23), as it does where the kernel has no seccomp filters; Synology is known to leave them out. There, and only there, other things take the filter's place, and the helper must get **all** of them or it reads nothing: an empty root folder that only root can write to (`/var/empty`, by `chroot`), the account `nobody`, no capabilities, `no_new_privs` and no new processes. It then has no file to open and nothing to run. What is not taken away is the network, so the container that scans has none (`network_mode: none`), and the web console is a container of its own that cannot see the shares. This needs `SETUID`, `SETGID`, `SYS_CHROOT` and `KILL` in the container; the helper gives them all up. `scripts/without-seccomp.py` imitates such a kernel, and CI runs the same breakout test under it.
 
 - The helper is the same program started again with one argument, so there is nothing extra to install.
 - A file that is hashed and only read forward by its handler is read once: the scanner hashes it and passes the bytes on through a pipe. The hash is never the helper's word, since phase 3 decides by it.
 - It is trusted with nothing. What it says about an archive is checked for form and size, and it can store a listing only for content it asked about first. A fooled parser can still lie about the archive it was reading.
 - One that crashes, hangs or runs out of memory is ended, and that file gets a note.
-- If no helper can be started, or it cannot be confined, archives stay closed and the scan says so. They are never read unconfined instead.
+- If no helper can be started, it cannot be confined, or it could not be ended, archives stay closed and the scan says why. They are never read unconfined instead.
 
 **4. The operating system refuses writes, whatever the code does.**
 
@@ -95,7 +97,10 @@ Not decided. Phase 3.
 - A password is reset with `nasdedup-hub reset-password` inside the container: whoever can `docker exec` on the node is already its administrator.
 - A browser cannot speak Noise, so the web console goes through the user's reverse proxy, which holds the certificate (decided 2026-12-22). The hub serves the console as plain HTTP on its own port, separate from the agent port.
 - That port binds to localhost by default; the user sets the address the proxy reaches it on. Anyone who can reach the port directly bypasses TLS, not the login, so on the NAS it should be published to the proxy only.
-- The hub trusts `X-Forwarded-For` and `X-Forwarded-Proto` only from the proxy's address, and marks its session cookie `Secure` when the proxy says the request came over HTTPS.
+- It is a process of its own (`nasdedup-hub web`), in the container setup a container of its own: it reads the index and has no share mounted, while the scanner has no network.
+- The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` with `--https`, which the user sets when a proxy with a certificate is in front. No header of a proxy is believed, but for `X-Forwarded-Host` when a form's origin is checked, which no form can set.
+- The pages have no script and the browser is told to run none. Names from the disks are escaped. After five wrong passwords an address has to wait, longer each time; behind a proxy all share its address.
+- Accounts are in `accounts.json` beside the index (`0600`). A new password ends the account's sessions.
 - The desktop shell does not use this path: it pairs like an agent.
 
 ## The index at rest

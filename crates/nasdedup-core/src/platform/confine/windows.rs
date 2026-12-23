@@ -322,6 +322,11 @@ impl Link {
         }
     }
 
+    /// Whether the helper can be ended at any time: it is in our own job.
+    pub fn can_end(&self) -> bool {
+        true
+    }
+
     pub fn reader(&mut self) -> Box<dyn Read + Send> {
         match self.from.take() {
             Some(from) => Box::new(from),
@@ -404,7 +409,7 @@ impl HelperLink {
 }
 
 /// Give up the token this thread started with. What is left can open nothing.
-pub fn confine(_memory: u64) -> Vec<String> {
+pub fn confine(_memory: u64) -> Result<Vec<String>, String> {
     let mut left: HANDLE = std::ptr::null_mut();
     // SAFETY: plain calls; `left` is a live out-parameter.
     let still_has_one = unsafe {
@@ -412,7 +417,7 @@ pub fn confine(_memory: u64) -> Vec<String> {
         !reverted || OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut left) != 0
     };
     if still_has_one {
-        std::process::exit(3);
+        return Err("it still acts for the user who started it".into());
     }
-    Vec::new()
+    Ok(Vec::new())
 }

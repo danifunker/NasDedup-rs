@@ -6,8 +6,8 @@
 #   3. Only controller::job starts threads.
 #   4. Core and the handlers never name the controllers.
 #
-# The hub is not a shell: it is a server over nasdedup-core. Its console
-# (milestone 7) will be one; add its folder to SHELLS then.
+# The hub is not a shell: it is a server over nasdedup-core. Its web console is one, and only
+# rule 1 holds for it, since a server has threads of its own.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -30,6 +30,8 @@ for shell in "${SHELLS[@]}"; do
   rule "$shell starts threads; put slow work in a controller job" \
     "$(code 'thread::(spawn|Builder|scope)' "$shell/src")"
 done
+rule "the web console reaches past nasdedup-controller" \
+  "$(code "$BELOW" crates/nasdedup-hub/src/web --include=*.rs)"
 rule "the controllers use shell code" \
   "$(code "\b($VIEWS)(::|\.workspace| *=)" "$CONTROLLER" --include=*.rs --include=Cargo.toml)"
 rule "the controllers print" "$(code '\be?print(ln)?!|\bdbg!' "$CONTROLLER/src")"

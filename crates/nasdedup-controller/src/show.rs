@@ -25,6 +25,8 @@ pub enum ShowAction {
     },
     /// Every volume in the index, and whether it is connected.
     Volumes,
+    /// The same as the index has them, for a program that sees none of the disks.
+    KnownVolumes,
     /// Where a volume's space went: one scan's, or each volume's latest.
     Space {
         scan: Option<i64>,
@@ -147,6 +149,9 @@ impl Controller for ShowController {
             }
             ShowAction::Volumes => {
                 self.query(|db| Ok(ShowEffect::Volumes(volumes::list(db)?)));
+            }
+            ShowAction::KnownVolumes => {
+                self.query(|db| Ok(ShowEffect::Volumes(volumes::list_against(db, &[])?)));
             }
             ShowAction::Space { scan } => {
                 self.query(move |db| Ok(ShowEffect::Space(query::space(db, scan)?)));

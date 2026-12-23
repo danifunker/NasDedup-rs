@@ -21,7 +21,12 @@ nasdedup-agent = { path = "../nasdedup-agent", version = "0.1.0" }
 anyhow.workspace = true
 serde.workspace = true
 clap.workspace = true
+log.workspace = true
+serde_json.workspace = true
+# The web console. Pure Rust, no async runtime: a handful of people on a home network.
+tiny_http = { version = "0.12", default-features = false }
+argon2 = "0.5"
+getrandom = "0.4"
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json.workspace = true

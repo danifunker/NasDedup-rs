@@ -30,8 +30,7 @@ services:
       - /volume1/docker/nasdedup-hub-test/data:/data
       - /etc/localtime:/etc/localtime:ro
 
-    # Everything a container has and this one does not need is taken away.
-    # The network comes back when the hub has something to receive.
+    # Everything a container has and this one does not need is taken away, the network too.
     network_mode: none
     read_only: true
     tmpfs:
@@ -43,6 +42,12 @@ services:
       # shares stay read-only: without CAP_SYS_ADMIN nothing in here can remount them.
       - DAC_READ_SEARCH
       - DAC_OVERRIDE
+      # Archives are opened by a second process, which is shut in an empty folder under an account
+      # without rights. These are for putting it there and ending it; it has none of them.
+      - SETUID
+      - SETGID
+      - SYS_CHROOT
+      - KILL
     security_opt:
       - no-new-privileges:true
     # Leave the NAS usable for everything else.
@@ -50,3 +55,34 @@ services:
     cpu_shares: 256
     # Time to store what was done when it is stopped.
     stop_grace_period: 60s
+
+  # The web pages, at http://<your NAS>:8421. A container of its own: it is on the network, so it
+  # sees only the index and none of your shares, and the one that reads them has no network.
+  # Make the password first: see README.md.
+  web:
+    image: ghcr.io/danifunker/nasdedup-hub:latest
+    container_name: nasdedup-hub-test-web
+    restart: unless-stopped
+    command:
+      - web
+      - --listen=0.0.0.0:8420
+      # When a reverse proxy with a certificate is in front of it, remove the #:
+      # - --https
+    ports:
+      # It speaks plain HTTP: fine at home, but never forward this port to the internet.
+      - "8421:8420"
+    volumes:
+      - /volume1/docker/nasdedup-hub-test/data:/data
+      - /etc/localtime:/etc/localtime:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      # The data folder may belong to another account.
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpu_shares: 256

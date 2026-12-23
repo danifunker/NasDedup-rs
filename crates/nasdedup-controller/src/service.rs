@@ -392,6 +392,7 @@ impl<'a> Service<'a> {
     /// All folders, then the comparison, then the report. False when it was told to stop.
     fn round(&mut self) -> Result<bool, Failure> {
         let first_line = locked(&self.said).len();
+        let mut noted: Vec<String> = Vec::new();
         let mut scans = self.req.scans.clone();
         for all in &self.req.shares {
             match shares(all) {
@@ -445,6 +446,14 @@ impl<'a> Service<'a> {
                         ));
                     }
                     for note in &r.notes {
+                        // True of the machine and not of the folder, so once is enough.
+                        if note.starts_with("archives were read without") {
+                            if !noted.contains(note) {
+                                self.say(note.clone());
+                                noted.push(note.clone());
+                            }
+                            continue;
+                        }
                         // Archives that stay closed are missing from every report after this.
                         if note.starts_with("archives were not opened") {
                             self.trouble(format!("{path}: {note}"));

@@ -253,6 +253,15 @@ jobs:
           sudo chown -R "$USER" /volume1/Media /volume1/Games
           NASDEDUP_BTRFS=/volume1 cargo test --locked --release --target ${{ matrix.target }} -p nasdedup-core --test btrfs -- --ignored
 
+      # Synology's kernel has none: the helper must be confined another way, or refuse.
+      - name: Test the helper on a kernel without seccomp
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: |
+          sudo mkdir -p -m 755 /var/empty
+          test=$(cargo test --locked --release --target ${{ matrix.target }} -p nasdedup-handlers --test isolation \
+            --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "isolation") | .executable')
+          sudo python3 scripts/without-seccomp.py "$test"
+
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
 

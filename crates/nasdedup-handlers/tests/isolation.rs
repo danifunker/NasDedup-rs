@@ -230,7 +230,15 @@ fn a_confined_process_cannot_break_out() {
     };
     let (escapes, missing) = probe(&launch(), &limits, attempt).unwrap();
     println!("    escapes {escapes:?}, missing layers {missing:?}");
-    assert_eq!(escapes, Escapes::default());
+    // scripts/without-seccomp.py sets this: a kernel like Synology's. The network is then kept
+    // from it by the container, not by us (docs/security.md).
+    let no_filter = std::env::var_os("NASDEDUP_NO_SECCOMP").is_some();
+    assert_eq!(no_filter, missing.iter().any(|m| m.contains("seccomp")));
+    let expected = Escapes {
+        connect: no_filter,
+        ..Escapes::default()
+    };
+    assert_eq!(escapes, expected);
     assert!(!tmp.path().join("new.txt").exists());
 }
 

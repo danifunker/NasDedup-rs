@@ -196,6 +196,11 @@ pub fn local_time() -> LocalTime {
     imp::local_time()
 }
 
+/// What the clock on the wall showed, or will show, at a moment in Unix seconds.
+pub fn local_time_at(unix: i64) -> LocalTime {
+    imp::local_time_at(unix)
+}
+
 /// Whether a path is on another machine. Quick, also when that machine is not there.
 pub fn is_network(path: &Path) -> bool {
     imp::is_network(path)

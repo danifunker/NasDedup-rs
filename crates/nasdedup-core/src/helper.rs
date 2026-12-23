@@ -105,6 +105,8 @@ enum Say {
     Ready {
         missing: Vec<String>,
     },
+    /// It could not be confined, so it reads nothing, and why.
+    Refused(String),
     /// Bytes decompressed for this file so far.
     Tick(u64),
     Started(String),
@@ -258,7 +260,14 @@ impl Helper {
             helper.link.send(b"", Some((file, true)))?;
         }
         match helper.heard.recv_timeout(START_LIMIT) {
-            Ok(Ok(Say::Ready { missing })) => Ok((helper, missing)),
+            Ok(Ok(Say::Ready { missing })) => {
+                // Else one that hangs would hold up the scan for good.
+                if !helper.link.can_end() {
+                    bail!("the helper has an account of its own and could not be ended (CAP_KILL)");
+                }
+                Ok((helper, missing))
+            }
+            Ok(Ok(Say::Refused(why))) => bail!("the helper cannot be confined: {why}"),
             Ok(Ok(_)) => bail!("the helper did not follow the protocol"),
             Ok(Err(e)) => Err(e).context("the helper ended at once"),
             Err(_) => bail!("the helper did not get ready"),
@@ -524,7 +533,7 @@ impl Conversation<'_, '_> {
             }
             Say::Nothing => Next::End(Found::Nothing),
             Say::Unreadable(why) => Next::End(Found::Unreadable(why)),
-            Say::Ready { .. } | Say::Probed(_) | Say::Grabbed(_) => {
+            Say::Ready { .. } | Say::Refused(_) | Say::Probed(_) | Say::Grabbed(_) => {
                 return Ok(Err(anyhow::anyhow!("an answer to no question")))
             }
         }))
@@ -593,8 +602,10 @@ fn serve(registry: &Registry) -> Result<()> {
     let _ = platform::lower_thread_priority();
     let _ = std::collections::HashMap::<u8, u8>::new();
     let _ = crate::hash::hash_reader(&b"warm up"[..]);
-    let missing = confine::confine(memory);
-    say(&mut link, &Say::Ready { missing })?;
+    match confine::confine(memory) {
+        Ok(missing) => say(&mut link, &Say::Ready { missing })?,
+        Err(why) => return say(&mut link, &Say::Refused(why)),
+    }
 
     let host = Remote {
         link: RefCell::new(link),
