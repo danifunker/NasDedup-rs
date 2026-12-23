@@ -38,6 +38,8 @@ struct State {
     schedule: Option<Option<TimeOfDay>>,
     asked: bool,
     running: Option<Running>,
+    /// Rounds that ended, however they did.
+    ended: u64,
     lines: Vec<Line>,
 }
 
@@ -122,6 +124,11 @@ impl Control {
         self.lock().running.clone()
     }
 
+    /// How many rounds have ended since the start: another number means there is news.
+    pub fn ended(&self) -> u64 {
+        self.lock().ended
+    }
+
     /// Whether a round was asked for and has not begun.
     pub fn waiting(&self) -> bool {
         self.lock().asked
@@ -165,7 +172,9 @@ impl Control {
     }
 
     pub(crate) fn end(&self) {
-        self.lock().running = None;
+        let mut state = self.lock();
+        state.running = None;
+        state.ended += 1;
     }
 
     pub(crate) fn stopping(&self) -> bool {

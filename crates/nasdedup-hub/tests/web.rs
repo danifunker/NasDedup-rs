@@ -265,7 +265,11 @@ fn a_scan_is_started_and_planned_from_the_pages() {
         }
         panic!("{what}: {}", web.ask("GET /scan", &[&cookie], ""));
     };
+    // What a round found is on the pages as soon as it has ended.
+    wait_for("the next round starts", 1);
     let page = wait_for("Nothing is running", 1);
+    let scans = web.ask("GET /scans", &[&cookie], "");
+    assert!(scans.contains("Finished"), "{scans}");
     assert!(page.contains("Every day at 02:00"), "{page}");
 
     let order = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
@@ -286,7 +290,10 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     assert_eq!(before, 1, "{page}");
     fs::write(share.join("b.txt"), "b").unwrap();
     assert_eq!(status(&order("/scan/start", "")), "303");
-    wait_for("1 new, 0 changed", 2);
+    wait_for("when it is asked for", 1);
+    wait_for("Nothing is running", 1);
+    let scans = web.ask("GET /scans", &[&cookie], "");
+    assert_eq!(scans.matches("Finished").count(), 2, "{scans}");
     assert!(printed(hub(tmp.path()).arg("sign-out")).contains("signed out: 1"));
     assert_eq!(status(&web.ask("GET /scan", &[&cookie], "")), "303");
 }

@@ -60,6 +60,8 @@ struct Console {
     asked: Instant,
     took: Option<Duration>,
     trouble: Option<String>,
+    /// Rounds that had ended when the last read began.
+    rounds: u64,
 }
 
 impl Console {
@@ -74,11 +76,14 @@ impl Console {
         }
     }
 
-    /// Read again what is old. An index that takes long to read is read less often.
-    fn freshen(&mut self) {
+    /// Read again what is old: at once when a round has ended since, else after a while. An
+    /// index that takes long to read is read less often.
+    fn freshen(&mut self, rounds: u64) {
         self.tick();
-        let old = |took: Duration| self.asked.elapsed() > FRESH.max(took * 5);
+        let news = rounds != self.rounds;
+        let old = |took: Duration| news || self.asked.elapsed() > FRESH.max(took * 5);
         if self.took.is_some_and(old) {
+            self.rounds = rounds;
             self.trouble = None;
             self.asked = Instant::now();
             self.took = None;
@@ -140,6 +145,7 @@ impl Web {
                 asked: Instant::now(),
                 took: None,
                 trouble: None,
+                rounds: 0,
             }),
             options,
         }
@@ -283,7 +289,8 @@ impl Web {
 
     fn show(&self, ask: &Ask, path: &str, query: &str, user: &str) -> Answer {
         let mut console = lock(&self.console);
-        console.freshen();
+        let scans = self.options.scans.as_ref();
+        console.freshen(scans.map_or(0, |(c, _)| c.ended()));
         let patience = Instant::now() + FIRST_READ;
         while console.app.loading() && Instant::now() < patience {
             // Others get their turn meanwhile.
