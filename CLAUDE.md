@@ -52,7 +52,7 @@ The rusty-backup crates are a pinned git revision in the root `Cargo.toml`. To b
 
 ### CI/CD Pipeline
 - GitHub Actions workflow: `.github/workflows/release.yml`. Every target builds and tests on every push, from the first commit, because the C dependencies are the likeliest thing to break on one platform.
-- Windows: `x86_64`, `i686` and `aarch64` `-pc-windows-msvc`. macOS: `aarch64` and `x86_64`, joined into one universal binary with `lipo`. Linux: `x86_64` and `aarch64`, gnu and musl. Hub: a `linux/amd64` Docker image.
+- Windows: `x86_64`, `i686` and `aarch64` `-pc-windows-msvc`. macOS: `aarch64` and `x86_64`, joined into one universal binary with `lipo`. Linux: `x86_64` and `aarch64`, gnu and musl. Hub: a `linux/amd64` Docker image, run with `docker/compose.yml` and, on main, published as `ghcr.io/danifunker/nasdedup-hub`.
 - Each leg also builds `--features rb-disk` (must pass) and `--features rar` (allowed to fail, reported).
 - A push that touches only `docs/` or `.md` files runs nothing.
 - Runners are pinned (`ubuntu-24.04`, never `ubuntu-latest`), as in rusty-backup: the label decides the glibc floor of the gnu binaries.

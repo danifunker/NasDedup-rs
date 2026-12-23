@@ -7,17 +7,12 @@
 # enforces, and only the data folder can be written to.
 services:
   hub:
-    image: ubuntu:24.04
+    # The newest build of the main branch. For a certain one, put its date instead of
+    # "latest", as listed at https://github.com/danifunker/NasDedup-rs/pkgs/container/nasdedup-hub
+    image: ghcr.io/danifunker/nasdedup-hub:latest
     container_name: nasdedup-hub
     restart: unless-stopped
 
-    # The program is copied first because files put on a share by hand are not always
-    # marked as programs.
-    entrypoint:
-      - sh
-      - -c
-      - 'cp /app/nasdedup-hub /run/nasdedup/ && chmod 755 /run/nasdedup/nasdedup-hub && exec /run/nasdedup/nasdedup-hub "$$@"'
-      - nasdedup-hub
     command:
       - serve
       # Scan this NAS itself: every share on the volume, new ones too. What Synology keeps for
@@ -45,12 +40,6 @@ services:
       # - --until=07:00
       - --report=/data/report
 
-    environment:
-      NASDEDUP_DB: /data/nas-agent.db
-      NASDEDUP_HUB_DB: /data/hub.db
-      # Large sorts go to the disk; /tmp is memory in here.
-      SQLITE_TMPDIR: /data
-
     volumes:
       # The volume to look at. Keep "read_only: true". For a second volume, copy this block
       # with /volume2, and add a line --shares=/volume2 above.
@@ -59,9 +48,7 @@ services:
         target: /volume1
         read_only: true
         bind: { create_host_path: false }
-      # This project's own folder: the program, and what it writes. Full paths, since
-      # Portainer does not know where this file is.
-      - /volume1/docker/nasdedup-hub/app:/app:ro
+      # The index and the report. A full path, since Portainer does not know where this file is.
       - /volume1/docker/nasdedup-hub/data:/data
       # The NAS's own time zone, for --at.
       - /etc/localtime:/etc/localtime:ro
@@ -71,7 +58,6 @@ services:
     network_mode: none
     read_only: true
     tmpfs:
-      - /run/nasdedup:exec,mode=755
       - /tmp
     cap_drop:
       - ALL

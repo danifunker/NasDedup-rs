@@ -61,7 +61,7 @@ Built and tested by `.github/workflows/release.yml` on every push.
 | macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binary (`lipo`), zip |
 | Linux x64 | `x86_64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04` | yes | tar.gz |
 | Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
-| NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate` | image (not pushed) |
+| NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate`, and `docker/compose.yml` on a made-up volume | `ghcr.io/danifunker/nasdedup-hub`, from main |
 
 Every leg also builds `--features rb-disk` (must pass) and `--features rar` (may fail; the result is the data).
 

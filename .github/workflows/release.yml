@@ -297,3 +297,46 @@ jobs:
           docker run --rm nasdedup-hub:ci show version
           docker run --rm nasdedup-hub:ci migrate --hub-db /tmp/hub.db
           docker run --rm --entrypoint sh nasdedup-hub:ci -c 'mkdir -p /shares/a /shares/@own && cp /etc/hostname /shares/a/ && (timeout -s TERM 20 nasdedup-hub serve --quick --shares /shares; nasdedup-hub show scans)'
+
+      # The very file a NAS is given, on a made-up volume.
+      - name: Run docker/compose.yml
+        run: bash docker/hub/try-compose.sh nasdedup-hub:ci
+
+      - name: Keep the image for publishing
+        run: docker save nasdedup-hub:ci | gzip > hub-image.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hub-image
+          path: hub-image.tar.gz
+          retention-days: 1
+
+  # What was tested above, under the names docker/compose.yml uses. Only from main.
+  publish-hub-image:
+    name: Publish hub image (ghcr.io)
+    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [generate-version, lint, build-linux, build-hub-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: hub-image
+
+      - name: Push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/danifunker/nasdedup-hub
+          VERSION: ${{ needs.generate-version.outputs.version }}
+        run: |
+          gunzip -c hub-image.tar.gz | docker load
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag nasdedup-hub:ci "$IMAGE:$VERSION"
+          docker push "$IMAGE:$VERSION"
+          # An older run that ends late must not take "latest" back.
+          if [ "$(gh api repos/${{ github.repository }}/commits/main --jq .sha)" = "${{ github.sha }}" ]; then
+            docker tag nasdedup-hub:ci "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
