@@ -43,6 +43,9 @@ set_up() {
   curl -sf -o /dev/null -c "$jar" --data "password=only+for+this+test&again=only+for+this+test" \
     "http://127.0.0.1:$2/setup"
 }
+# shown <port> <page>: the page as someone who is signed in reads it, without the marks for where
+# a line may end.
+shown() { curl -sf -b "$jar" "http://127.0.0.1:$1$2" | sed 's/<wbr>//g'; }
 docker compose -f compose.yml up -d --pull never
 trap 'docker logs $name; docker compose -f compose.yml down' EXIT
 set_up $name 8420
@@ -70,9 +73,9 @@ if docker exec $name touch /volume1/Media/x; then exit 1; fi
 say "the web pages want one to sign in, and show the copy"
 to=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8420/duplicates)
 [[ "$to" == "303 "*/login ]]
-seen=$(curl -sf -b "$jar" http://127.0.0.1:8420/duplicates)
+seen=$(shown 8420 /duplicates)
 grep -q "homes/dani/film.mkv" <<< "$seen"
-seen=$(curl -sf -b "$jar" http://127.0.0.1:8420/usage)
+seen=$(shown 8420 /usage)
 grep -q ">$(id -un)<" <<< "$seen"
 docker logs $name 2>&1 | grep "the web pages are at http://$(cat /etc/hostname).*:8420"
 
@@ -118,7 +121,7 @@ grep "archives were read without a seccomp filter" <<< "$log"
 if grep -E "Warning|error" <<< "$log"; then exit 1; fi
 found=$(docker exec $test nasdedup-hub show extracted)
 grep "Downloads/a.zip" <<< "$found"
-seen=$(curl -sf -b "$jar" http://127.0.0.1:8421/unpacked)
+seen=$(shown 8421 /unpacked)
 grep -q "a.zip" <<< "$seen"
 shut_in $test
 say OK
