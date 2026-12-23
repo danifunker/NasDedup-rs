@@ -51,7 +51,7 @@ Needs Rust stable and a C compiler (for the bundled SQLite, liblzma and libzstd)
 | `crates/nasdedup-imageopen` | Opens disk images, partitions and filesystems; a private stand-in for a future rusty-backup crate |
 | `crates/nasdedup-agent` | The `nasdedup` CLI and (later) service |
 | `crates/nasdedup-win32` | The native Windows app, `nasdedup-app.exe` |
-| `crates/nasdedup-hub` | The `nasdedup-hub` server for the NAS container (skeleton) |
+| `crates/nasdedup-hub` | `nasdedup-hub`, the program for the NAS: scans the NAS itself on a schedule; receiving other computers is not built yet |
 
 ## License
 
