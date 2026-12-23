@@ -214,6 +214,11 @@ pub trait ScanMonitor: Sync {
     fn cancelled(&self) -> bool {
         false
     }
+    /// True once no further file should be begun. Only a comparison asks: one that ends for the
+    /// day finishes the files it is reading, or the largest would never be done.
+    fn enough(&self) -> bool {
+        false
+    }
     /// Called before each folder is walked.
     fn progress(&self, _folder: &str, _counts: &Counts) {}
 }

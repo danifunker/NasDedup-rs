@@ -25,14 +25,14 @@ You need Container Manager (from Package Center) and a NAS with an Intel or AMD 
 - The first round starts right away and runs until it is finished, however long that takes. No second round starts meanwhile; nightly times that pass are skipped.
 - Later rounds start at the time in `--at` and only look for what changed.
 - If the NAS restarts in the middle, the round starts again when it is back. What was recorded is kept, so that goes faster.
-- It reads names, sizes and dates, and then three small pieces of the files that have the same size as another. To make sure of likely copies it can read them in full: see `--confirm` in `compose.yml`.
+- It reads names, sizes and dates, and then three small pieces of the files that have the same size as another. To make sure of likely copies it can read them in full: see `--confirm` in `compose.yml`. With `--until` it begins no further file after that time, but finishes those it is reading, which can take hours for very large ones. A round that is not that far before then leaves this step to the next night.
 
 ## The report
 
 After each round, in `docker/nasdedup-hub/data/report`:
 
 - `report.html` - open it in a browser. The 500 largest finds, and anything that went wrong.
-- `duplicates.csv` - all of them, for a spreadsheet.
+- `duplicates.csv` - up to 100,000 of them, for a spreadsheet, with the first hundred places of each. The column `copies` says how many there are.
 
 They list the names of files on every share that is scanned. Whoever can open the `docker` share can read them.
 

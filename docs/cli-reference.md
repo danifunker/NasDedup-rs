@@ -64,7 +64,7 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--quick` | Read names, sizes and dates only |
 | `--compare` | After the scans, look for likely copies, as `nasdedup compare` does |
 | `--confirm` | And read likely copies in full, to be certain of them |
-| `--until <HH:MM>` | Stop reading files in full at this time; the next round goes on. Never stops a scan |
+| `--until <HH:MM>` | Read no further file in full after this time; the next round goes on. Files being read are finished, and a scan is never stopped |
 | `--min-size <MIB>` | Leave files smaller than this many MiB out of the comparison |
 | `--report <DIR>` | Write report.html and duplicates.csv into this folder after each round. It cannot be inside a folder that is scanned |
 | `--rules <FILE>` | Rules file, as for `scan` |

@@ -205,6 +205,19 @@ fn scratch_dir(db: &Path) -> Option<PathBuf> {
     made.ok().map(|()| dir)
 }
 
+// The same files as the tree that is scanned may show them: in a container the data folder can also
+// be part of a share.
+fn also_known_as(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
+    let Ok(here) = platform::volume_info(root) else {
+        return Vec::new();
+    };
+    let other = |file: &PathBuf| {
+        let there = platform::volume_info(file.parent()?).ok()?;
+        here.name_here(&there, file)
+    };
+    files.iter().filter_map(other).collect()
+}
+
 fn options(req: &ScanRequest, root: PathBuf, rules: Rules) -> ScanOptions {
     let mut opts = ScanOptions::new(root, rules);
     opts.agent_version = req.agent_version.clone();
@@ -220,6 +233,8 @@ fn options(req: &ScanRequest, root: PathBuf, rules: Rules) -> ScanOptions {
     let scratch = scratch_dir(&req.db);
     opts.skip_paths.extend(scratch.clone());
     opts.scratch_dir = scratch;
+    let others = also_known_as(&opts.root, &opts.skip_paths);
+    opts.skip_paths.extend(others);
     opts
 }
 

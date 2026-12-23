@@ -17,13 +17,12 @@ Written 2026-12-22, at the end of milestone 1. Companion to [docs/PLAN.md](docs/
 
 ## 1. Not verified yet
 
-### 1a. CI has never run
+### 1a. CI
 
-`.github/workflows/release.yml` is written but the repository has no remote, so nothing has executed on GitHub. Expect a round of fixes on first push. Specific unknowns:
+Runs since 2026-12-22. The whole code was reviewed that day: [clanker/REVIEW.md](clanker/REVIEW.md) has the findings, what was fixed and what is still open.
 
-- `windows-11-arm` and `macos-26` runner labels are taken from GitHub's documentation and rusty-backup's workflow, not from a run.
 - The x86_64 macOS tests run under Rosetta and are `continue-on-error`.
-- The hub image build fetches the rusty-backup git dependency inside `docker build`.
+- macOS machines can be scarce: a job that finds none in 15 minutes is cancelled and has to be started again.
 
 ### 1b. macOS has only been type-checked; Linux has run once, under WSL
 
@@ -66,9 +65,11 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Cost of low priority | On the development PC's SSD it halves single-thread hashing (893 against 1,804 MB/s, eight files of 64-577 MB). `scan --full-speed` turns it off. Measure both on the NAS | 2 |
 | Members that cannot be read | Encrypted ones; Shrink, Reduce and Implode in a ZIP; anything compressed in a RAR. They are listed with size and CRC32, and an archive among them stays closed, with a note | 3 |
 | RAR in several volumes | Each volume is listed on its own; a file that crosses two has no usable checksum in the first | 3 |
+| Cabinets of a set | A file that crosses into another cabinet makes the reader refuse the whole one: it lists nothing, with a note | 3 |
+| Members with one name | In a ZIP only the last is listed and in a cabinet only the first is hashed; the archive never counts as unpacked | 3 |
 | Large cabinets | The reader starts over for each file, so past 2 GiB of that work the rest are listed without a hash | 3 |
 | LHA names | UTF-8 names, and Latin-1 ones in an archive marked as made on an Amiga, are read. Any other letter outside ASCII is spelled `%xx`, since the archive does not say its code page; that includes Amiga files packed on Unix | 3 |
-| Outside programs | Run with the agent's own rights, on a copy, outside the helper that confines our own handlers. The copy costs a full write to scratch | 3 |
+| Outside programs | Run with the agent's own rights, on a copy, outside the helper that confines our own handlers. On Windows, what such a program started itself is not ended with it. The copy costs a full write to scratch | 3 |
 | Member times | ZIP, RAR 4, LHA and CAB often store local time only, which is ignored, since its zone is unknown | 3 |
 | 7z memory | A 7z with a very large dictionary is decompressed with that much memory when it holds an inner archive; the reader version we can use has no working limit | 3 |
 | Old Rust floor | `zip` 7.x and `sevenz-rust2` 0.20 are the newest that build on Rust 1.85; newer ones need 1.89 and 1.93. Raise the floor or watch for fixes | - |
@@ -107,9 +108,9 @@ The 141,000-file test scan produced a 56 MB database: about 330 bytes per entry 
 
 The local figure (about 83 MB/s hashed, NVMe, 4 threads) says nothing about a Celeron over spinning disks. Milestone 2 measures it.
 
-### 3e. Licence - decided, not applied
+### 3e. Licence
 
-The applications are AGPL-3.0; any crate split out for others to use is MIT. `Cargo.toml` still says `AGPL-3.0` for every crate and there is no LICENSE file. To do before the first push: add LICENSE, and set `license = "MIT"` on a crate when it is published. `nasdedup-imageopen` is ported from rusty-backup's AGPL application, so it stays AGPL unless its owner relicenses that code.
+The applications are AGPL-3.0 (`LICENSE`); any crate split out for others to use is MIT: set `license = "MIT"` on a crate when it is published. `nasdedup-imageopen` is ported from rusty-backup's AGPL application, so it stays AGPL unless its owner relicenses that code.
 
 ### 3f. The privilege model is untried on the NAS
 
@@ -154,4 +155,4 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - The report is not sent anywhere; it is a file in the data folder.
   - The Windows service and the systemd unit (milestone 8) can use the same command and do not exist yet.
 - **Phase 3 as a review script:** the agent writes a script for the user to run instead of deleting anything itself. Under consideration, not decided.
-- **The GitHub repository** does not exist yet; CI has never run (1a).
+- **Findings of the review** that are not fixed: [clanker/REVIEW.md](clanker/REVIEW.md), "Still open".

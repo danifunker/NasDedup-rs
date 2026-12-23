@@ -67,6 +67,12 @@ impl<P, R> JobCtx<P, R> {
         self.shared.cancel.load(Ordering::Relaxed)
     }
 
+    /// [`Self::set_progress`] for what must not wait for the next change: it always wakes.
+    pub fn tell(&self, progress: P) {
+        self.shared.lock().progress = progress;
+        self.shared.notify.wake();
+    }
+
     pub fn set_progress(&self, progress: P) {
         let due = {
             let mut st = self.shared.lock();
@@ -204,6 +210,24 @@ mod tests {
         assert_eq!(job.progress(), 7);
         assert!(!job.is_running());
         assert!(job.take_outcome().is_none());
+    }
+
+    // A line of a log said right after another is passed on without waiting for a third.
+    #[test]
+    fn what_is_told_wakes_the_shell_each_time() {
+        let (notify, rx) = channel();
+        let (go, wait) = mpsc::channel::<()>();
+        let job: Job<u32, ()> = Job::start("test", notify, move |ctx| {
+            (1..=3).for_each(|i| ctx.tell(i));
+            let _ = wait.recv();
+            Ok(())
+        });
+        for _ in 0..3 {
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        assert_eq!(job.progress(), 3);
+        go.send(()).unwrap();
+        outcome(&job, &rx).unwrap();
     }
 
     // ...a cancel...

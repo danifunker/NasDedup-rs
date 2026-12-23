@@ -418,30 +418,41 @@ impl State {
     }
 
     fn carry_out(&self, effects: Vec<AppEffect>) {
+        // A dialog runs a message loop of its own, in which the window may be closed: then this
+        // state is freed, and not even `self` may be touched.
+        let window = self.window;
+        let gone = || state_of(window).is_none();
         for effect in effects {
+            if gone() {
+                return;
+            }
             match effect {
                 AppEffect::Redraw => self.draw(),
-                AppEffect::PickFolder { title } => match dialogs::pick_folder(self.window, title) {
+                AppEffect::PickFolder { title } => match dialogs::pick_folder(window, title) {
+                    Ok(_) if gone() => return,
                     Ok(folder) => self.act(AppAction::FolderPicked(folder)),
                     Err(e) => dialogs::alert(
-                        self.window,
+                        window,
                         "The folder picker could not be opened",
                         &e.message(),
                     ),
                 },
-                AppEffect::Alert { title, text } => dialogs::alert(self.window, &title, &text),
+                AppEffect::Alert { title, text } => dialogs::alert(window, &title, &text),
                 AppEffect::Ask {
                     title,
                     text,
                     choices,
                     default,
                 } => {
-                    let answer = dialogs::ask(self.window, &title, &text, &choices, default);
+                    let answer = dialogs::ask(window, &title, &text, &choices, default);
+                    if gone() {
+                        return;
+                    }
                     self.act(AppAction::Answer(answer));
                 }
                 AppEffect::Quit => {
                     // SAFETY: our own window. It frees this state, so nothing may follow.
-                    let _ = unsafe { DestroyWindow(self.window) };
+                    let _ = unsafe { DestroyWindow(window) };
                     return;
                 }
             }

@@ -77,6 +77,19 @@ fn scanning_is_optional_and_a_hub_without_it_says_what_is_missing() {
     let out = out.unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out).contains("there is no folder in"));
+    let missing = tmp.path().join("nowhere");
+    let out = hub(tmp.path())
+        .args(["serve", "--shares"])
+        .arg(&missing)
+        .output();
+    assert_eq!(out.unwrap().status.code(), Some(3), "not found has its own");
+    let version = |args: &[&str]| text(&hub(tmp.path()).args(args).output().unwrap());
+    let short = version(&["--version"]);
+    let number = short.trim().rsplit(' ').next().unwrap();
+    assert!(version(&["show", "version"]).contains(number), "{number}");
+    let out = version(&["migrate", "--format", "json"]);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out["status"]["code"], 0);
     let out = hub(tmp.path()).arg("migrate").output().unwrap();
     assert!(out.status.success() && tmp.path().join("data/hub.db").exists());
 }

@@ -38,6 +38,11 @@ const SMALL: u64 = 3 * PIECE as u64;
 /// Files done between two writes to the database.
 const BATCH: usize = 256;
 
+/// Fewer when they are read in full and are this large together, so that little is lost when the
+/// power goes. Never so few that the threads have nothing to do.
+const BATCH_BYTES: u64 = 4 << 30;
+const BATCH_LEAST: usize = 4;
+
 /// Errors named in the report; all are counted.
 const ERRORS_NAMED: usize = 100;
 
@@ -185,11 +190,15 @@ struct Run<'a> {
 impl Run<'_> {
     /// Read and store every job; false when it was stopped.
     fn all(&mut self, db: &mut Db, jobs: &[Job], in_full: bool) -> Result<bool> {
-        for batch in jobs.chunks(BATCH) {
+        let mut left = jobs;
+        while !left.is_empty() {
+            let (batch, rest) = left.split_at(batch_of(left, in_full));
+            left = rest;
             let done: Vec<Done> = self.pool.install(|| {
                 let one = |job: &Job| self.read(job, in_full || job.size <= SMALL);
                 batch.par_iter().map(one).collect()
             });
+            let mut stopped = false;
             let tx = db.conn.transaction()?;
             for (job, done) in batch.iter().zip(done) {
                 match done {
@@ -231,11 +240,11 @@ impl Run<'_> {
                             });
                         }
                     }
-                    Done::Stopped => {}
+                    Done::Stopped => stopped = true,
                 }
             }
             tx.commit()?;
-            if self.monitor.cancelled() {
+            if stopped || self.monitor.cancelled() || (self.monitor.enough() && !left.is_empty()) {
                 return Ok(false);
             }
             self.counts.files += batch.len() as u64;
@@ -247,7 +256,7 @@ impl Run<'_> {
     }
 
     fn read(&self, job: &Job, in_full: bool) -> Done {
-        if self.monitor.cancelled() {
+        if self.monitor.cancelled() || self.monitor.enough() {
             return Done::Stopped;
         }
         let mounts = self.mounts.get(&job.volume_id).into_iter().flatten();
@@ -292,6 +301,17 @@ impl Run<'_> {
     }
 }
 
+/// How many of these files to read before what was found is stored.
+fn batch_of(jobs: &[Job], in_full: bool) -> usize {
+    let mut bytes = 0;
+    let large = |job: &Job| {
+        bytes += job.size;
+        in_full && bytes >= BATCH_BYTES
+    };
+    let full = jobs.iter().position(large).map_or(BATCH, |at| at + 1);
+    full.clamp(BATCH_LEAST, BATCH).min(jobs.len())
+}
+
 fn sample(src: &mut (impl Read + Seek), size: u64) -> std::io::Result<[u8; 32]> {
     let mut sha = Sha256::new();
     sha.update(size.to_le_bytes());
@@ -303,4 +323,31 @@ fn sample(src: &mut (impl Read + Seek), size: u64) -> std::io::Result<[u8; 32]> 
         sha.update(&piece);
     }
     Ok(sha.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_files_are_stored_a_few_at_a_time() {
+        let jobs = |sizes: &[u64]| -> Vec<Job> {
+            let job = |size: &u64| Job {
+                entry_id: 1,
+                volume_id: String::new(),
+                path: String::new(),
+                size: *size,
+                mtime_ns: None,
+                file_id: None,
+                scan: 1,
+            };
+            sizes.iter().map(job).collect()
+        };
+        assert_eq!(batch_of(&jobs(&[1 << 40; 300]), true), BATCH_LEAST);
+        assert_eq!(batch_of(&jobs(&[1 << 30; 300]), true), 4);
+        assert_eq!(batch_of(&jobs(&[1 << 28; 300]), true), 16);
+        assert_eq!(batch_of(&jobs(&[1 << 40; 300]), false), BATCH);
+        assert_eq!(batch_of(&jobs(&[1 << 40; 2]), true), 2);
+        assert_eq!(batch_of(&jobs(&[1; 300]), true), BATCH);
+    }
 }

@@ -285,3 +285,30 @@ fn a_folder_can_be_the_reference_or_be_taken_out_of_it() {
     assert!(status.marked_folders.is_empty(), "{status:?}");
     assert!(mark_folder(&mut fx.db, "v".as_ref(), true, "test").is_err());
 }
+
+struct EnoughAfter(AtomicU32);
+impl ScanMonitor for EnoughAfter {
+    fn enough(&self) -> bool {
+        self.0.fetch_add(1, Ordering::SeqCst) > 0
+    }
+}
+
+// Confirming ends in the morning. What is being read then is finished: were it dropped, the
+// largest file, which comes first, would be begun every night and never be done.
+#[test]
+fn a_comparison_that_ends_for_the_day_finishes_the_file_it_is_reading() {
+    let mut fx = Fixture::new();
+    fx.write("nas/a.iso", &big(None));
+    fx.write("nas/b.iso", &big(None));
+    fx.scan("nas", 1);
+    fx.compare(false);
+    let opts = CompareOptions {
+        confirm: true,
+        threads: 1,
+        ..CompareOptions::default()
+    };
+    let c = compare(&mut fx.db, &opts, &EnoughAfter(AtomicU32::new(0))).unwrap();
+    assert_eq!((c.completed, c.hashed, c.errors), (false, 1, 0));
+    let c = fx.compare(true);
+    assert_eq!((c.completed, c.hashed, c.unconfirmed), (true, 1, 0));
+}

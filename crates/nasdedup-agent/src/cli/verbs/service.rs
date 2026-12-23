@@ -9,11 +9,13 @@ use nasdedup_controller::scan::{RulesChoice, ScanRequest};
 use nasdedup_controller::service::{
     ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay,
 };
-use nasdedup_controller::{local_time, CompareOptions, Verify};
+use nasdedup_controller::{CompareOptions, Verify};
+use serde::Serialize;
 
 use crate::cli::drive::{self, Waker};
 use crate::cli::exit;
 use crate::cli::logging::GlobalFlags;
+use crate::cli::output::{emit_envelope, OutputFormat};
 
 #[derive(Debug, Args)]
 pub struct ServiceArgs {
@@ -50,8 +52,8 @@ pub struct ScheduleArgs {
     #[arg(long, requires = "compare")]
     pub confirm: bool,
 
-    /// Stop reading files in full at this time; the next round goes on. Never
-    /// stops a scan.
+    /// Read no further file in full after this time; the next round goes on. Files
+    /// being read are finished, and a scan is never stopped.
     #[arg(long, value_name = "HH:MM", requires = "confirm")]
     pub until: Option<TimeOfDay>,
 
@@ -76,6 +78,14 @@ pub struct ScheduleArgs {
     /// Compete with other programs for the CPU and the disk.
     #[arg(long)]
     pub full_speed: bool,
+}
+
+/// What a run came to, for a script. Without `--once` that is known when it is stopped.
+#[derive(Serialize)]
+struct Outcome {
+    problems: u64,
+    stopped: bool,
+    log: Vec<String>,
 }
 
 pub fn run(globals: &GlobalFlags, args: ServiceArgs) -> Result<i32> {
@@ -120,18 +130,41 @@ pub fn run_schedule(
     let waker = Waker::new();
     let mut controller = ServiceController::new(waker.clone());
     let start = ServiceAction::Start(Box::new(request));
+    let json = globals.format == OutputFormat::Json;
+    let mut log = Vec::new();
     let each = |effect| match effect {
         ServiceEffect::Said(line) => {
-            println!("{}  {line}", local_time());
+            let line = format!("{}  {}", line.at, line.text);
+            if json {
+                log::info!("{line}");
+                log.push(line);
+            } else {
+                println!("{line}");
+            }
             None
         }
         last => Some(last),
     };
-    match drive::run_until(&mut controller, &waker, start, ServiceAction::Cancel, each) {
-        ServiceEffect::Failed(failure) => Err(exit::from_failure(failure)),
-        ServiceEffect::Ended { problems } if once && problems > 0 => {
-            Ok(exit::COMPLETED_WITH_ERRORS)
-        }
-        _ => Ok(exit::SUCCESS),
+    let end = drive::run_until(&mut controller, &waker, start, ServiceAction::Cancel, each);
+    let (problems, stopped) = match end {
+        ServiceEffect::Ended { problems, stopped } => (problems, stopped),
+        ServiceEffect::Failed(failure) => return Err(exit::from_failure(failure)),
+        ServiceEffect::Said(_) => unreachable!("handled on the way"),
+    };
+    let code = match (once, stopped, problems) {
+        // Being stopped is how a service ends.
+        (false, ..) => exit::SUCCESS,
+        (true, true, _) => exit::SIGINT,
+        (true, false, 0) => exit::SUCCESS,
+        (true, false, _) => exit::COMPLETED_WITH_ERRORS,
+    };
+    if json {
+        let outcome = Outcome {
+            problems,
+            stopped,
+            log,
+        };
+        emit_envelope(&outcome, code)?;
     }
+    Ok(code)
 }

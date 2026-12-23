@@ -19,10 +19,13 @@ pub mod logging;
 pub mod output;
 pub mod verbs;
 
+/// The version of this build; the hub, which is built with it, has the same.
+pub const APP_VERSION: &str = env!("APP_VERSION");
+
 #[derive(Parser, Debug)]
 #[command(
     name = "nasdedup",
-    version = env!("APP_VERSION"),
+    version = APP_VERSION,
     about = "Index files across machines and a NAS to find duplicates and near-duplicates",
     disable_help_subcommand = true,
     arg_required_else_help = true

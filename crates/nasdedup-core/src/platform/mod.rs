@@ -111,6 +111,13 @@ impl VolumeInfo {
         self.prefix.is_empty() && path == self.mount_root
     }
 
+    /// What `path`, which was reached through `other`, is called through this mount, when both
+    /// are parts of one volume and this one shows it.
+    pub fn name_here(&self, other: &VolumeInfo, path: &Path) -> Option<PathBuf> {
+        let same = self.volume_id.is_some() && self.volume_id == other.volume_id;
+        same.then(|| self.locate(&other.relative(path))).flatten()
+    }
+
     /// Where a stored path is on this machine, or `None` when that part is not mounted here.
     pub fn locate(&self, stored: &str) -> Option<PathBuf> {
         let rel = if self.prefix.is_empty() {
@@ -161,8 +168,15 @@ pub struct LocalTime {
 }
 
 impl LocalTime {
-    pub fn seconds_since_midnight(&self) -> i64 {
-        (self.hour as i64 * 60 + self.minute as i64) * 60 + self.second as i64
+    /// Seconds from the start of 1970 to what the clock on the wall shows, as if no clock were
+    /// ever changed. Not the time itself: only good to compare with another such.
+    pub fn wall_seconds(&self) -> i64 {
+        // Counting years from March puts the leap day at a year's end.
+        let (y, m) = (self.year as i64, self.month as i64);
+        let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
+        let leap_days = y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400);
+        let days = y * 365 + leap_days + (m * 153 + 2) / 5 + self.day as i64 - 1 - 719_468;
+        days * 86_400 + (self.hour as i64 * 60 + self.minute as i64) * 60 + self.second as i64
     }
 }
 
@@ -279,6 +293,25 @@ mod tests {
         assert_eq!(stat(dir.path()).unwrap().kind, Kind::Dir);
     }
 
+    #[test]
+    fn the_clock_on_the_wall_counts_every_day_once() {
+        let at = |year, month, day| LocalTime {
+            year,
+            month,
+            day,
+            ..LocalTime::default()
+        };
+        assert_eq!(at(1970, 1, 1).wall_seconds(), 0);
+        assert_eq!(at(2026, 12, 22).wall_seconds(), 1_797_897_600);
+        for (a, b) in [
+            (at(2028, 2, 28), at(2028, 2, 29)),
+            (at(2028, 2, 29), at(2028, 3, 1)),
+            (at(2026, 12, 31), at(2027, 1, 1)),
+        ] {
+            assert_eq!(b.wall_seconds() - a.wall_seconds(), 86_400);
+        }
+    }
+
     // Between the look at a file and its opening, someone may have put a link in its place.
     #[cfg(unix)]
     #[test]
@@ -350,6 +383,20 @@ mod tests {
         assert_eq!(media.locate("@syno/Media"), Some(root.to_path_buf()));
         assert_eq!(media.locate("@syno/MediaOther/a"), None);
         assert_eq!(media.locate("@syno/Software/a"), None);
+        // A folder of a share that is also mounted by itself, as the data folder may be.
+        let id = |v: &VolumeInfo| VolumeInfo {
+            volume_id: Some("uuid:1".into()),
+            ..v.clone()
+        };
+        let data = VolumeInfo {
+            mount_root: PathBuf::from("/data"),
+            prefix: "@syno/Media/hub/data".into(),
+            ..id(&media)
+        };
+        let db = Path::new("/data/agent.db");
+        let there = id(&media).name_here(&data, db);
+        assert_eq!(there, Some(root.join("hub/data/agent.db")));
+        assert_eq!(media.name_here(&data, db), None, "no ID, no telling");
         // One share leaves the rest of the volume's space unseen, not unexplained.
         assert!(!media.is_all(root));
         let all = VolumeInfo {

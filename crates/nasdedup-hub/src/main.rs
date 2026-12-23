@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use nasdedup_agent::cli::logging::GlobalFlags;
+use nasdedup_agent::cli::output::OutputFormat;
 use nasdedup_agent::cli::verbs::{compare, mark, service, show};
 use nasdedup_agent::cli::{exit, logging, output};
 use nasdedup_controller::{Failure, FailureKind};
@@ -25,7 +26,7 @@ use nasdedup_core::Db;
 #[derive(Parser, Debug)]
 #[command(
     name = "nasdedup-hub",
-    version,
+    version = nasdedup_agent::cli::APP_VERSION,
     about = "NasDedup hub: scans the NAS it runs on; later the central index and console",
     disable_help_subcommand = true,
     arg_required_else_help = true
@@ -85,6 +86,12 @@ struct ServeArgs {
     schedule: service::ScheduleArgs,
 }
 
+#[derive(serde::Serialize)]
+struct Migrated {
+    database: String,
+    schema_version: u32,
+}
+
 fn run(cli: Cli) -> Result<i32> {
     match cli.command {
         Command::Serve(args) => serve(&cli.globals, args),
@@ -93,11 +100,17 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Mark(args) => mark::run(&cli.globals, args),
         Command::Migrate { hub_db } => {
             Db::open(&hub_db)?;
-            println!(
-                "{} is at schema version {}",
-                hub_db.display(),
-                nasdedup_core::db::SCHEMA_VERSION
-            );
+            let (path, version) = (hub_db.display(), nasdedup_core::db::SCHEMA_VERSION);
+            match cli.globals.format {
+                OutputFormat::Json => {
+                    let result = Migrated {
+                        database: path.to_string(),
+                        schema_version: version,
+                    };
+                    output::emit_envelope(&result, exit::SUCCESS)?;
+                }
+                OutputFormat::Text => println!("{path} is at schema version {version}"),
+            }
             Ok(exit::SUCCESS)
         }
     }
@@ -127,7 +140,9 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
 fn folders_in(folder: &Path) -> Result<Vec<PathBuf>> {
     let list = || format!("listing {}", folder.display());
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(folder).with_context(list)? {
+    let entries =
+        std::fs::read_dir(folder).map_err(|e| exit::from_failure(Failure::from_io(&e, &list())))?;
+    for entry in entries {
         let entry = entry.with_context(list)?;
         if entry.file_type().with_context(list)?.is_dir() {
             out.push(entry.path());

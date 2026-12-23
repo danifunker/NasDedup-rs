@@ -29,8 +29,8 @@ services:
       # Names, sizes and dates only; then a little of the files that may be copies.
       - --quick
       - --compare
-      # To read likely copies in full as well, and stop doing that in the morning,
-      # remove the # from these two lines:
+      # To read likely copies in full as well, and begin no further file in the
+      # morning, remove the # from these two lines:
       # - --confirm
       # - --until=07:00
       - --report=/data/report
@@ -38,6 +38,8 @@ services:
     environment:
       NASDEDUP_DB: /data/nas-agent.db
       NASDEDUP_HUB_DB: /data/hub.db
+      # Large sorts go to the disk; /tmp is memory in here.
+      SQLITE_TMPDIR: /data
 
     volumes:
       # The shares to look at. Keep "read_only: true". For another share, copy one of

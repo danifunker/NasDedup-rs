@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nasdedup_core::{volumes, Db};
 
 use crate::job::{Job, Notify};
-use crate::{Controller, Failure, Mark, VolumeStatus};
+use crate::{Controller, Failure, FailureKind, Mark, VolumeStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VolumesAction {
@@ -48,6 +48,18 @@ impl Controller for VolumesController {
         let (path, version) = (self.db.clone(), self.app_version.clone());
         self.jobs
             .push(Job::start("volumes", Arc::clone(&self.notify), move |_| {
+                let named = match &action {
+                    VolumesAction::Mark { target, .. } => PathBuf::from(target),
+                    VolumesAction::MarkFolder { folder, .. } => folder.clone(),
+                };
+                // A name that means nothing should not leave an empty database behind.
+                if !path.exists() && !named.exists() {
+                    let what = named.display();
+                    return Err(Failure::new(
+                        FailureKind::NotFound,
+                        format!("{what} is not a folder, and there is no database yet"),
+                    ));
+                }
                 let mut db = Db::open(&path)?;
                 Ok(match action {
                     VolumesAction::Mark { target, mark } => {

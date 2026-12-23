@@ -276,6 +276,8 @@ pub struct AppController {
     question: Option<Question>,
     /// Queries not answered yet.
     loading: usize,
+    /// Something changed while they ran, so what they bring is old already.
+    reload_after: bool,
     last_result: String,
     closing: bool,
 }
@@ -299,6 +301,7 @@ impl AppController {
             quick: false,
             question: None,
             loading: 0,
+            reload_after: false,
             last_result: String::new(),
             closing: false,
         };
@@ -661,7 +664,11 @@ impl AppController {
                 others.push_str(&format!("; and {} more", i.copies - 6));
             }
             Row {
-                key: format!("{}/{}", i.paths[0].volume_id, i.paths[0].path),
+                // A path can be in a certain group and in a likely one.
+                key: format!(
+                    "{:?}/{}/{}/{}",
+                    i.kind, i.confirmed, i.paths[0].volume_id, i.paths[0].path
+                ),
                 cells: vec![
                     text(name_of(&i.paths[0].path)),
                     Cell::Size(Some(i.high)),
@@ -856,7 +863,11 @@ impl AppController {
 
     fn reload(&mut self) {
         // No database yet is an empty app, not a failure.
-        if !self.db.exists() || self.loading > 0 {
+        if !self.db.exists() {
+            return;
+        }
+        if self.loading > 0 {
+            self.reload_after = true;
             return;
         }
         self.ask(ShowAction::Volumes);
@@ -1193,6 +1204,9 @@ impl Controller for AppController {
         for effect in self.show.tick() {
             out.extend(self.show_effect(effect));
         }
+        if self.loading == 0 && std::mem::take(&mut self.reload_after) {
+            self.reload();
+        }
         for effect in self.marks.tick() {
             match effect {
                 VolumesEffect::Marked(v) => {
@@ -1372,6 +1386,7 @@ mod tests {
             loop {
                 out.extend(self.app.tick());
                 if !self.app.working() && self.app.loading == 0 {
+                    assert!(!self.app.reload_after);
                     out.retain(|e| *e != AppEffect::Redraw);
                     return out;
                 }
@@ -1392,6 +1407,26 @@ mod tests {
                 .iter()
                 .any(|b| b.command == command && b.enabled)
         }
+    }
+
+    // A scan can end while the last one's figures are still being worked out.
+    #[test]
+    fn what_changes_during_a_load_is_loaded_after_it() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        fx.app.reload();
+        assert!(fx.app.loading > 0);
+        let row = "INSERT INTO volumes (volume_id) VALUES ('new')";
+        nasdedup_core::Db::open(&fx.app.db)
+            .unwrap()
+            .conn
+            .execute(row, [])
+            .unwrap();
+        // As when that change is a scan's: asked for while the first load runs.
+        fx.app.reload();
+        assert!(fx.app.reload_after);
+        assert!(fx.settle().is_empty());
+        assert!(fx.app.data.volumes.iter().any(|v| v.volume_id == "new"));
     }
 
     #[test]

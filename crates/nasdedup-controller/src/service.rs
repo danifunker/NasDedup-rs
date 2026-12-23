@@ -3,24 +3,29 @@
 //! a Windows or systemd service will.
 //!
 //! - **When.** A round is due when the last one that ended is older than the latest scheduled
-//!   moment. So one that was missed, because the machine was off, is made up for; one that
-//!   was cut off by a restart is started again, and as a delta scan it soon is where it was;
-//!   and a change of the clock does no harm.
+//!   moment, both by the clock on the wall. So one that was missed, because the machine was
+//!   off, is made up for; one that was cut off by a restart is started again, and as
+//!   a delta scan it soon is where it was; and an hour that comes twice in autumn
+//!   starts no second round.
 //! - **One at a time.** A scan runs until it is finished, days if need be. Scheduled moments
 //!   that pass meanwhile are skipped, and the lock on the database keeps any other
 //!   program from starting one.
-//! - **Until.** Only confirming copies can be given an end time, since it reads whole files. It
-//!   stops there and goes on in the next round.
-//! - **Trouble.** A folder that cannot be scanned is said and the rest goes on. A round that
-//!   fails waits for the next day; it is not tried in a loop.
+//! - **Until.** Only confirming copies can be given an end time, since it reads whole files.
+//!   After that time it begins no further file, finishes those it is reading, and goes on
+//!   in the next round. A round that gets there later in the day leaves it out.
+//! - **Trouble.** What fails is said, in the log and the report, and the rest goes on. A round
+//!   that fails waits for the next day; neither it nor a database that cannot be
+//!   written ends the service, which would only be started again and again.
 
-use std::path::{Path, PathBuf};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
+use nasdedup_core::platform::LocalTime;
 use nasdedup_core::reference::{reference, ReferenceQuery};
 use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
@@ -35,7 +40,7 @@ const DAY: i64 = 24 * 60 * 60;
 /// How often the clock is looked at. Short, so that a stop is noticed soon.
 const TICK: Duration = Duration::from_millis(500);
 
-/// Where the end of the last round is kept in the database, in Unix seconds.
+/// Where the end of the last round is kept in the database, in seconds by the clock on the wall.
 const LAST_ROUND: &str = "service_last_round";
 
 /// A time of day, in seconds since midnight.
@@ -65,6 +70,15 @@ impl TimeOfDay {
     fn until(self, now: i64) -> i64 {
         DAY - self.since(now)
     }
+
+    /// How much is left at `now` of the part of the day that begins at `self` and lasts to `end`.
+    fn left_until(self, end: TimeOfDay, now: i64) -> i64 {
+        let length = match self.since(end.0) {
+            0 => DAY,
+            length => length,
+        };
+        length - self.since(now)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -73,7 +87,7 @@ pub struct ServiceRequest {
     pub scans: Vec<ScanRequest>,
     pub db: PathBuf,
     pub at: TimeOfDay,
-    /// When to stop reading files in full; the next round goes on.
+    /// When to begin no further file that is read in full; the next round goes on.
     pub until: Option<TimeOfDay>,
     /// Do one round now and end.
     pub once: bool,
@@ -89,20 +103,29 @@ pub enum ServiceAction {
     Cancel,
 }
 
+/// A line of the log, and when it was said.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub at: LocalTime,
+    pub text: String,
+}
+
 #[derive(Debug)]
 pub enum ServiceEffect {
     /// Something to log.
-    Said(String),
-    /// It ended: the one round is done, or it was told to stop. With how much trouble it had.
+    Said(Line),
+    /// It ended, with how much trouble it had.
     Ended {
         problems: u64,
+        /// It was told to stop, and did not get to its end.
+        stopped: bool,
     },
     Failed(Failure),
 }
 
 pub struct ServiceController {
     notify: Arc<dyn Notify>,
-    job: Option<Job<Vec<String>, u64>>,
+    job: Option<Job<Vec<Line>, ServiceEffect>>,
     /// Lines of the job's log handed out already.
     told: usize,
 }
@@ -151,32 +174,30 @@ impl Controller for ServiceController {
         self.told = lines.len();
         if let Some(outcome) = outcome {
             self.job = None;
-            out.push(
-                outcome.map_or_else(ServiceEffect::Failed, |problems| ServiceEffect::Ended {
-                    problems,
-                }),
-            );
+            out.push(outcome.unwrap_or_else(ServiceEffect::Failed));
         }
         out
     }
 }
 
-type Ctx = JobCtx<Vec<String>, u64>;
+type Ctx = JobCtx<Vec<Line>, ServiceEffect>;
 
 struct Service<'a> {
     req: &'a ServiceRequest,
     ctx: &'a Ctx,
     /// Everything said, for the shell; and since when for this round's report.
-    said: Mutex<Vec<String>>,
+    said: Mutex<Vec<Line>>,
     problems: u64,
+    /// When the last round ended, if that was in this run: the database may refuse to keep it.
+    last: Option<i64>,
 }
 
 /// Watches a scan or comparison for a stop, and says now and then that it goes on.
 struct Watch<'a> {
     service: &'a Service<'a>,
     what: String,
-    /// Stop at this moment, in Unix seconds.
-    end: Option<i64>,
+    /// Begin nothing new from this moment on.
+    end: Option<Instant>,
     last: Mutex<Instant>,
 }
 
@@ -189,7 +210,11 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl ScanMonitor for Watch<'_> {
     fn cancelled(&self) -> bool {
-        self.service.ctx.cancelled() || self.end.is_some_and(|end| unix_now() >= end)
+        self.service.ctx.cancelled()
+    }
+
+    fn enough(&self) -> bool {
+        self.end.is_some_and(|end| Instant::now() >= end)
     }
 
     fn progress(&self, at: &str, counts: &Counts) {
@@ -206,21 +231,26 @@ impl ScanMonitor for Watch<'_> {
     }
 }
 
-fn unix_now() -> i64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH);
-    since.map_or(0, |d| d.as_secs() as i64)
+fn wall_now() -> i64 {
+    platform::local_time().wall_seconds()
 }
 
 impl<'a> Service<'a> {
     fn new(req: &'a ServiceRequest, ctx: &'a Ctx) -> Result<Self, Failure> {
         // Nothing may ever be written into a folder that is scanned.
         if let Some(report) = &req.report {
-            let inside = |s: &&ScanRequest| {
-                let root = platform::canonical(&s.path).unwrap_or_else(|_| s.path.clone());
-                let report = existing(report);
-                platform::is_within(&platform::slashed(&root), &platform::slashed(&report))
-            };
-            if let Some(s) = req.scans.iter().find(inside) {
+            let folder = std::path::absolute(report).unwrap_or_else(|_| report.clone());
+            let folder = existing(&folder);
+            if folder.components().any(|c| c == Component::ParentDir) {
+                return Err(Failure::new(
+                    FailureKind::BadRequest,
+                    format!(
+                        "cannot tell where the report folder {} is",
+                        report.display()
+                    ),
+                ));
+            }
+            if let Some(s) = req.scans.iter().find(|s| is_inside(&folder, &s.path)) {
                 return Err(Failure::new(
                     FailureKind::BadRequest,
                     format!(
@@ -236,13 +266,15 @@ impl<'a> Service<'a> {
             ctx,
             said: Mutex::default(),
             problems: 0,
+            last: None,
         })
     }
 
-    fn say(&self, line: String) {
+    fn say(&self, text: String) {
+        let at = platform::local_time();
         let mut said = locked(&self.said);
-        said.push(line);
-        self.ctx.set_progress(said.clone());
+        said.push(Line { at, text });
+        self.ctx.tell(said.clone());
     }
 
     fn trouble(&mut self, line: String) {
@@ -250,44 +282,55 @@ impl<'a> Service<'a> {
         self.say(format!("Warning: {line}"));
     }
 
-    fn run(mut self) -> Result<u64, Failure> {
+    fn run(mut self) -> Result<ServiceEffect, Failure> {
         if self.req.once {
             let _alone = lock(&self.req.db)?;
-            self.round()?;
-            return Ok(self.problems);
+            let finished = self.round()?;
+            return Ok(self.ended(!finished));
         }
         let mut waiting = false;
         while !self.ctx.cancelled() {
-            if self.is_due()? {
-                match WorkLock::take(&self.req.db)? {
-                    Some(_alone) => {
+            if is_due(self.last_round(), wall_now(), self.req.at) {
+                match WorkLock::take(&self.req.db) {
+                    Ok(Some(_alone)) => {
                         waiting = false;
-                        if let Err(f) = self.round() {
-                            self.trouble(format!("this round failed: {}", f.message));
-                        }
-                        // One that was told to stop is not done: it is due again at the next start.
-                        if !self.ctx.cancelled() {
-                            self.remember()?;
-                            self.say_next();
-                        }
+                        self.guarded_round();
                     }
-                    None if !waiting => {
+                    Ok(None) if !waiting => {
                         waiting = true;
                         self.say("waiting for another scan into this database to end".into());
                     }
-                    None => {}
+                    Ok(None) => {}
+                    Err(e) => {
+                        self.trouble(format!("this round could not begin: {e:#}"));
+                        self.remember();
+                    }
                 }
             } else if locked(&self.said).is_empty() {
                 self.say_next();
             }
-            // Lines said shortly after one another are only sure to be passed on with this, once
-            // the last wake is a moment ago.
-            std::thread::sleep(TICK);
-            let said = locked(&self.said).clone();
-            self.ctx.set_progress(said);
             self.sleep(if waiting { 60 } else { 20 });
         }
-        Ok(self.problems)
+        Ok(self.ended(true))
+    }
+
+    fn ended(&self, stopped: bool) -> ServiceEffect {
+        ServiceEffect::Ended {
+            problems: self.problems,
+            stopped,
+        }
+    }
+
+    /// One round, whatever comes of it, and then the wait for the next.
+    fn guarded_round(&mut self) {
+        match catch_unwind(AssertUnwindSafe(|| self.round())) {
+            // One that was told to stop is not done: it is due again at the next start.
+            Ok(Ok(false)) => return,
+            Ok(Ok(true)) => {}
+            Ok(Err(f)) => self.trouble(format!("this round failed: {}", f.message)),
+            Err(_) => self.trouble("this round failed: internal error".into()),
+        }
+        self.remember();
     }
 
     fn sleep(&self, seconds: u64) {
@@ -297,24 +340,27 @@ impl<'a> Service<'a> {
         }
     }
 
-    fn is_due(&self) -> Result<bool, Failure> {
-        let last: Option<i64> = match self.req.db.exists() {
-            true => Db::open(&self.req.db)?
-                .meta(LAST_ROUND)?
-                .and_then(|v| v.parse().ok()),
-            false => None,
-        };
-        let of_day = platform::local_time().seconds_since_midnight();
-        Ok(is_due(last, unix_now(), of_day, self.req.at))
+    /// When a round last ended. A database that cannot be read has none: the round will say why.
+    fn last_round(&self) -> Option<i64> {
+        if self.last.is_some() || !self.req.db.exists() {
+            return self.last;
+        }
+        let kept = Db::open(&self.req.db).and_then(|db| db.meta(LAST_ROUND));
+        kept.ok().flatten().and_then(|v| v.parse().ok())
     }
 
-    fn remember(&self) -> Result<(), Failure> {
-        Ok(Db::open(&self.req.db)?.set_meta(LAST_ROUND, &unix_now().to_string())?)
+    fn remember(&mut self) {
+        let now = wall_now();
+        self.last = Some(now);
+        let kept = Db::open(&self.req.db).and_then(|db| db.set_meta(LAST_ROUND, &now.to_string()));
+        if let Err(e) = kept {
+            self.trouble(format!("the end of this round could not be stored: {e:#}"));
+        }
+        self.say_next();
     }
 
     fn say_next(&self) {
-        let of_day = platform::local_time().seconds_since_midnight();
-        let left = self.req.at.until(of_day);
+        let left = self.req.at.until(wall_now());
         self.say(format!(
             "the next round starts in {} h {} min",
             left / 3600,
@@ -322,7 +368,7 @@ impl<'a> Service<'a> {
         ));
     }
 
-    fn watch(&self, what: String, end: Option<i64>) -> Watch<'_> {
+    fn watch(&self, what: String, end: Option<Instant>) -> Watch<'_> {
         Watch {
             service: self,
             what,
@@ -331,12 +377,12 @@ impl<'a> Service<'a> {
         }
     }
 
-    /// All folders, then the comparison, then the report.
-    fn round(&mut self) -> Result<(), Failure> {
+    /// All folders, then the comparison, then the report. False when it was told to stop.
+    fn round(&mut self) -> Result<bool, Failure> {
         let first_line = locked(&self.said).len();
         for scan in &self.req.scans {
             if self.ctx.cancelled() {
-                return Ok(());
+                return Ok(false);
             }
             let path = scan.path.display().to_string();
             self.say(format!("scanning {path}"));
@@ -361,33 +407,59 @@ impl<'a> Service<'a> {
                             c.errors, r.scan_id
                         ));
                     }
+                    for note in &r.notes {
+                        // Archives that stay closed are missing from every report after this.
+                        if note.starts_with("archives were not opened") {
+                            self.trouble(format!("{path}: {note}"));
+                        } else {
+                            self.say(format!("{path}: {note}"));
+                        }
+                    }
                 }
                 Err(f) => self.trouble(format!("{path} was not scanned: {}", f.message)),
             }
         }
         if let Some(options) = &self.req.compare {
-            self.compare(options)?;
+            if let Err(f) = self.compare(options) {
+                self.trouble(format!("the comparison failed: {}", f.message));
+            }
         }
         if self.ctx.cancelled() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(folder) = &self.req.report {
-            let log = locked(&self.said)[first_line..].to_vec();
+            let said = locked(&self.said)[first_line..].to_vec();
+            let log: Vec<String> = said.into_iter().map(|l| l.text).collect();
             write_report(&self.req.db, folder, &log)?;
             self.say(format!("the report is in {}", folder.display()));
         }
-        Ok(())
+        Ok(true)
     }
 
     fn compare(&mut self, options: &CompareOptions) -> Result<(), Failure> {
         // First all samples, which are quick; then, if asked for, reading in full.
         let mut steps = vec![(false, None)];
         if options.confirm {
-            let of_day = platform::local_time().seconds_since_midnight();
-            let end = self.req.until.map(|t| unix_now() + t.until(of_day));
-            steps.push((true, end));
+            let now = wall_now();
+            // Started by hand, it may read until that time comes; on a schedule, only at night.
+            let left = self.req.until.map(|until| match self.req.once {
+                true => until.until(now),
+                false => self.req.at.left_until(until, now),
+            });
+            match left {
+                Some(..=0) => self.say(
+                    "no likely copies are read in full now: it is past the time to stop that"
+                        .into(),
+                ),
+                Some(left) => {
+                    let end = Instant::now() + Duration::from_secs(left as u64);
+                    steps.push((true, Some(end)));
+                }
+                None => steps.push((true, None)),
+            }
         }
-        for (confirm, end) in steps {
+        let last = steps.len() - 1;
+        for (step, (confirm, end)) in steps.into_iter().enumerate() {
             if self.ctx.cancelled() {
                 return Ok(());
             }
@@ -415,6 +487,10 @@ impl<'a> Service<'a> {
                 r.unconfirmed,
                 format_size(r.unconfirmed_bytes)
             ));
+            // The second step comes past the same files again.
+            if step != last {
+                continue;
+            }
             if r.not_connected > 0 {
                 let files = r.not_connected;
                 self.trouble(format!(
@@ -437,10 +513,25 @@ impl<'a> Service<'a> {
     }
 }
 
-/// Whether a round is due: none has ended since the latest scheduled moment.
-fn is_due(last: Option<i64>, now: i64, of_day: i64, at: TimeOfDay) -> bool {
+/// Whether a round is due: none has ended since the latest scheduled moment. All by the clock on
+/// the wall, so that 02:00 is one moment also in the night in which it comes twice.
+fn is_due(last: Option<i64>, now: i64, at: TimeOfDay) -> bool {
     // A last round in the future comes from a clock that was set back.
-    last.is_none_or(|last| last < now - at.since(of_day) || last > now + DAY)
+    last.is_none_or(|last| last < now - at.since(now) || last > now + DAY)
+}
+
+/// Whether a folder, which need not be there yet, is inside a scanned one: by its path, or
+/// because the same folder is mounted in two places.
+fn is_inside(folder: &Path, scanned: &Path) -> bool {
+    let root = platform::canonical(scanned).unwrap_or_else(|_| scanned.to_path_buf());
+    let within =
+        |folder: &Path| platform::is_within(&platform::slashed(&root), &platform::slashed(folder));
+    let there = folder.ancestors().find(|p| p.exists());
+    let other_name = || {
+        let there = platform::volume_info(there?).ok()?;
+        platform::volume_info(&root).ok()?.name_here(&there, folder)
+    };
+    within(folder) || other_name().is_some_and(|f| within(&f))
 }
 
 fn lasted(seconds: u64) -> String {
@@ -496,8 +587,8 @@ mod tests {
     fn a_round_is_due_once_per_scheduled_moment() {
         let at: TimeOfDay = "02:30".parse().unwrap();
         // It is 10:00, so the latest moment was 7.5 hours ago.
-        let (now, of_day) = (1_000_000, 10 * HOUR);
-        let due = |last| is_due(last, now, of_day, at);
+        let now = 20 * DAY + 10 * HOUR;
+        let due = |last| is_due(last, now, at);
         assert!(due(None), "the first one starts at once");
         assert!(due(Some(now - 8 * HOUR)), "missed: the machine was off");
         assert!(!due(Some(now - 7 * HOUR)), "done this night");
@@ -505,9 +596,43 @@ mod tests {
         assert!(!due(Some(now - HOUR)));
         assert!(due(Some(now + 9 * DAY)), "the clock was set back");
         assert_eq!(at.until(10 * HOUR), 16 * HOUR + HOUR / 2);
+        // The round of 02:30 ended at 02:50, then the clock went back and it is 02:35 again.
+        let ended = 20 * DAY + 2 * HOUR + 50 * 60;
+        assert!(!is_due(Some(ended), ended - 15 * 60, at));
         for bad in ["24:00", "2", "12:60", "-1:00", "a:b"] {
             assert!(bad.parse::<TimeOfDay>().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn reading_in_full_has_the_night_and_not_the_day_after() {
+        let time = |t: &str| t.parse::<TimeOfDay>().unwrap();
+        let left = |at: &str, until: &str, now: &str| time(at).left_until(time(until), time(now).0);
+        assert_eq!(left("02:00", "07:00", "02:00"), 5 * HOUR);
+        assert_eq!(left("02:00", "07:00", "06:00"), HOUR);
+        assert!(
+            left("02:00", "07:00", "07:05") <= 0,
+            "the scans took all night"
+        );
+        assert!(
+            left("02:00", "07:00", "10:00") <= 0,
+            "started for the first time"
+        );
+        assert_eq!(left("22:00", "06:00", "01:00"), 5 * HOUR, "over midnight");
+        assert!(left("22:00", "06:00", "21:00") <= 0);
+    }
+
+    #[test]
+    fn a_report_folder_is_known_by_its_whole_path() {
+        let relative = existing(&std::path::absolute("not-yet/report").unwrap());
+        assert!(relative.is_absolute() && relative.ends_with("not-yet/report"));
+        assert!(is_inside(&relative, Path::new(".")));
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.report = Some(tmp.path().join("no-such/../Media/report"));
+        let (_, end) = run(req, "");
+        assert!(matches!(end, Some(ServiceEffect::Failed(_))));
+        assert!(!tmp.path().join("Media/report").exists());
     }
 
     fn request(tmp: &Path) -> ServiceRequest {
@@ -547,7 +672,7 @@ mod tests {
         loop {
             for effect in c.tick() {
                 match effect {
-                    ServiceEffect::Said(line) => {
+                    ServiceEffect::Said(Line { text: line, .. }) => {
                         if !enough.is_empty() && line.contains(enough) {
                             c.apply(ServiceAction::Cancel);
                         }
@@ -567,7 +692,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (said, end) = run(request(tmp.path()), "");
         assert!(
-            matches!(end, Some(ServiceEffect::Ended { problems: 1 })),
+            matches!(
+                end,
+                Some(ServiceEffect::Ended {
+                    problems: 1,
+                    stopped: false
+                })
+            ),
             "{said:?}"
         );
         assert!(said.iter().any(|l| l.contains("gone was not scanned")));
@@ -600,6 +731,40 @@ mod tests {
         run(req.clone(), "scanning");
         let (said, _) = run(req, "the next round starts");
         assert!(said[0].starts_with("scanning"), "{said:?}");
+    }
+
+    #[test]
+    fn one_round_that_is_stopped_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        // Many small folders, so that the stop comes before the end.
+        for i in 0..2000 {
+            std::fs::create_dir(tmp.path().join(format!("Media/{i}"))).unwrap();
+        }
+        req.scans.truncate(1);
+        let (said, end) = run(req, "scanning");
+        assert!(
+            matches!(end, Some(ServiceEffect::Ended { stopped: true, .. })),
+            "{said:?} {end:?}"
+        );
+        assert!(!tmp.path().join("data/report").exists());
+    }
+
+    // A full disk must not end the service: whoever starts it again would only start the round
+    // again, day and night. Here the database is a folder.
+    #[test]
+    fn a_database_that_cannot_be_used_is_trouble_and_not_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.once = false;
+        std::fs::create_dir_all(&req.db).unwrap();
+        let (said, end) = run(req, "the next round starts");
+        assert!(
+            matches!(end, Some(ServiceEffect::Ended { problems: 1.., .. })),
+            "{said:?} {end:?}"
+        );
+        let begun = said.iter().filter(|l| l.contains("scanning"));
+        assert!(begun.count() <= 3, "each folder once: {said:?}");
     }
 
     // A first scan may take days: no second one starts meanwhile, from anywhere.

@@ -8,8 +8,11 @@ fn main() {
         println!("cargo:rerun-if-changed={file}");
     }
     println!("cargo:rerun-if-env-changed=RELEASE_VERSION");
+    // An empty value counts as not set, as in the agent's.
     let version = std::env::var("RELEASE_VERSION")
-        .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").expect("cargo sets it"));
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("cargo sets it"));
     println!("cargo:rustc-env=APP_VERSION={version}");
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
         resources(&version);

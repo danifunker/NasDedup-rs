@@ -350,7 +350,7 @@ pub fn mount_roots() -> Vec<PathBuf> {
         // Disks and shares; the rest is proc, tmpfs and the like.
         .filter(|m| m.source.starts_with('/') || m.source.contains(":/"))
         .map(|m| m.mount_point)
-        // Docker mounts single files (/etc/hosts), which are on the NAS's volume but not a part of it.
+        // Docker mounts single files (/etc/hosts), which no share of the volume is.
         .filter(|p| p.is_dir())
         .collect()
 }

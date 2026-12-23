@@ -14,7 +14,7 @@ use nasdedup_core::platform::LocalTime;
 use crate::table::format_size;
 use crate::{DuplicateReport, Failure, ItemKind, ReferenceReport, Role, VolumeState, VolumeStatus};
 
-/// Items in the page. The CSV has them all.
+/// Items in the page. The CSV has the rest.
 const ITEMS_SHOWN: usize = 500;
 
 /// Copies named per item in the page.
@@ -34,16 +34,23 @@ pub(crate) struct Report<'a> {
 pub(crate) fn write(folder: &Path, report: &Report<'_>) -> Result<(), Failure> {
     let failed = |e: &std::io::Error, path: &Path| Failure::from_io(e, &path.display().to_string());
     std::fs::create_dir_all(folder).map_err(|e| failed(&e, folder))?;
-    for (name, text) in [
-        ("report.html", page(report)),
-        ("duplicates.csv", csv(report.duplicates)),
-    ] {
+    let put = |name: &str, text: String| {
         let path = folder.join(name);
         let new = folder.join(format!("{name}.new"));
         std::fs::write(&new, text).map_err(|e| failed(&e, &new))?;
-        std::fs::rename(&new, &path).map_err(|e| failed(&e, &path))?;
+        std::fs::rename(&new, &path).map_err(|e| failed(&e, &path))
+    };
+    // Both are tried: the table may be open in a spreadsheet, which locks it on Windows.
+    let page = put("report.html", page(report));
+    put("duplicates.csv", csv(report.duplicates)).and(page)
+}
+
+/// What an estimate says: its low and its high figure.
+fn range(low: u64, high: u64) -> String {
+    match low == high {
+        true => format_size(high),
+        false => format!("{} to {}", format_size(low), format_size(high)),
     }
-    Ok(())
 }
 
 fn escape(text: &str) -> String {
@@ -92,19 +99,22 @@ fn page(r: &Report<'_>) -> String {
          <tr><td>Files with the size of another one, not compared yet</td>\
          <td class=\"n\">{}</td></tr></table>\
          <p class=\"soft\">One copy stays on every disk in these figures. Snapshots and the \
-         recycle bin can hold on to space after a file is removed.</p>",
-        format_size(d.high),
-        format_size(d.likely),
+         recycle bin can hold on to space after a file is removed. How the figures are made: \
+         {}.</p>",
+        range(d.low, d.high),
+        range(0, d.likely),
         format_size(d.other_volumes + d.likely_other_volumes),
         format_size(d.unconfirmed_bytes),
         d.unconfirmed_files,
-        d.not_compared_files
+        d.not_compared_files,
+        escape(d.method)
     );
     if d.items.is_empty() {
         o.push_str("<p>No copies were found.</p>\n");
     } else {
         o.push_str(
-            "<table><tr><th>Extra</th><th>What</th><th>Where (the first one stays)</th></tr>\n",
+            "<table><tr><th>Extra</th><th>On another disk</th><th>What</th>\
+             <th>Where (the first one stays)</th></tr>\n",
         );
     }
     for i in d.items.iter().take(ITEMS_SHOWN) {
@@ -115,8 +125,10 @@ fn page(r: &Report<'_>) -> String {
         let sure = if i.confirmed { "" } else { ", likely" };
         let _ = write!(
             o,
-            "<tr><td class=\"n\">{}</td><td>{what}{sure}</td><td class=\"path\">",
-            format_size(i.high)
+            "<tr><td class=\"n\">{}</td><td class=\"n\">{}</td><td>{what}{sure}</td>\
+             <td class=\"path\">",
+            range(i.low, i.high),
+            format_size(i.other_volumes)
         );
         for (n, c) in i.paths.iter().take(COPIES_SHOWN).enumerate() {
             let line = if n > 0 { "<br>" } else { "" };
@@ -182,12 +194,15 @@ fn page(r: &Report<'_>) -> String {
 fn csv(d: &DuplicateReport) -> String {
     let field = |text: &str| format!("\"{}\"", text.replace('"', "\"\""));
     // The mark tells Excel that the text is UTF-8.
-    let mut o = String::from("\u{feff}group,kind,certain,role,volume,path,bytes,files\r\n");
+    let mut o = String::from(
+        "\u{feff}group,kind,certain,role,volume,path,bytes,files,\
+         copies,frees_at_least,frees_at_most,on_other_disks\r\n",
+    );
     for (group, i) in d.items.iter().enumerate() {
         for c in &i.paths {
             let _ = write!(
                 o,
-                "{},{},{},{},{},{},{},{}\r\n",
+                "{},{},{},{},{},{},{},{},{},{},{},{}\r\n",
                 group + 1,
                 match i.kind {
                     ItemKind::Folder => "folder",
@@ -202,7 +217,11 @@ fn csv(d: &DuplicateReport) -> String {
                 field(&c.volume_id),
                 field(&format!("/{}", c.path)),
                 i.bytes,
-                i.files
+                i.files,
+                i.copies,
+                i.low,
+                i.high,
+                i.other_volumes
             );
         }
     }
@@ -238,6 +257,26 @@ mod tests {
         }
     }
 
+    // Every estimate has a low and a high figure and says how it was made.
+    #[test]
+    fn the_figures_come_with_their_range_and_method() {
+        let mut duplicates = report("a");
+        (duplicates.low, duplicates.high) = (1 << 20, 3 << 20);
+        duplicates.method = "by hand & eye";
+        duplicates.items[0].other_volumes = 7 << 20;
+        let html = page(&Report {
+            at: LocalTime::default(),
+            log: &[],
+            volumes: &[],
+            duplicates: &duplicates,
+            reference: &ReferenceReport::default(),
+        });
+        let both = format!("{} to {}", format_size(1 << 20), format_size(3 << 20));
+        assert!(html.contains(&both), "{html}");
+        assert!(html.contains("by hand &amp; eye"));
+        assert!(html.contains(&format_size(7 << 20)));
+    }
+
     #[test]
     fn names_from_a_disk_are_text_and_nothing_else() {
         let duplicates = report("=cmd|<script>alert(\"1\")</script>");
@@ -252,7 +291,8 @@ mod tests {
         assert!(html.contains("/=cmd|&lt;script&gt;alert(&quot;1&quot;)"));
         let csv = csv(&duplicates);
         let line = csv.lines().nth(2).unwrap();
-        let want = "1,file,likely,extra,\"v\",\"/=cmd|<script>alert(\"\"1\"\")</script>\",5,1";
+        let want =
+            "1,file,likely,extra,\"v\",\"/=cmd|<script>alert(\"\"1\"\")</script>\",5,1,2,0,5,0";
         assert_eq!(line, want);
     }
 }
