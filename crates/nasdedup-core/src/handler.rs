@@ -11,7 +11,7 @@
 //! supported. What was listed before it is kept, with the error as a note.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -37,7 +37,8 @@ pub enum Confidence {
 pub struct EntryMeta {
     /// Its path inside the container, `/`-separated.
     pub path: String,
-    /// `file`, `dir`, `symlink` or `hardlink`.
+    /// `file`, `dir`, `symlink` or `hardlink`; in a disk image also `fork`, a Mac file's resource
+    /// fork, and `partition`, one that no driver could read.
     pub kind: &'static str,
     /// `None` when the container does not say, as for a plain compressed file.
     pub size: Option<u64>,
@@ -60,6 +61,13 @@ pub trait IndexCtx {
     /// Hand over a member's bytes, to be hashed and opened if a handler claims them. A read
     /// error becomes a note on the member and is not returned.
     fn emit_child_stream(&mut self, entry: EntryId, stream: &mut dyn Read) -> Result<()>;
+    /// The same for a source that writes a member out itself, as file system drivers do. `write`
+    /// is called once; an error of its own becomes a note on the member.
+    fn emit_child_written(
+        &mut self,
+        entry: EntryId,
+        write: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+    ) -> Result<()>;
     /// Whether the scan was cancelled; for a handler that waits on something else.
     fn cancelled(&self) -> bool;
     /// A temporary copy of the container under a path of its own, for a program or library that

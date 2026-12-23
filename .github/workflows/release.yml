@@ -60,8 +60,6 @@ jobs:
         run: bash scripts/check-boundaries.sh
       - name: Clippy (warnings denied)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Clippy with the opt-in features
-        run: cargo clippy -p nasdedup-agent --all-targets --locked --features rb-disk -- -D warnings
       - name: CLI reference matches the code
         run: cargo run --locked -p nasdedup-agent --example generate_cli_docs -- --check
 
@@ -107,9 +105,6 @@ jobs:
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
 
       # rusty-backup has hit MSVC build problems before; keep its pinned revision building here.
-      - name: Build with rusty-backup's crates (rb-disk)
-        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rb-disk
-
       # unrar is C++; a failure here is reported, not fatal, until milestone 3 decides its default.
       - name: Build with unrar (rar)
         continue-on-error: true
@@ -160,16 +155,11 @@ jobs:
           cargo build --workspace --locked --release --target aarch64-apple-darwin
           cargo build --workspace --locked --release --target x86_64-apple-darwin
 
-      - name: Build with rusty-backup's crates (rb-disk)
-        run: |
-          cargo build -p nasdedup-agent --locked --release --target aarch64-apple-darwin --features rb-disk
-          cargo build -p nasdedup-agent --locked --release --target x86_64-apple-darwin --features rb-disk
-
       - name: Build with unrar (rar)
         continue-on-error: true
         run: cargo build -p nasdedup-agent --locked --release --target aarch64-apple-darwin --features rar
 
-      # The rb-disk / rar steps above rebuilt the binary with extra features; rebuild the default set to ship.
+      # The rar step above rebuilt the binary with an extra feature; rebuild the default set to ship.
       - name: Join into one universal binary
         run: |
           cargo build --workspace --locked --release --target aarch64-apple-darwin
@@ -264,9 +254,6 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
-
-      - name: Build with rusty-backup's crates (rb-disk)
-        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rb-disk
 
       # unrar is C++, and musl-tools ships no C++ compiler: expected to fail on the musl legs for now.
       - name: Build with unrar (rar)

@@ -1152,7 +1152,7 @@ fn a_7z_is_decompressed_no_further_than_needed_and_within_the_limits() {
     let inner = zip_of(&[("deep.txt", b"deep")]);
     let mut fx = Fixture::new();
     // Blocks of their own: only the one with the inner archive is touched.
-    let files: [(&str, &[u8]); 3] = [("1.bin", &big), ("in.zip", &inner), ("2.bin", &big)];
+    let files: [(&str, &[u8]); 3] = [("1.dat", &big), ("in.zip", &inner), ("2.dat", &big)];
     fx.write("apart.7z", &seven(&files, false));
     // One block: what lies before the inner archive has to be decompressed.
     fx.write("solid.7z", &seven(&files, true));

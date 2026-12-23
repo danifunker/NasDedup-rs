@@ -14,9 +14,8 @@ found when it was first tried (2026-12-22, milestone 1).
   source to `../rusty-backup/crates/*`. The file is gitignored. While it is
   active `Cargo.lock` records path packages: do not commit that lockfile (CI
   runs `--locked` and would fail, which is the safety net).
-- The crates are behind the `rb-disk` feature of `nasdedup-handlers` (forwarded
-  by `nasdedup-agent`). It is off by default until milestone 4 uses it; CI
-  builds it on every target on every push.
+- The crates are behind the `rb-disk` feature of `nasdedup-handlers`, which is
+  on in every program since milestone 4 (2026-12-23).
 
 Bump the pin by changing `rev` on every rusty-backup line in the root
 `Cargo.toml` together, then `cargo update -p disk-core` and commit the lockfile.
@@ -91,11 +90,11 @@ crate is replaced when rusty-backup has one of its own.
 
 | Area | Done | Still to port (milestone 4) |
 | --- | --- | --- |
-| Sources | Raw image file, bytes in memory | VHD, VMDK, QCOW2, DMG, compressed raw, CHD (`source_reader.rs`, about 2,500 lines; CHD via the pure-Rust `chd` crate) |
-| Partition schemes | MBR with logical partitions, GPT, bare volume | APM, RDB, Sun, SGI, NeXT, BSD, Atari, X68000, LVM; 4Kn sectors; rusty-backup's fuller superfloppy rules |
-| Filesystems | FAT12/16/32, exFAT, NTFS | HFS, HFS+, MFS, ext, and the rest of the roughly 60 drivers, one table row each |
+| Sources | Raw image file, bytes in memory, a lent reader. CHD (the pure-Rust `chd` crate) and compressed raw are handlers of their own | VHD, VMDK, QCOW2, DMG (`source_reader.rs`) |
+| Partition schemes | MBR with logical partitions, GPT, APM, bare volume | RDB, Sun, SGI, NeXT, BSD, Atari, X68000, LVM; 4Kn sectors; rusty-backup's fuller superfloppy rules |
+| Filesystems | FAT12/16/32, exFAT, NTFS, HFS, HFS+, MFS, ext | The rest of the roughly 60 drivers, one table row each |
 | Unknown content | Returned as `Unparsed` with a reason | (complete) |
-| Forks and Mac codes | Carried in `VolumeEntry`; untested until an HFS driver is in | Test on real classic Mac images |
+| Forks and Mac codes | Forks are listed and hashed, checked on a real driver disk; the codes are carried in `VolumeEntry` | Store the codes |
 
 Two deliberate differences from rusty-backup: the MBR type byte is recorded
 but never used to pick a driver (detection is always by content), and an

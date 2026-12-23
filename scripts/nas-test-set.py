@@ -66,8 +66,9 @@ NOT COPIES
   HomePhotos/2022 Kittens                two shots of one scene, seconds apart
   Media/Movies                           three different films
 
-DAMAGED
-  Downloads/Discs/mixedmode-both.bin     its data track begins with zeros and holds no file system
+A WRONG CUE SHEET
+  Downloads/Discs/mixedmode-both.cue     says 2352 bytes a sector; the .bin is a plain ISO of 2048,
+                                         with sound after it
 
 TO RUN
   TinyCore-current.iso and FreeDOS/144m/x86BOOT.img start a PC or an emulator; the .wad files are for

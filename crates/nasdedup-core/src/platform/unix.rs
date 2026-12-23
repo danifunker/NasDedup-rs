@@ -570,11 +570,6 @@ mod tests {
     fn a_tmpfs_has_no_id() {
         assert_eq!(fs_uuid(Path::new("/dev/shm"), "tmpfs"), None);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn an_account_is_found_by_its_number() {

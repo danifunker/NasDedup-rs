@@ -53,7 +53,6 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Gap | Effect today | Milestone |
 | --- | --- | --- |
 | NTFS and FAT drives on macOS | macOS reports a UUID it derives itself, so such a drive has another ID on a Mac than on Windows or Linux | 2 |
-| Owner names in the NAS container | The container does not know the NAS's accounts, so owners stay numbers there unless `/etc/passwd` is mounted | 2 |
 | Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |
 | Files the system holds open | `pagefile.sys` and the like cannot be opened, so they are a problem in the scan's list and an item in its space report | 2 |
 | Building fills a small disk | `target` takes several GB for all targets. C: on the development PC filled up once; `cargo clean` frees it | - |
@@ -88,7 +87,9 @@ Full detail in [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md
 
 - The format crates (`disk-core`, `part-tables`, `dsk-*`, `fs-*`, `arc-mac`) are clean: no GUI, no C, and they build on all three Windows targets.
 - The dispatch ("open any image, list partitions, open a filesystem") is in rusty-backup's application, not in a crate. Rather than wait for that to change, it is being ported into `crates/nasdedup-imageopen` (`publish = false`), behind an API with no rusty-backup types in it, to be replaced by rusty-backup's own crate later.
-- The first slice works and is tested: raw images, MBR / GPT / bare volumes, FAT, exFAT and NTFS, with anything else returned as unparsed. The rest (container formats, the other partition schemes, about 60 more filesystem drivers) is milestone 4.
+- Works and is tested: raw images; MBR, GPT, Apple's map and bare volumes; FAT, exFAT, NTFS, HFS, HFS+, MFS and ext; anything else is returned as unparsed. The rest (VHD, VMDK, QCOW2, DMG, the other partition schemes and file systems) is milestone 4.
+- A cue sheet is not read: a `.bin` is told apart by its sectors, so two sound tracks after each other are one. An image is only looked at under the names in the built-in rules.
+- The web pages do not show yet what is inside an image or archive; `nasdedup-hub show contents FILE` does.
 - **The cost of this choice:** the port has to be kept in step with rusty-backup by hand each time the pin moves, and the probe order matters. The risk is drift, not build trouble.
 - The checkout is on an unpushed branch (`totalimage-gap-audit`, 19 or more commits ahead of `origin/main`, with uncommitted edits, and being worked on during this session). The pin is `origin/main` at `ddd6c98f`, so drivers added on that branch are out of reach until it is pushed.
 

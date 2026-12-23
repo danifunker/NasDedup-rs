@@ -8,9 +8,8 @@ authors.workspace = true
 description = "Built-in content handlers for NasDedup, each behind a cargo feature"
 
 [features]
-# Everything that builds on every target. `rar` and `rb-disk` are opt-in until
-# milestone 3 / 4 use them; CI builds both on every target from day one.
-default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"]
+# Everything that builds on every target. `rar` is opt-in; CI builds it where it can.
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab", "chd", "disc", "rb-disk"]
 # flate2 on its pure-Rust backend (miniz_oxide): no C zlib to cross-compile.
 gzip = ["dep:flate2"]
 # bzip2 0.6 defaults to the pure-Rust libbz2-rs-sys.
@@ -27,6 +26,10 @@ tar = ["dep:tar"]
 sevenz = ["dep:sevenz-rust2"]
 lha = ["dep:delharc"]
 cab = ["dep:cab"]
+# Pure Rust.
+chd = ["dep:chd"]
+# ISO 9660 and raw sectors, read by this crate itself.
+disc = []
 # unrar (C++, RAR licence: read-only use is permitted). RAR files are listed without it;
 # this only proves that it builds, for reading compressed members later.
 rar = ["dep:unrar"]
@@ -37,7 +40,7 @@ rb-disk = ["dep:nasdedup-imageopen"]
 [[test]]
 name = "isolation"
 harness = false
-required-features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"]
+required-features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab", "chd", "disc", "rb-disk"]
 
 [lints]
 workspace = true
@@ -47,6 +50,10 @@ workspace = true
 sevenz-rust2 = { version = "0.20", default-features = false, features = ["compress"] }
 rusqlite.workspace = true
 tempfile.workspace = true
+# To make the images the tests read.
+disk-core = { workspace = true, features = ["fs"] }
+fs-mac.workspace = true
+fs-pc.workspace = true
 
 [dependencies]
 nasdedup-core.workspace = true
@@ -61,6 +68,7 @@ liblzma = { version = "0.4", optional = true }
 zstd = { version = "0.14", optional = true }
 unrar = { version = "0.5", optional = true }
 zip = { version = "7.3", optional = true, default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz"] }
+chd = { version = "0.4", optional = true }
 delharc = { version = "0.6", optional = true }
 cab = { version = "0.6", optional = true }
 tar = { version = "0.4", optional = true, default-features = false }

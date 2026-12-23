@@ -42,6 +42,8 @@ tempfile = "3"
 disk-core = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false }
 part-tables = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
 fs-pc = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-mac = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["hfs", "hfsplus", "mfs", "forks"] }
+fs-unix = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["ext"] }
 
 # The write ban's list is in clippy.toml; the crates that touch scanned files deny it in lib.rs.
 [workspace.lints.clippy]

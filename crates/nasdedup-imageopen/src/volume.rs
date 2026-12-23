@@ -16,7 +16,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use anyhow::{anyhow, Result};
 use disk_core::entry::{EntryType, FileEntry};
 use disk_core::filesystem::{Filesystem, FilesystemError};
+use fs_mac::{hfs, hfsplus, mfs};
 use fs_pc::{exfat, fat, ntfs};
+use fs_unix::ext;
 
 use crate::partition::Partition;
 use crate::source::{ImageSource, ReadSeek};
@@ -25,7 +27,8 @@ use crate::source::{ImageSource, ReadSeek};
 const MAX_DEPTH: usize = 256;
 
 type Probe = fn(&mut dyn ReadSeek, u64, &[u8; 512]) -> bool;
-type Open = fn(Box<dyn ReadSeek>, u64) -> Result<Box<dyn Filesystem>, FilesystemError>;
+type Open =
+    for<'a> fn(Box<dyn ReadSeek + 'a>, u64) -> Result<Box<dyn Filesystem + 'a>, FilesystemError>;
 
 struct Driver {
     name: &'static str,
@@ -54,11 +57,47 @@ const DRIVERS: &[Driver] = &[
         },
         open: |r, off| Ok(Box::new(fat::FatFilesystem::open(r, off)?)),
     },
+    // An HFS volume that only wraps an HFS+ one is opened as that.
+    Driver {
+        name: "hfsplus",
+        probe: |r, off, _| {
+            let mark = bytes_at::<128>(r, off + 1024);
+            matches!(&mark[..2], b"H+" | b"HX") || (&mark[..2] == b"BD" && &mark[124..126] == b"H+")
+        },
+        open: |r, off| Ok(Box::new(hfsplus::HfsPlusFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "hfs",
+        probe: |r, off, _| &bytes_at::<2>(r, off + 1024) == b"BD",
+        open: |r, off| Ok(Box::new(hfs::HfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "mfs",
+        probe: |r, off, _| bytes_at::<2>(r, off + 1024) == [0xD2, 0xD7],
+        open: |r, off| Ok(Box::new(mfs::MfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "ext",
+        probe: |r, off, _| bytes_at::<2>(r, off + 1024 + 56) == [0x53, 0xEF],
+        open: |r, off| Ok(Box::new(ext::ExtFilesystem::open(r, off)?)),
+    },
 ];
 
+/// Zeros where the image has no such place.
+fn bytes_at<const N: usize>(r: &mut dyn ReadSeek, at: u64) -> [u8; N] {
+    let mut out = [0; N];
+    let read = r
+        .seek(SeekFrom::Start(at))
+        .and_then(|_| r.read_exact(&mut out));
+    match read {
+        Ok(()) => out,
+        Err(_) => [0; N],
+    }
+}
+
 /// What opening a partition produced.
-pub enum Opened {
-    Volume(Volume),
+pub enum Opened<'a> {
+    Volume(Volume<'a>),
     /// No driver could read it. Keep its raw hash; never compare it by file contents.
     Unparsed {
         reason: String,
@@ -92,14 +131,21 @@ pub struct VolumeEntry {
 }
 
 /// An opened filesystem.
-pub struct Volume {
-    fs: Box<dyn Filesystem>,
+pub struct Volume<'a> {
+    fs: Box<dyn Filesystem + 'a>,
     driver: &'static str,
 }
 
 /// Detect and open the filesystem on one partition of an image.
-pub fn open_volume(src: &dyn ImageSource, partition: &Partition) -> Result<Opened> {
-    let mut reader = src.open()?;
+pub fn open_volume(src: &dyn ImageSource, partition: &Partition) -> Result<Opened<'static>> {
+    open_volume_in(src.open()?, partition)
+}
+
+/// The same on a reader of the whole image.
+pub fn open_volume_in<'a>(
+    mut reader: Box<dyn ReadSeek + 'a>,
+    partition: &Partition,
+) -> Result<Opened<'a>> {
     let mut sector0 = [0u8; 512];
     let readable = reader
         .seek(SeekFrom::Start(partition.offset))
@@ -129,7 +175,7 @@ pub fn open_volume(src: &dyn ImageSource, partition: &Partition) -> Result<Opene
     }
 }
 
-impl Volume {
+impl Volume<'_> {
     /// The driver that opened it: `fat`, `ntfs`, `exfat`.
     pub fn driver(&self) -> &'static str {
         self.driver
@@ -178,10 +224,12 @@ impl Volume {
                 if child.name == "." || child.name == ".." {
                     continue;
                 }
+                // A Mac name may hold a slash, which macOS itself shows as a colon.
+                let name = child.name.replace('/', ":");
                 let path = if dir_path.is_empty() {
-                    child.name.clone()
+                    name
                 } else {
-                    format!("{dir_path}/{}", child.name)
+                    format!("{dir_path}/{name}")
                 };
                 let kind = match child.entry_type {
                     EntryType::File => EntryKind::File,

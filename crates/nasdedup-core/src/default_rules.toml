@@ -23,6 +23,9 @@ contents = [
     "**/*.{7z,rar,lha,lzh,cab}",
     "**/*.{tar,tgz,tbz,tbz2,txz,tzst}",
     "**/*.{gz,bz2,xz,zst}",
+    # Discs and disks. A .bin that is no disc is looked at and left alone.
+    "**/*.{iso,bin,chd}",
+    "**/*.{img,ima,dsk,hda,hdf,hds,hfs,hfv,image,raw,dd,vfd}",
 ]
 
 # What opening archives may cost. An archive that passes a limit is listed as far as it got.

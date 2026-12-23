@@ -63,7 +63,7 @@ Built and tested by `.github/workflows/release.yml` on every push.
 | Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
 | NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate`, and `docker/compose.yml` on a made-up volume | `ghcr.io/danifunker/nasdedup-hub`, from main |
 
-Every leg also builds `--features rb-disk` (must pass) and `--features rar` (may fail; the result is the data).
+Every leg also builds `--features rar` (may fail; the result is the data).
 
 ---
 
@@ -142,7 +142,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Brief acceptance checks**
 
-- [ ] The same disk image as raw, CHD and zipped raw is recognised as one image. *(Four hashes: raw container, decoded image, each partition, every file.)*
+- [x] The same disk image as raw, CHD and zipped raw is recognised as one image. *(A CHD is an archive with the image as its one member, so all forms lead to one content hash and one listing: `images::a_mac_disk_is_the_same_raw_as_a_chd_and_zipped`, `a_disc_is_the_same_as_an_iso_a_bin_and_a_chd`; also real CHDs made by chdman. A partition gets a hash of its own only when nothing can read it)*
 - [ ] Ten identical copies store one member listing.
 
 **Milestone checks**
@@ -150,10 +150,10 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [x] The rusty-backup decision is made: the routing is ported into the private `nasdedup-imageopen` crate, to be replaced by rusty-backup's own crate later ([rusty-backup-dependency.md](rusty-backup-dependency.md)). First slice done: raw images, MBR / GPT / bare volumes, FAT / exFAT / NTFS, unparsed for the rest.
 - [ ] `nasdedup-imageopen` completed: container formats (VHD, VMDK, QCOW2, DMG, compressed raw, CHD), the remaining partition schemes (APM, RDB and the workstation labels), and the remaining filesystem drivers, HFS / HFS+ / ext first.
 - [ ] The pinned revision builds on all three Windows targets in CI. *(Builds locally on all three.)*
-- [ ] `rb-disk` handler: container, partition map, each partition, each filesystem, each file with data fork, resource fork, type and creator codes.
+- [ ] `rb-disk` handler: container, partition map, each partition, each filesystem, each file with data fork, resource fork, type and creator codes. *(Built for MBR, GPT, Apple's map and bare volumes, with FAT, exFAT, NTFS, HFS, HFS+, MFS and ext; in every build. Type and creator codes are read and not stored yet)*
 - [ ] Boot blocks and partition-map area hashed separately.
-- [ ] A partition no filesystem crate can parse is stored as `unparsed` with its raw hash, and is never called a duplicate on file contents.
-- [ ] Optical images (ISO, BIN/CUE, CHD): every filesystem on a hybrid disc.
+- [x] A partition no filesystem crate can parse is stored as `unparsed` with its raw hash, and is never called a duplicate on file contents. *(A member of the kind `partition`)*
+- [ ] Optical images (ISO, BIN/CUE, CHD): every filesystem on a hybrid disc. *(ISO 9660 with Rock Ridge and Joliet, raw BIN and CHD are read. Not yet: UDF, the Mac side of a hybrid disc, GD-ROM)*
 - [ ] Classic Mac archives through `arc-mac` (StuffIt, BinHex, Compact Pro).
 
 ## Milestone 5 - hub, pairing, sync, and agent / hub roles
@@ -193,6 +193,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [ ] Per file on a computer: verified copy on the NAS, copy only on another computer, duplicated within this machine, or the only copy anywhere; reclaimable bytes per machine, volume, user and folder.
 - [x] NAS duplicates within and across the shares; whole duplicated folder trees reported as one item. *(Shares of one server with the same capacity count as one disk, and a file reached through two shares as one file: `duplicates::shares_of_one_server_are_one_disk`, `a_share_inside_another_share_makes_no_duplicates`)*
 - [ ] Similarity classes (Identical, Equivalent, Superset or superseded, Similar, Unrelated) from file coverage per partition, with the volatile-file rules.
+- [ ] **Siblings** (asked for on 2026-12-23): files that are alike and not the same, shown together with what differs and never counted as copies. Pictures by a perceptual hash; video by length and the hashes of frames, so that a 480p and a 1080p version meet; disks and discs by the files they share, naming the ones that differ, which needs only what milestone 4 stores. Cases are in NASTest: two trailers in two sizes each, two photos of one scene, smaller copies of photos.
 - [ ] Bottom-k sketches of member sets for candidate search; families with a suggested best copy.
 - [ ] Downloads, intentional duplicates, large files and growth, rebuildable data.
 - [ ] Every figure carries a low and high estimate and its method.

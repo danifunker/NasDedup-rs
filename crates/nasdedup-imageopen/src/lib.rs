@@ -16,11 +16,12 @@
 //!
 //! # What it covers today
 //!
-//! - Sources: a raw image file, or bytes in memory. Container formats (VHD,
-//!   VMDK, QCOW2, DMG, CHD, compressed raw) are not decoded yet.
-//! - Partition schemes: MBR (with logical partitions), GPT, and a bare volume.
+//! - Sources: a raw image file, bytes in memory, or a reader that is lent. Container
+//!   formats (VHD, VMDK, QCOW2, DMG) are not decoded yet; CHD and compressed raw images
+//!   are archives with the image inside, to `nasdedup-handlers`.
+//! - Partition schemes: MBR (with logical partitions), GPT, Apple's map, and a bare volume.
 //!   512-byte sectors are assumed.
-//! - Filesystems: FAT12/16/32, exFAT, NTFS. Anything else comes back as
+//! - Filesystems: FAT12/16/32, exFAT, NTFS, HFS, HFS+, MFS, ext2/3/4. Anything else comes back as
 //!   [`Opened::Unparsed`], which is what the brief asks for: such a partition is
 //!   stored with its raw hash and never called a duplicate on file contents.
 //!
@@ -35,9 +36,11 @@ mod partition;
 mod source;
 mod volume;
 
-pub use partition::{read_partition_map, Partition, PartitionMap, Scheme};
-pub use source::{FileSource, ImageSource, MemSource, ReadSeek};
-pub use volume::{open_volume, EntryKind, Opened, Volume, VolumeEntry};
+pub use partition::{
+    looks_like, read_partition_map, read_partition_map_in, Mark, Partition, PartitionMap, Scheme,
+};
+pub use source::{borrow, FileSource, ImageSource, MemSource, ReadSeek};
+pub use volume::{open_volume, open_volume_in, EntryKind, Opened, Volume, VolumeEntry};
 
 /// Sector size assumed for partition tables. 4Kn images are not handled yet.
 pub const SECTOR: u64 = 512;

@@ -18,4 +18,6 @@ anyhow.workspace = true
 disk-core = { workspace = true, features = ["fs"] }
 part-tables.workspace = true
 fs-pc.workspace = true
+fs-mac.workspace = true
+fs-unix.workspace = true
 

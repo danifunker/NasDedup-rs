@@ -1,8 +1,8 @@
 //! Built-in content handlers, each behind a cargo feature so a target that
 //! cannot build one C dependency still gets the rest.
 //!
-//! [`registry`] is every archive handler this build has. Disk images join in
-//! milestone 4. A handler sees an open reader and never a path; limits,
+//! [`registry`] is every handler this build has, for archives, discs and disk
+//! images. A handler sees an open reader and never a path; limits,
 //! hashing and archives inside archives are `nasdedup-core`'s `contents` module.
 
 // The write ban (clippy.toml): a handler is given a reader and opens nothing itself.
@@ -30,6 +30,12 @@ mod archive_tar;
 mod archive_zip;
 pub mod codec;
 mod external;
+#[cfg(feature = "chd")]
+mod image_chd;
+#[cfg(feature = "disc")]
+mod image_disc;
+#[cfg(feature = "rb-disk")]
+mod image_disk;
 
 /// Every archive handler in this build, then the outside programs the rules name.
 pub fn registry(externals: &[ExternalDef]) -> Registry {
@@ -43,11 +49,20 @@ pub fn registry(externals: &[ExternalDef]) -> Registry {
         Arc::new(archive_cab::Cab),
         #[cfg(feature = "lha")]
         Arc::new(archive_lha::Lha),
+        #[cfg(feature = "chd")]
+        Arc::new(image_chd::Chd),
+        #[cfg(feature = "disc")]
+        Arc::new(image_disc::Iso),
+        #[cfg(feature = "disc")]
+        Arc::new(image_disc::RawSectors),
         // After the others: a tar is known by a checksum, not by a mark of its own.
         #[cfg(feature = "tar")]
         Arc::new(archive_tar::Compressed),
         #[cfg(feature = "tar")]
         Arc::new(archive_tar::Tar),
+        // Last: a boot sector is little to go by.
+        #[cfg(feature = "rb-disk")]
+        Arc::new(image_disk::Disk),
     ];
     for def in externals {
         if let Some(program) = external::External::new(def) {
@@ -119,10 +134,6 @@ fn clean_path(path: &str) -> String {
     path.trim_start_matches("./").trim_matches('/').to_string()
 }
 
-/// Disk images, through the one crate that knows rusty-backup's types.
-#[cfg(feature = "rb-disk")]
-pub use nasdedup_imageopen as imageopen;
-
 /// A Windows file time (100 ns since 1601) as Unix nanoseconds.
 fn from_filetime(ticks: u64) -> i64 {
     const EPOCH_DIFF: i64 = 116_444_736_000_000_000;
@@ -142,6 +153,8 @@ pub fn compiled_features() -> Vec<&'static str> {
         ("7z", cfg!(feature = "sevenz")),
         ("lha", cfg!(feature = "lha")),
         ("cab", cfg!(feature = "cab")),
+        ("chd", cfg!(feature = "chd")),
+        ("disc", cfg!(feature = "disc")),
         ("rar-list", true),
         ("rar", cfg!(feature = "rar")),
         ("rb-disk", cfg!(feature = "rb-disk")),

@@ -38,7 +38,6 @@ cargo clippy --workspace --all-targets -- -D warnings   # Lint, warnings denied
 python scripts/sample-nas.py         # Run the hub on a small made-up NAS and check what it finds (--full reads everything)
 python scripts/nas-test-set.py       # Download and build NASTest/, about 1 GB of real files in every format (needs ffmpeg, rb-cli, chdman)
 bash scripts/check-boundaries.sh     # Layer rules: shell -> controller -> core
-cargo build -p nasdedup-agent --features rb-disk     # Also link rusty-backup's crates
 cargo build -p nasdedup-agent --features rar         # Also build unrar (C++)
 cargo run -p nasdedup-agent --example generate_cli_docs   # Regenerate docs/cli-reference.md
 ```
@@ -55,7 +54,7 @@ The rusty-backup crates are a pinned git revision in the root `Cargo.toml`. To b
 ### CI/CD Pipeline
 - GitHub Actions workflow: `.github/workflows/release.yml`. Every target builds and tests on every push, from the first commit, because the C dependencies are the likeliest thing to break on one platform.
 - Windows: `x86_64`, `i686` and `aarch64` `-pc-windows-msvc`. macOS: `aarch64` and `x86_64`, joined into one universal binary with `lipo`. Linux: `x86_64` and `aarch64`, gnu and musl. Hub: a `linux/amd64` Docker image, run with `docker/compose.yml` and, on main, published as `ghcr.io/danifunker/nasdedup-hub`.
-- Each leg also builds `--features rb-disk` (must pass) and `--features rar` (allowed to fail, reported).
+- Each leg also builds `--features rar` (allowed to fail, reported).
 - A push that touches only `docs/` or `.md` files runs nothing.
 - Runners are pinned (`ubuntu-24.04`, never `ubuntu-latest`), as in rusty-backup: the label decides the glibc floor of the gnu binaries.
 - Installers (`.pkg`, `.deb`, `.rpm`, MSI) and the release job arrive in milestone 8; the `cargo-deb` / `cargo-generate-rpm` metadata is already in `crates/nasdedup-agent/Cargo.toml`.
@@ -87,7 +86,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `opener.rs` - the scanner's side: hands files to helpers, checks and stores the listings. A handler whose `streams()` is true is fed from the read that hashes the file; the hash is always made here, never by the helper.
 - **`nasdedup-controller`** - one controller per task (`scan`, `show`, `volumes`), and `app`, the desktop app's pages and commands over all three: actions in, effects out, slow work in a `job::Job`. No clap, no toolkit, no printing.
   `service.rs` runs scans on a schedule (`nasdedup service`, and `nasdedup-hub serve`, which is what `docker/compose.yml` runs) and `report.rs` writes what it found. Whatever fills a database takes `db::WorkLock` first, so only one scan or comparison runs into it.
-- **`nasdedup-handlers`** - built-in handlers, each behind a cargo feature. Today: ZIP, tar (plain or compressed), single compressed files, 7z, RAR (listing only), LHA and CAB, then `external.rs` for programs the rules name, over the stream codecs (`gzip`, `bzip2`, `xz`, `zstd`), plus the opt-in `rar` feature (only proves unrar builds) and `rb-disk`, which pulls in `nasdedup-imageopen`.
+- **`nasdedup-handlers`** - built-in handlers, each behind a cargo feature. Today: ZIP, tar (plain or compressed), single compressed files, 7z, RAR (listing only), LHA, CAB, CHD, ISO 9660 and raw disc sectors, and disk images through `nasdedup-imageopen` (`rb-disk`), then `external.rs` for programs the rules name, over the stream codecs (`gzip`, `bzip2`, `xz`, `zstd`), plus the opt-in `rar` feature (only proves unrar builds) and `rb-disk`, which pulls in `nasdedup-imageopen`.
 - **`nasdedup-imageopen`** - open a disk image, list its partitions, open a filesystem, walk its files. A **private stand-in** (`publish = false`) for routing that today lives in rusty-backup's application; it is replaced when rusty-backup has a crate for it. It is the only crate allowed to name a rusty-backup type, and none may appear in its public API. `volume.rs` holds the driver table; adding a filesystem is one row, in rusty-backup's probe order. See [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md).
 - **`nasdedup-agent`** - the `nasdedup` binary: CLI now, launchd / systemd / Windows service later. `src/cli/` mirrors `rb-cli`: `mod.rs` (the `Cli` and `Command` enums), `verbs/` (one module per verb), `output.rs` (the JSON envelope), `exit.rs` (the exit-code table), `logging.rs` (global flags).
 - **`nasdedup-win32`** - the native Windows app (`nasdedup-app.exe`): a view over `nasdedup_controller::app`, using the `windows` crate. A stub elsewhere. It decides nothing: a label, key, column or enabled state belongs in `app.rs`, so the macOS (AppKit) and Linux (GTK 4) apps get it too. `NASDEDUP_THEME=dark` or `light` overrides the system's.

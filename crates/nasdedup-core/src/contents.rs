@@ -367,7 +367,138 @@ impl Spill<'_> {
     }
 }
 
-impl Ctx<'_, '_> {
+/// A member's bytes on their way through: hashed, and copied if a handler claims them.
+struct Intake<'a> {
+    sha: Sha256,
+    crc: crc32fast::Hasher,
+    total: u64,
+    nested: Option<(Spill<'a>, &'a dyn Handler)>,
+}
+
+impl Intake<'_> {
+    fn new() -> Self {
+        Intake {
+            sha: Sha256::new(),
+            crc: crc32fast::Hasher::new(),
+            total: 0,
+            nested: None,
+        }
+    }
+}
+
+/// Where a source writes a member to. Passes it on in pieces of [`SNIFF_LEN`], the first of
+/// which is what handlers know their files by.
+struct Sink<'c, 'o, 'a> {
+    ctx: &'c mut Ctx<'o, 'a>,
+    entry: EntryId,
+    intake: Intake<'a>,
+    buf: Vec<u8>,
+    /// Why nothing more is taken.
+    stop: Option<anyhow::Error>,
+}
+
+impl Sink<'_, '_, '_> {
+    fn pass_on(&mut self) -> std::io::Result<()> {
+        let taken = self.ctx.take_in(self.entry, &mut self.intake, &self.buf);
+        self.buf.clear();
+        taken.map_err(|e| {
+            self.stop = Some(e);
+            std::io::Error::other("stopped")
+        })
+    }
+}
+
+impl Write for Sink<'_, '_, '_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = data.len().min(SNIFF_LEN - self.buf.len());
+        self.buf.extend_from_slice(&data[..n]);
+        if self.buf.len() == SNIFF_LEN {
+            self.pass_on()?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> Ctx<'_, 'a> {
+    /// A member whose bytes did not all come.
+    fn unread(&mut self, entry: EntryId, e: &std::io::Error) -> Result<()> {
+        // Cancelled reads fail too, and are not the member's fault.
+        self.spend(0)?;
+        self.note_entry(entry, &format!("could not be read: {e}"));
+        Ok(())
+    }
+
+    fn take_in(&mut self, entry: EntryId, intake: &mut Intake<'a>, data: &[u8]) -> Result<()> {
+        let EntryId(i) = entry;
+        let (engine, host) = (self.engine, self.engine.host);
+        if intake.total == 0 {
+            self.members[i].detected_type = hash::sniff(data);
+            let path = self.members[i].meta.path.clone();
+            if let Some(handler) = engine.registry.claim(data, &path) {
+                if self.depth + 1 >= engine.limits.depth {
+                    self.note_entry(entry, "not opened: nested too deeply");
+                } else if !host.has_scratch() {
+                    self.note_entry(entry, "not opened: there is no scratch folder");
+                } else {
+                    let spill = Spill {
+                        host,
+                        depth: self.depth,
+                        memory: Vec::new(),
+                        file: None,
+                        bytes: 0,
+                    };
+                    intake.nested = Some((spill, handler.as_ref()));
+                }
+            }
+        }
+        self.spend(data.len() as u64)?;
+        intake.sha.update(data);
+        intake.crc.update(data);
+        intake.total += data.len() as u64;
+        if let Some((spill, _)) = &mut intake.nested {
+            if let Err(why) = spill.write(data) {
+                intake.nested = None;
+                self.note_entry(entry, why);
+            }
+        }
+        Ok(())
+    }
+
+    fn all_in(&mut self, entry: EntryId, intake: Intake<'a>) -> Result<()> {
+        let EntryId(i) = entry;
+        let total = intake.total;
+        if let Some(stated) = self.members[i].meta.size.filter(|stated| total < *stated) {
+            // What came is part of a file: its hash would be that of nothing on any disk.
+            let note = format!("cut short: {total} of {stated} bytes are there");
+            self.note_entry(entry, &note);
+            return Ok(());
+        }
+        let hash: Hash = intake.sha.finalize().into();
+        let crc = intake.crc.finalize();
+        let member = &mut self.members[i];
+        member.content = Some(hash);
+        member.crc32 = Some(crc);
+        if member.meta.crc32.is_some_and(|stored| stored != crc) {
+            self.note_entry(entry, "its checksum does not match");
+        }
+        // When the header lied, what came out is what counts.
+        let stated = self.members[i].meta.size.replace(total);
+        if stated.is_some_and(|stated| stated != total) {
+            self.note_entry(entry, "its size was not the one stated");
+        }
+        if let Some((spill, handler)) = intake.nested {
+            self.open_nested(i, &hash, spill, handler);
+            if self.broken.is_some() {
+                return self.stop("the index could not be written");
+            }
+        }
+        Ok(())
+    }
+
     fn stop<T>(&mut self, why: &str) -> Result<T> {
         if !self.stopped {
             self.stopped = true;
@@ -452,83 +583,40 @@ impl IndexCtx for Ctx<'_, '_> {
     }
 
     fn emit_child_stream(&mut self, entry: EntryId, stream: &mut dyn Read) -> Result<()> {
-        let EntryId(i) = entry;
-        let (engine, host) = (self.engine, self.engine.host);
-        let (mut sha, mut crc) = (Sha256::new(), crc32fast::Hasher::new());
+        let mut intake = Intake::new();
         let mut buf = vec![0u8; SNIFF_LEN];
-        let mut total = 0u64;
-        let mut nested = None;
         loop {
             let n = match hash::read_full(&mut *stream, &mut buf) {
                 Ok(n) => n,
-                Err(e) => {
-                    // Cancelled reads fail too, and are not the member's fault.
-                    self.spend(0)?;
-                    self.note_entry(entry, &format!("could not be read: {e}"));
-                    return Ok(());
-                }
+                Err(e) => return self.unread(entry, &e),
             };
-            let data = &buf[..n];
-            if total == 0 {
-                self.members[i].detected_type = hash::sniff(data);
-                let path = self.members[i].meta.path.clone();
-                if let Some(handler) = engine.registry.claim(data, &path) {
-                    if self.depth + 1 >= engine.limits.depth {
-                        self.note_entry(entry, "not opened: nested too deeply");
-                    } else if !host.has_scratch() {
-                        self.note_entry(entry, "not opened: there is no scratch folder");
-                    } else {
-                        let spill = Spill {
-                            host,
-                            depth: self.depth,
-                            memory: Vec::new(),
-                            file: None,
-                            bytes: 0,
-                        };
-                        nested = Some((spill, handler));
-                    }
-                }
-            }
-            self.spend(n as u64)?;
-            sha.update(data);
-            crc.update(data);
-            total += n as u64;
-            if let Some((spill, _)) = &mut nested {
-                if let Err(why) = spill.write(data) {
-                    nested = None;
-                    self.note_entry(entry, why);
-                }
-            }
+            self.take_in(entry, &mut intake, &buf[..n])?;
             if n < buf.len() {
                 break;
             }
         }
-        if let Some(stated) = self.members[i].meta.size.filter(|stated| total < *stated) {
-            // What came is part of a file: its hash would be that of nothing on any disk.
-            let note = format!("cut short: {total} of {stated} bytes are there");
-            self.note_entry(entry, &note);
-            return Ok(());
+        self.all_in(entry, intake)
+    }
+
+    fn emit_child_written(
+        &mut self,
+        entry: EntryId,
+        write: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
+    ) -> Result<()> {
+        let mut sink = Sink {
+            ctx: self,
+            entry,
+            intake: Intake::new(),
+            buf: Vec::with_capacity(SNIFF_LEN),
+            stop: None,
+        };
+        let written = write(&mut sink).and_then(|()| sink.pass_on());
+        let (stop, intake) = (sink.stop.take(), sink.intake);
+        match (stop, written) {
+            (Some(stop), _) => Err(stop),
+            (None, Err(e)) => self.unread(entry, &e),
+            (None, Ok(())) => self.all_in(entry, intake),
         }
-        let hash: Hash = sha.finalize().into();
-        let crc = crc.finalize();
-        let member = &mut self.members[i];
-        member.content = Some(hash);
-        member.crc32 = Some(crc);
-        if member.meta.crc32.is_some_and(|stored| stored != crc) {
-            self.note_entry(entry, "its checksum does not match");
-        }
-        // When the header lied, what came out is what counts.
-        let stated = self.members[i].meta.size.replace(total);
-        if stated.is_some_and(|stated| stated != total) {
-            self.note_entry(entry, "its size was not the one stated");
-        }
-        if let Some((spill, handler)) = nested {
-            self.open_nested(i, &hash, spill, handler.as_ref());
-            if self.broken.is_some() {
-                return self.stop("the index could not be written");
-            }
-        }
-        Ok(())
     }
 
     fn cancelled(&self) -> bool {

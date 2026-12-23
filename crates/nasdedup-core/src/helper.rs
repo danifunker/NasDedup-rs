@@ -182,7 +182,7 @@ impl WireMember {
     }
 
     fn check(self) -> Result<Member> {
-        let kinds = ["file", "dir", "symlink", "hardlink"];
+        let kinds = ["file", "dir", "symlink", "hardlink", "fork", "partition"];
         let kind = kinds.into_iter().find(|k| *k == self.kind);
         Ok(Member {
             meta: EntryMeta {

@@ -90,7 +90,7 @@ impl Page {
             Page::Reference => {
                 "What a reference volume has already. Mark one, such as your NAS, on the Volumes page."
             }
-            Page::Extracted => "Archives whose files all lie on disk as well.",
+            Page::Extracted => "Archives and compressed disc images whose contents all lie on disk as well.",
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
         }
@@ -104,7 +104,7 @@ impl Page {
             Page::Folders => "No folder stands out.",
             Page::Duplicates => "No duplicates among the files whose contents were read.",
             Page::Reference => "Nothing outside a reference volume is known to be on one.",
-            Page::Extracted => "No archive has all of its files on disk as well.",
+            Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
             Page::Scans => "Nothing has been scanned yet.",
             Page::Problems => "The scan read everything it visited.",
         }
