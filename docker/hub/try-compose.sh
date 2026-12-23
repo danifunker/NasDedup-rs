@@ -16,6 +16,8 @@ head -c 3000000 /dev/urandom | sudo tee /volume1/Media/film.mkv > /dev/null
 for d in homes/dani "Time Machine" @docker/layer Media/@eaDir; do
   sudo cp /volume1/Media/film.mkv "/volume1/$d/film.mkv"
 done
+# One file more, or the two folders would be the copies and not the files.
+echo notes | sudo tee /volume1/Media/notes.txt > /dev/null
 # Only root, by its rights and not by the file's, may read this one.
 sudo chown 1026:100 /volume1/homes/dani/film.mkv
 sudo chmod 000 /volume1/homes/dani/film.mkv
