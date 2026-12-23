@@ -192,7 +192,7 @@ unsafe extern "system" fn text_dialog(window: HWND, msg: u32, wp: WPARAM, lp: LP
     unsafe {
         match msg {
             WM_INITDIALOG => {
-                SetWindowLongPtrW(window, GWLP_USERDATA, lp.0);
+                SetWindowLongPtrW(window, GWLP_USERDATA, lp.0 as _);
                 let line = &*(lp.0 as *const Line);
                 let _ = SetDlgItemTextW(window, FIELD, &line.given);
                 // The system puts the cursor into the field, the first that can have it.
