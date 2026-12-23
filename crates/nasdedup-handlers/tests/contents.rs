@@ -469,8 +469,9 @@ impl ScanMonitor for StopAfter {
 // A scan stopped inside an archive stores no half listing, and the next scan makes it.
 #[test]
 fn a_cancel_inside_an_archive_leaves_it_for_the_next_scan() {
-    let mut finished_early = false;
-    for after in (0..60).step_by(3) {
+    // How often a scan asks differs between systems, so this goes on until one gets to its end.
+    for after in (0..).step_by(3) {
+        assert!(after < 3000, "a scan of two files that never ends");
         let mut fx = Fixture::new();
         let inner = zip_of(&[("deep.bin", &noise(100_000))]);
         let files: [(&str, &[u8]); 2] = [("a.bin", &noise(200_000)), ("in.zip", &inner)];
@@ -479,7 +480,6 @@ fn a_cancel_inside_an_archive_leaves_it_for_the_next_scan() {
         opts.threads = 1;
         let stop = StopAfter(AtomicU32::new(0), after);
         let cut = run_scan_monitored(&mut fx.db, &opts, &stop).unwrap();
-        finished_early |= cut.completed;
         assert_eq!(cut.counts.errors, 0, "stopped after {after} checks");
         assert_eq!(
             fx.count("SELECT COUNT(*) FROM containers WHERE complete = 0"),
@@ -487,8 +487,11 @@ fn a_cancel_inside_an_archive_leaves_it_for_the_next_scan() {
         );
         assert!(fx.scan().completed);
         assert_eq!(fx.paths("x.tar"), ["a.bin", "in.zip", "in.zip/deep.bin"]);
+        if cut.completed {
+            println!("a whole scan asked at most {after} times");
+            break;
+        }
     }
-    assert!(finished_early, "the stops reached past the end");
 }
 
 // Archives are opened where files are hashed, and not in a level 1 build tree.
