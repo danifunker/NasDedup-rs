@@ -11,12 +11,13 @@ use nasdedup_controller::{local_time_at, PathStyle};
 
 pub const STYLE: &str = include_str!("style.css");
 
+use super::accounts::SHORTEST;
+
 /// What is around every page.
 pub struct Frame<'a> {
     /// The address of this very page.
     pub url: &'a str,
     pub style: PathStyle,
-    pub user: &'a str,
     pub version: &'a str,
     pub trouble: Option<String>,
     /// What a scan is doing now, whichever program runs it.
@@ -73,6 +74,42 @@ pub fn escape(text: &str) -> String {
             // Marks that turn the direction of writing could make a name read as another.
             '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => out.push('\u{fffd}'),
             c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Text that may hold paths: a line may end after a separator, so that names stay whole where
+/// there is room, but never inside `\\\\nas\\`, `//nas/` or `smb://nas/`.
+fn path(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let start = [r"\\", "smb://", "//"]
+            .into_iter()
+            .find(|s| rest.starts_with(s));
+        let is_separator = |c: char| c == '/' || c == '\\';
+        let from = start.map_or(0, str::len);
+        let end = rest[from..]
+            .find(is_separator)
+            .map_or(rest.len(), |i| from + i + 1);
+        let (piece, after) = rest.split_at(end);
+        match start {
+            Some(_) => {
+                let _ = write!(out, "<span class=\"whole\">{}</span>", escape(piece));
+            }
+            None => out.push_str(&escape(piece)),
+        }
+        out.push_str("<wbr>");
+        rest = after;
+        // Several paths in one cell are listed with "; " between them.
+        if let Some(next) = rest
+            .find("; ")
+            .filter(|i| !rest[..*i].contains(is_separator))
+        {
+            let (piece, after) = rest.split_at(next + 2);
+            out.push_str(&escape(piece));
+            rest = after;
         }
     }
     out
@@ -135,45 +172,48 @@ pub fn message(text: &str) -> String {
     document("NasDedup", "", &body)
 }
 
-pub fn sign_in(any_account: bool, trouble: Option<&str>) -> String {
-    let mut body = String::from("<main class=\"small\"><h1>NasDedup</h1>");
-    body.push_str(
-        "<p>To sign in, make a link in a terminal of the container this runs in (in \
-         Portainer: the container, Console):</p>\
-         <pre>nasdedup-hub sign-in-link</pre>\
-         <p>Open the link it prints in this browser. It stays signed in for months.</p>",
-    );
-    if let Some(why) = trouble {
-        let _ = write!(
-            body,
-            "<p class=\"trouble\" role=\"alert\">{}</p>",
-            escape(why)
-        );
-    }
-    if !any_account {
-        body.push_str("</main>");
-        return document("Sign in", "", &body);
-    }
-    body.push_str(
-        "<h2>Or with a password</h2><form method=\"post\" action=\"/login\">\
-         <label>Name<input name=\"user\" value=\"admin\" autocomplete=\"username\" required></label>\
+fn trouble(why: Option<&str>) -> String {
+    why.map_or(String::new(), |why| {
+        format!("<p class=\"trouble\" role=\"alert\">{}</p>", escape(why))
+    })
+}
+
+/// For password managers, which want a name to file the password under.
+const NAME: &str = "<input type=\"text\" name=\"user\" value=\"admin\" \
+                    autocomplete=\"username\" hidden>";
+
+pub fn sign_in(why: Option<&str>) -> String {
+    let body = format!(
+        "<main class=\"small\"><h1>NasDedup</h1>{}\
+         <form method=\"post\" action=\"/login\">{NAME}\
          <label>Password<input name=\"password\" type=\"password\" \
-         autocomplete=\"current-password\" required></label>\
+         autocomplete=\"current-password\" required autofocus></label>\
          <button>Sign in</button></form></main>",
+        trouble(why)
     );
     document("Sign in", "", &body)
 }
 
-/// What a sign-in link leads to. The click is what uses it up.
-pub fn link(key: &str) -> String {
+/// The first visit.
+pub fn set_up(why: Option<&str>) -> String {
+    let field = |label: &str, name: &str, more: &str| {
+        format!(
+            "<label>{label}<input name=\"{name}\" type=\"password\" minlength=\"{SHORTEST}\" \
+             autocomplete=\"new-password\" required{more}></label>"
+        )
+    };
     let body = format!(
-        "<main class=\"small\"><h1>NasDedup</h1><p>Sign this browser in? It stays signed in for \
-         months, so do this only on a device of your own.</p>\
-         <form method=\"post\" action=\"/sign-in\"><input type=\"hidden\" name=\"key\" \
-         value=\"{}\"><button>Sign in</button></form></main>",
-        escape(key)
+        "<main class=\"small\"><h1>Welcome to NasDedup</h1>\
+         <p>Choose a password for these pages. Nothing is scanned until you have. Browsers stay \
+         signed in for months, so you will rarely need it.</p>{}\
+         <form method=\"post\" action=\"/setup\">{NAME}{}{}\
+         <p class=\"soft\">At least {SHORTEST} characters.</p>\
+         <button>Set password and start</button></form></main>",
+        trouble(why),
+        field("Password", "password", " autofocus"),
+        field("The same again", "again", "")
     );
-    document("Sign in", "", &body)
+    document("Setup", "", &body)
 }
 
 fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
@@ -219,10 +259,9 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     };
     let body = format!(
         "<header><b>NasDedup</b><nav>{nav}</nav><form method=\"post\" action=\"/logout\">\
-         <button>Sign out {}</button></form></header>\
+         <button>Sign out</button></form></header>\
          <main><h1>{}</h1>{notes}{content}</main><footer>NasDedup {}. Your files are \
          only ever read.</footer>",
-        escape(f.user),
         escape(title),
         escape(f.version)
     );
@@ -446,7 +485,12 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
                 Cell::Text(t) if t.len() > 24 => "path",
                 _ => "",
             };
-            let text = escape(&cell.text(&Plain));
+            let text = cell.text(&Plain);
+            let text = if class == "path" {
+                path(&text)
+            } else {
+                escape(&text)
+            };
             let _ = write!(out, "<td class=\"{class}\">");
             if i == 0 && view.page == Page::Duplicates {
                 let key = encode(&row.key);
@@ -482,7 +526,6 @@ mod tests {
         let frame = Frame {
             url: "/\"><script>",
             style: PathStyle::Nas,
-            user: "admin",
             version: "0",
             trouble: None,
             scanning: Some("<script>1</script>".into()),
@@ -503,6 +546,21 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains('\u{202e}'));
+    }
+
+    #[test]
+    fn a_line_ends_after_a_separator_and_never_inside_the_name_of_the_nas() {
+        let whole = |t: &str| format!("<span class=\"whole\">{t}</span><wbr>");
+        let nas = r"\\nas.local\";
+        let expected = whole(nas) + r"Media\<wbr>a &amp; b.mkv<wbr>";
+        assert_eq!(path(r"\\nas.local\Media\a & b.mkv"), expected);
+        assert_eq!(path("smb://nas/a"), whole("smb://nas/") + "a<wbr>");
+        assert_eq!(path("/volume1/a b"), "/<wbr>volume1/<wbr>a b<wbr>");
+        let two = path(r"\\n\a; \\n\b");
+        assert_eq!(two, whole(r"\\n\") + "a; " + &whole(r"\\n\") + "b<wbr>");
+        for odd in ["", "/", "//", r"\\", "; ", "é/ü; ", "no path"] {
+            path(odd);
+        }
     }
 
     #[test]

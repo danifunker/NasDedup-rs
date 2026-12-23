@@ -339,6 +339,13 @@ impl<'a> Service<'a> {
             let finished = self.round()?;
             return Ok(self.ended(!finished));
         }
+        let held = || self.req.control.as_ref().is_some_and(|c| c.held());
+        if held() {
+            self.say("nothing is scanned until a password is set on the web pages".into());
+            while held() && !self.ctx.cancelled() {
+                std::thread::sleep(TICK);
+            }
+        }
         let mut waiting = false;
         while !self.ctx.cancelled() {
             self.by_hand = self.asked();
@@ -844,6 +851,31 @@ mod tests {
         assert!(again.stopping() && again.running().is_some_and(|r| r.stopping));
         again.scan_now();
         assert!(again.waiting(), "another one after it");
+    }
+
+    // The user's decision of 2026-12-23: no scan before the hub is somebody's.
+    #[test]
+    fn nothing_is_scanned_while_the_service_is_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.once = false;
+        let set = tmp.path().join("set");
+        let asked = set.clone();
+        let control = Control::new(req.db.clone()).hold_until(move || asked.exists());
+        req.control = Some(Arc::new(control));
+        let mut c = ServiceController::new(Arc::new(NoNotify));
+        c.apply(ServiceAction::Start(Box::new(req.clone())));
+        std::thread::sleep(TICK * 3);
+        let said = c.tick();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(!req.db.exists());
+        std::fs::write(&set, "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let scanned = |e: &ServiceEffect| matches!(e, ServiceEffect::Said(l) if l.text.starts_with("scanned"));
+        while !c.tick().iter().any(scanned) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

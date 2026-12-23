@@ -93,7 +93,7 @@ Not decided. Phase 3.
 
 ## The console (milestone 7)
 
-- Signing in is by a link that `nasdedup-hub sign-in-link` prints: 256 random bits, good once and for 15 minutes. So the SSH key that opens a terminal on the NAS opens the console too. Passkeys would be better still, but browsers have them only over HTTPS. Local accounts with a password, stored as Argon2id hashes, are optional.
+- One password, stored as an Argon2id hash, chosen on the first visit by whoever comes first. Nothing is scanned until it is set, so that visitor finds nothing. (Sign-in links and passkeys were considered and dropped as too much to set up, 2026-12-23.) A password file that cannot be read lets nobody in and does not bring the first visit back.
 - Scanned files are only ever read in phases 1 and 2. The console can start, stop and plan scans.
 - A password is reset with `nasdedup-hub reset-password` inside the container: whoever can `docker exec` on the node is already its administrator.
 - A browser cannot speak Noise, so the web console goes through the user's reverse proxy, which holds the certificate (decided 2026-12-22). The hub serves the console as plain HTTP on its own port, separate from the agent port.
@@ -101,7 +101,7 @@ Not decided. Phase 3.
 - **The half on the network is apart.** The hub runs as root and reads every file, so a second process takes the requests (`front.rs`): it is handed the listening socket, shuts itself in an empty root folder under an account of its own (65533) without capabilities, and turns HTTP into questions to the hub. It has no file, no index and no list of accounts. Taken over, it could see what people who are signed in send and get, use their sessions, and reach the network. If it cannot be shut in, the hub does not start. This is done as root on Linux; elsewhere both halves are one process of an ordinary user.
 - The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` with an `https://` address in `--url`, which the user sets when a proxy with a certificate is in front. No header of a proxy is believed, but for `X-Forwarded-Host` when a form's origin is checked, which no form can set.
 - The pages have no script and the browser is told to run none. Names from the disks are escaped. After five wrong passwords an address has to wait, longer each time; behind a proxy all share its address.
-- Accounts are in `accounts.json` beside the index, links and sessions a file each in `sign-in`, named by the hash of their secret (`0600`). A session lasts a year, or 90 days without use, and over restarts. A new password ends the account's sessions, `nasdedup-hub sign-out` all.
+- The password's hash is in `accounts.json` beside the index, sessions are a file each in `sign-in`, named by the hash of their secret (`0600`). A session lasts a year, or 90 days without use, and over restarts. A new password ends them all, and so does `nasdedup-hub sign-out`.
 - The desktop shell does not use this path: it pairs like an agent.
 
 ## The index at rest

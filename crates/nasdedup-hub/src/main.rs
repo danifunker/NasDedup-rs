@@ -10,8 +10,8 @@
 //!   Not built yet; until then `serve` needs something to scan.
 //!
 //! With `--web` it shows the index in a browser, and starts, stops and plans its scans from
-//! there. Whoever signs in does so with a link that `sign-in-link` prints. The part
-//! that is on the network runs shut in: see `front`.
+//! there. The first visitor chooses the password, and nothing is scanned before that. The
+//! part that is on the network runs shut in: see `front`.
 //!
 //! The commands that read and mark the local index are the agent's own, so the container
 //! needs no second program.
@@ -73,20 +73,12 @@ enum Command {
     /// Only show the index in a browser, and scan nothing. `serve --web` does both.
     Web(WebArgs),
 
-    /// Print a link that signs a browser in, once and within 15 minutes. The browser then stays
-    /// signed in for months, so there is no password to remember.
-    SignInLink,
-
     /// Sign every browser out.
     SignOut,
 
-    /// For those who want a password besides: give an account of the web pages a new one, or make
-    /// the account. Prints the password, unless you choose it yourself with --stdin.
+    /// Set a new password for the web pages, for when it is forgotten, and sign every browser out.
+    /// Prints the password, unless you choose it yourself with --stdin.
     ResetPassword {
-        /// The account.
-        #[arg(value_name = "NAME", default_value = "admin")]
-        user: String,
-
         /// Read the password from standard input instead of making one up.
         #[arg(long)]
         stdin: bool,
@@ -122,7 +114,8 @@ struct ServeArgs {
     schedule: service::ScheduleArgs,
 
     /// Show the index in a browser too, at this address and port, and start and plan scans from
-    /// there. In a container the address is 0.0.0.0, and what is published decides who
+    /// there. The first visitor chooses the password; nothing is scanned before that.
+    /// In a container the address is 0.0.0.0, and what is published decides who
     /// can reach it. It speaks plain HTTP: put it behind a reverse proxy, or keep it
     /// on a network you trust.
     #[arg(long, value_name = "ADDRESS")]
@@ -145,9 +138,8 @@ struct WebArgs {
 /// How the web pages are reached.
 #[derive(Args, Debug)]
 struct PageArgs {
-    /// The address people open, for sign-in links, such as https://nas.example. Without it, the
-    /// name of the machine and the port. With https:// browsers never send the sign-in over
-    /// anything else.
+    /// The address people open, such as https://nas.example. Without it, the name of the machine
+    /// and the port. With https:// browsers never send the sign-in over anything else.
     #[arg(long, value_name = "URL")]
     url: Option<String>,
 
@@ -159,14 +151,7 @@ struct PageArgs {
 }
 
 #[derive(serde::Serialize)]
-struct SignInLink {
-    url: String,
-    minutes: i64,
-}
-
-#[derive(serde::Serialize)]
 struct NewPassword {
-    account: String,
     /// Only one that was made up.
     password: Option<String>,
 }
@@ -190,7 +175,6 @@ fn run(cli: Cli) -> Result<i32> {
                 std::thread::park();
             }
         }
-        Command::SignInLink => sign_in_link(&cli.globals),
         Command::SignOut => {
             let ended = sessions(&cli.globals.db_path()).end_all()?;
             match cli.globals.format {
@@ -199,7 +183,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             Ok(exit::SUCCESS)
         }
-        Command::ResetPassword { user, stdin } => reset_password(&cli.globals, user, stdin),
+        Command::ResetPassword { stdin } => reset_password(&cli.globals, stdin),
         Command::Migrate { hub_db } => {
             Db::open(&hub_db)?;
             let (path, version) = (hub_db.display(), nasdedup_core::db::SCHEMA_VERSION);
@@ -244,11 +228,6 @@ fn sessions(db: &Path) -> Sessions {
     Sessions::new(db.with_file_name("sign-in"))
 }
 
-/// Where the running program leaves the address of its pages, for the links.
-fn address_file(db: &Path) -> PathBuf {
-    db.with_file_name("sign-in").join("address")
-}
-
 /// Show the pages from now on, beside whatever else this program does.
 fn show_pages(
     listen: SocketAddr,
@@ -282,36 +261,11 @@ fn show_pages(
         scans,
     });
     front::start(listener, Arc::new(pages))?;
-    let file = address_file(db);
-    web::accounts::write_private(&file, url.as_bytes())
-        .with_context(|| format!("writing {}", file.display()))?;
     println!("the web pages are at {url}");
     Ok(())
 }
 
-fn sign_in_link(globals: &GlobalFlags) -> Result<i32> {
-    let db = globals.db_path();
-    let Ok(at) = std::fs::read_to_string(address_file(&db)) else {
-        let why = "the web pages have not run yet with this database; start the hub with --web";
-        let failure = Failure::new(FailureKind::BadRequest, why.to_string());
-        return Err(exit::from_failure(failure));
-    };
-    let key = sessions(&db).new_link()?;
-    let link = SignInLink {
-        url: format!("{at}/sign-in?key={key}"),
-        minutes: web::accounts::LINK_MINUTES,
-    };
-    match globals.format {
-        OutputFormat::Json => output::emit_envelope(&link, exit::SUCCESS)?,
-        OutputFormat::Text => println!(
-            "Open this in the browser to sign in. It works once, within {} minutes:\n\n  {}\n",
-            link.minutes, link.url
-        ),
-    }
-    Ok(exit::SUCCESS)
-}
-
-fn reset_password(globals: &GlobalFlags, account: String, stdin: bool) -> Result<i32> {
+fn reset_password(globals: &GlobalFlags, stdin: bool) -> Result<i32> {
     let password = if stdin {
         let mut text = String::new();
         std::io::stdin().take(4096).read_to_string(&mut text)?;
@@ -319,14 +273,14 @@ fn reset_password(globals: &GlobalFlags, account: String, stdin: bool) -> Result
     } else {
         web::accounts::invent()?
     };
-    accounts(&globals.db_path()).set(&account, &password)?;
+    accounts(&globals.db_path()).set(&password)?;
     match globals.format {
         OutputFormat::Json => {
             let password = (!stdin).then_some(password);
-            output::emit_envelope(&NewPassword { account, password }, exit::SUCCESS)?;
+            output::emit_envelope(&NewPassword { password }, exit::SUCCESS)?;
         }
-        OutputFormat::Text if stdin => println!("{account} has the new password"),
-        OutputFormat::Text => println!("name:     {account}\npassword: {password}"),
+        OutputFormat::Text if stdin => println!("the new password is set"),
+        OutputFormat::Text => println!("password: {password}"),
     }
     Ok(exit::SUCCESS)
 }
@@ -358,7 +312,9 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
     };
     let mut control = None;
     if let Some(listen) = args.web {
-        let orders = Arc::new(Control::new(db.clone()));
+        let password = accounts(&db);
+        let orders = Control::new(db.clone()).hold_until(move || password.any());
+        let orders = Arc::new(orders);
         let scans = Some((Arc::clone(&orders), args.schedule.at));
         show_pages(listen, args.pages, &db, scans)?;
         control = Some(orders);

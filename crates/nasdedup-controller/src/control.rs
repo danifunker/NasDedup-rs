@@ -43,8 +43,13 @@ struct State {
     lines: Vec<Line>,
 }
 
+/// Says whether the service may begin.
+type Gate = Box<dyn Fn() -> bool + Send + Sync>;
+
 pub struct Control {
     db: PathBuf,
+    /// Taken away once it has said yes.
+    gate: Mutex<Option<Gate>>,
     state: Mutex<State>,
 }
 
@@ -72,11 +77,27 @@ impl Control {
         });
         Control {
             db,
+            gate: Mutex::new(None),
             state: Mutex::new(State {
                 schedule,
                 ..State::default()
             }),
         }
+    }
+
+    /// Begin nothing until `may_begin` says yes. It is asked again and again.
+    pub fn hold_until(self, may_begin: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(may_begin));
+        self
+    }
+
+    pub(crate) fn held(&self) -> bool {
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = gate.as_ref().is_some_and(|may_begin| !may_begin());
+        if !held {
+            *gate = None;
+        }
+        held
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {

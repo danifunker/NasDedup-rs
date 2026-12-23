@@ -19,8 +19,9 @@ services:
       - --compare
       - --confirm
       - --report=/data/report
-      # The web pages, at http://<your NAS>:8421. How to sign in: README.md. When a reverse proxy
-      # with a certificate is in front of them, add its address: - --url=https://nas.example
+      # The web pages, at http://<your NAS>:8421. Open them first and choose a password: nothing
+      # is scanned before that. When a reverse proxy with a certificate is in front of
+      # them, add its address: - --url=https://nas.example
       - --web=0.0.0.0:8421
 
     ports:
@@ -36,10 +37,16 @@ services:
         bind: { create_host_path: false }
       - /volume1/docker/nasdedup-hub-test/data:/data
       - /etc/localtime:/etc/localtime:ro
-      # The NAS's own name, for sign-in links and for paths as other computers write them.
+      # The NAS's own name, for paths as other computers write them.
       - type: bind
         source: /etc/hostname
         target: /etc/nas-hostname
+        read_only: true
+        bind: { create_host_path: false }
+      # The names behind the numbers of the accounts that own files. No passwords are in it.
+      - type: bind
+        source: /etc/passwd
+        target: /etc/nas-passwd
         read_only: true
         bind: { create_host_path: false }
 

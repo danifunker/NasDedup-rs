@@ -19,20 +19,19 @@ You need Container Manager (from Package Center) or Portainer, and a NAS with an
 3. Start it. The image, with the program in it, is downloaded from `ghcr.io/danifunker/nasdedup-hub`.
    - **Portainer:** **Stacks**, **Add stack**, **Web editor**. Name it `nasdedup-hub` and paste `compose.yml`.
    - **Container Manager:** copy `compose.yml` into `docker/nasdedup-hub`. Then **Project**, **Create**, name it `nasdedup-hub` and choose that folder. No web portal is needed.
-4. The first round starts at once. The container's log shows what it does: `scanning /volume1/...`.
+4. Open `http://<your NAS>:8420` and choose a password. The first round starts then. The page **Scan** and the container's log show what it does.
 
 ## The web pages
 
-They are at `http://<your NAS>:8420`. There is no password to remember: make a link in a terminal on the NAS, for one over SSH with your key,
+They are at `http://<your NAS>:8420`. The first visit asks you to choose a password, and **nothing is scanned until you have**. Do it right after the start: whoever comes first chooses. A browser then stays signed in for a year, or until it has not been used for 90 days.
+
+Forgot it? In a terminal on the NAS, or in Portainer under the container's **Console** without the first four words:
 
 ```bash
-sudo docker exec nasdedup-hub nasdedup-hub sign-in-link
+sudo docker exec nasdedup-hub nasdedup-hub reset-password
 ```
 
-and open what it prints in the browser. The link works once, within 15 minutes. That browser then stays signed in: for a year, or until it has not been used for 90 days. Each device needs a link of its own. In Portainer the same goes without SSH: the container, **Console**, and there `nasdedup-hub sign-in-link`.
-
-- `nasdedup-hub sign-out` signs every browser out, for when a device is lost.
-- For a password as well, `nasdedup-hub reset-password` makes one for `admin`. Without it, links are the only way in.
+That prints a new password and signs every browser out. `nasdedup-hub sign-out` only signs them out, for when a device is lost.
 
 On the page **Scan** you start a scan, stop one, see how far it is, and choose the time it starts every day, or that it starts only when you ask. What you choose there goes before `--at` in `compose.yml`.
 
@@ -74,7 +73,7 @@ A change counts from the next round; stop and start the project to apply it. Wha
 
 ## What it does
 
-- The first round starts right away and runs until it is finished, however long that takes. No second round starts meanwhile; nightly times that pass are skipped.
+- The first round starts once a password is set and runs until it is finished, however long that takes. No second round starts meanwhile; nightly times that pass are skipped.
 - Later rounds start at the time in `--at` and only look for what changed.
 - If the NAS restarts in the middle, the round starts again when it is back. What was recorded is kept, so that goes faster.
 - It reads names, sizes and dates, and then three small pieces of the files that have the same size as another. To make sure of likely copies it can read them in full: see `--confirm` in `compose.yml`. With `--until` it begins no further file after that time, but finishes those it is reading, which can take hours for very large ones. A round that is not that far before then leaves this step to the next night.
@@ -105,7 +104,7 @@ nasdedup-hub show errors 1
    ```bash
    mkdir -p /volume1/docker/nasdedup-hub-test/data
    ```
-3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and `sudo docker exec nasdedup-hub-test nasdedup-hub sign-in-link` signs you in.
+3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and the first visit there sets its password and starts the scan.
 
 It is done within minutes. `README.txt` among the files says which copies the report must name. To run it again from nothing, stop it and empty that `data` folder.
 

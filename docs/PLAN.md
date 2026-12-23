@@ -44,7 +44,7 @@ What each one must not lose from the brief:
 | Hub signing key (D2) | Ed25519. The hub makes one at first start, or the user supplies their own (for a hub outside the Linux container, say). | Milestone 5 |
 | Reference flag (D3) | On a volume, or on a folder within one (a share). A folder inherits its volume's flag unless it has its own. | Milestone 6 |
 | Shells (D1) | A desktop shell **in addition to** the web console. The shared UI layer carries everything both need, as `../icon-emu` does with `icon-gui-core` and its web and native shells. | Milestone 7 |
-| Console login | A sign-in link made in a terminal of the container (2026-12-23), and local accounts for who wants a password. A password is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
+| Console login | One password, chosen on the first visit; nothing is scanned before that (2026-12-23). It is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
 | Console transport | A browser cannot speak Noise, so the web console sits behind the user's reverse proxy, which holds the certificate. The hub serves the console as plain HTTP on a port of its own, meant for the proxy only; the bind address is a setting and defaults to localhost. | Milestone 7 |
 
 Still open: the privilege model in [docs/security.md](security.md) has not been tried on the NAS.

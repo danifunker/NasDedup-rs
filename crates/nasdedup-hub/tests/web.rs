@@ -79,27 +79,11 @@ fn cookie_in(answer: &str) -> String {
     format!("Cookie: {}", set.split(';').next().unwrap())
 }
 
-/// A new link, used: the cookie of a browser that is signed in.
-fn signed_in(tmp: &Path, web: &Web) -> String {
-    let said = printed(hub(tmp).arg("sign-in-link"));
-    let link = said.lines().find(|l| l.contains("/sign-in?key=")).unwrap();
-    let link = link.trim();
-    assert!(link.starts_with(&format!("http://{}/", web.address)));
-    let key = link.split_once("key=").unwrap().1;
-    // Looking does not use it up, as a program that previews links would.
-    for _ in 0..2 {
-        let look = web.ask(&format!("GET /sign-in?key={key}"), &[], "");
-        assert_eq!(status(&look), "200");
-        assert!(!look.contains("Set-Cookie"));
-    }
-    let form = format!("key={key}");
-    let answer = web.ask("POST /sign-in", &[], &form);
+/// The first visit: the cookie of the browser that chose the password.
+fn set_up(web: &Web, password: &str) -> String {
+    let form = format!("password={password}&again={password}");
+    let answer = web.ask("POST /setup", &[], &form);
     assert_eq!(status(&answer), "303", "{answer}");
-    assert_eq!(status(&web.ask("POST /sign-in", &[], &form)), "410");
-    assert_eq!(
-        status(&web.ask(&format!("GET /sign-in?{form}"), &[], "")),
-        "410"
-    );
     cookie_in(&answer)
 }
 
@@ -134,20 +118,39 @@ const PAGES: [&str; 11] = [
 fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     let tmp = tempfile::tempdir().unwrap();
     let web = Web::start(tmp.path());
-    // Without an account it only says how to make a link.
-    let login = web.ask("GET /login", &[], "");
-    assert!(login.contains("nasdedup-hub sign-in-link") && !login.contains("password"));
-    for page in PAGES {
+    for page in PAGES.iter().chain(&["/login"]) {
+        let answer = web.ask(&format!("GET {page}"), &[], "");
+        assert_eq!(status(&answer), "303", "{page}: {answer}");
+        assert!(answer.contains("Location: /setup"), "{answer}");
+    }
+    let first = web.ask("GET /setup", &[], "");
+    assert!(first.contains("Choose a password"), "{first}");
+    for bad in [
+        "password=short&again=short",
+        "password=correct+horse&again=correct+house",
+        "",
+    ] {
+        let answer = web.ask("POST /setup", &[], bad);
+        assert_eq!(status(&answer), "400", "{answer}");
+        assert!(!answer.contains("Set-Cookie"));
+    }
+    let evil = ["Origin: http://evil.example"];
+    let form = "password=correct+horse&again=correct+horse";
+    assert_eq!(status(&web.ask("POST /setup", &evil, form)), "403");
+    let cookie = set_up(&web, "correct+horse");
+    assert_eq!(status(&web.ask("GET /", &[&cookie], "")), "200");
+    // Nobody is first any more.
+    assert_eq!(status(&web.ask("POST /setup", &[], form)), "403");
+    for page in PAGES.iter().chain(&["/setup"]) {
         let answer = web.ask(&format!("GET {page}"), &[], "");
         assert_eq!(status(&answer), "303", "{page}: {answer}");
         assert!(answer.contains("Location: /login"), "{answer}");
     }
-    set_password(tmp.path(), "correct horse\n");
-    let wrong = web.ask("POST /login", &[], "user=admin&password=wrong");
+    let wrong = web.ask("POST /login", &[], "password=wrong");
     assert_eq!(status(&wrong), "401");
     assert!(!wrong.contains("Set-Cookie"));
     // A form on another site cannot sign anyone in.
-    let form = "user=admin&password=correct+horse";
+    let form = "password=correct+horse";
     let ours = format!("Origin: http://{}", web.address);
     let proxied = "X-Forwarded-Host: nas.example";
     for (headers, expected) in [
@@ -194,7 +197,8 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert_eq!(status(&web.ask("GET /", &[&by_password], "")), "200");
     set_password(tmp.path(), "battery staple");
     assert_eq!(status(&web.ask("GET /", &[&by_password], "")), "303");
-    let cookie = signed_in(tmp.path(), &web);
+    let form = "password=battery+staple";
+    let cookie = cookie_in(&web.ask("POST /login", &[], form));
     for page in PAGES {
         let answer = web.ask(&format!("GET {page}"), &[&cookie], "");
         let expected = if page.contains('?') { "404" } else { "200" };
@@ -239,8 +243,6 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
 #[test]
 fn a_scan_is_started_and_planned_from_the_pages() {
     let tmp = tempfile::tempdir().unwrap();
-    let early = hub(tmp.path()).arg("sign-in-link").output().unwrap();
-    assert_eq!(early.status.code(), Some(2), "nothing shows pages yet");
     let share = tmp.path().join("shares/Media");
     fs::create_dir_all(&share).unwrap();
     fs::write(share.join("a.txt"), "a").unwrap();
@@ -253,7 +255,10 @@ fn a_scan_is_started_and_planned_from_the_pages() {
         let answer = web.ask(&format!("POST /scan/{order}"), &[], "when=asked");
         assert_eq!(status(&answer), "404", "nobody is signed in");
     }
-    let cookie = signed_in(tmp.path(), &web);
+    // Nor is anything scanned before somebody has set a password.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(!tmp.path().join("data/nas-agent.db").exists());
+    let cookie = set_up(&web, "correct+horse");
     // The page, once it says so.
     let wait_for = |what: &str, times: usize| {
         for _ in 0..600 {
@@ -301,15 +306,12 @@ fn a_scan_is_started_and_planned_from_the_pages() {
 #[test]
 fn a_made_up_password_is_printed_once_and_a_short_one_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
-    let out = hub(tmp.path())
-        .args(["reset-password", "dani"])
-        .output()
-        .unwrap();
+    let out = hub(tmp.path()).arg("reset-password").output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     let password = text.lines().find_map(|l| l.strip_prefix("password: "));
     assert_eq!(password.unwrap().len(), 19, "{text}");
     let kept = fs::read_to_string(tmp.path().join("data/accounts.json")).unwrap();
-    assert!(kept.contains("dani") && !kept.contains(password.unwrap()));
+    assert!(!kept.contains(password.unwrap()));
 
     let mut child = hub(tmp.path())
         .args(["reset-password", "--stdin"])

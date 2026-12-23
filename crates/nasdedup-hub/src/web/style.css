@@ -9,6 +9,7 @@
   --bad: light-dark(#9d1c1c, #ff9c94);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
 a { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -36,6 +37,7 @@ th a:hover { color: var(--ink); }
 td:first-child:not(.n) { min-width: 11rem; }
 .t { white-space: nowrap; }
 .path { overflow-wrap: anywhere; min-width: 16rem; }
+.whole { white-space: nowrap; }
 .choice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0; }
 input[type=radio], input[type=time] { display: inline-block; width: auto; margin: 0 .25rem 0 0; }
 .choice label { margin: 0; color: var(--soft); }

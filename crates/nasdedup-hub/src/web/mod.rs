@@ -178,34 +178,28 @@ impl Web {
             return Answer::new(200, "text/css; charset=utf-8", page::STYLE.to_string());
         }
         let (accounts, sessions) = (&self.options.accounts, &self.options.sessions);
-        let user = ask.cookie(COOKIE).and_then(|c| sessions.user(c, accounts));
-        match (post, path, user) {
+        let open = ask
+            .cookie(COOKIE)
+            .is_some_and(|c| sessions.is_open(c, accounts));
+        match (post, path, open) {
             (true, "/login", _) => self.sign_in(ask),
-            (true, "/sign-in", _) => self.use_link(ask),
+            (true, "/setup", _) => self.set_up(ask),
             (true, "/logout", _) => {
                 if let Some(c) = ask.cookie(COOKIE) {
                     sessions.end(c);
                 }
                 Answer::go_to("/login").with("Set-Cookie", self.cookie_of("", 0))
             }
-            (true, "/paths", Some(_)) => choose_paths(ask),
-            (true, _, Some(_)) if path.starts_with("/scan/") => self.order(ask, path),
+            (true, "/paths", true) => choose_paths(ask),
+            (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
             (true, _, _) => message(404, "There is no such page."),
-            // Only a click uses a link up: programs that look at addresses in advance do not.
-            (false, "/sign-in", _) => {
-                let key = page::query_value(query, "key").unwrap_or_default();
-                match sessions.link_is_good(&key) {
-                    true => Answer::page(200, page::link(&key)),
-                    false => message(
-                        410,
-                        "This link was used already, or it is too old. Make a new one.",
-                    ),
-                }
-            }
-            (false, "/login", None) => Answer::page(200, page::sign_in(accounts.any(), None)),
-            (false, "/login", Some(_)) => Answer::go_to("/"),
-            (false, _, None) => Answer::go_to("/login"),
-            (false, _, Some(user)) => self.show(ask, path, query, &user),
+            // Before anything else, whoever comes first chooses the password.
+            (false, "/setup", _) if !accounts.any() => Answer::page(200, page::set_up(None)),
+            (false, _, _) if !accounts.any() => Answer::go_to("/setup"),
+            (false, "/login", false) => Answer::page(200, page::sign_in(None)),
+            (false, "/login" | "/setup", true) => Answer::go_to("/"),
+            (false, _, false) => Answer::go_to("/login"),
+            (false, _, true) => self.show(ask, path, query),
         }
     }
 
@@ -218,35 +212,50 @@ impl Web {
         Answer::go_to("/").with("Set-Cookie", self.cookie_of(token, accounts::LONGEST))
     }
 
-    fn use_link(&self, ask: &Ask) -> Answer {
-        let key = page::query_value(&ask.body, "key").unwrap_or_default();
-        match self.options.sessions.use_link(&key) {
-            Some(token) => {
-                log::info!("a browser signed in with a link");
+    fn set_up(&self, ask: &Ask) -> Answer {
+        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+        let password = field("password");
+        let accounts = &self.options.accounts;
+        if accounts.any() {
+            return message(403, "The password was set already.");
+        }
+        let again = |why: &str| Answer::page(400, page::set_up(Some(why)));
+        if password != field("again") {
+            return again("The two passwords are not the same.");
+        }
+        if password.chars().count() < accounts::SHORTEST {
+            let least = accounts::SHORTEST;
+            return again(&format!("It needs at least {least} characters."));
+        }
+        match self.options.sessions.set_up(accounts, &password) {
+            Ok(Some(token)) => {
+                log::info!("the password was set");
                 self.welcome(&token)
             }
-            None => message(410, "This link does not work any more. Make a new one."),
+            Ok(None) => message(403, "The password was set already."),
+            Err(e) => {
+                log::error!("the password could not be stored: {e:#}");
+                message(500, "The password could not be stored. The log says why.")
+            }
         }
     }
 
     fn sign_in(&self, ask: &Ask) -> Answer {
         let accounts = &self.options.accounts;
-        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
-        let (user, password) = (field("user"), field("password"));
+        let password = page::query_value(&ask.body, "password").unwrap_or_default();
         let sessions = &self.options.sessions;
-        match sessions.sign_in(accounts, &user, &password, ask.from) {
+        match sessions.sign_in(accounts, &password, ask.from) {
             SignIn::Welcome(token) => {
-                log::info!("{user} signed in");
+                log::info!("a browser signed in");
                 self.welcome(&token)
             }
             SignIn::Wrong => {
                 log::warn!("a sign-in failed");
-                let why = "That name and password do not go together.";
-                Answer::page(401, page::sign_in(accounts.any(), Some(why)))
+                Answer::page(401, page::sign_in(Some("That is not the password.")))
             }
             SignIn::Wait(seconds) => {
                 let why = format!("Too many attempts. Try again in {seconds} seconds.");
-                Answer::page(429, page::sign_in(accounts.any(), Some(&why)))
+                Answer::page(429, page::sign_in(Some(&why)))
                     .with("Retry-After", seconds.to_string())
             }
         }
@@ -287,7 +296,7 @@ impl Web {
         Answer::go_to("/scan")
     }
 
-    fn show(&self, ask: &Ask, path: &str, query: &str, user: &str) -> Answer {
+    fn show(&self, ask: &Ask, path: &str, query: &str) -> Answer {
         let mut console = lock(&self.console);
         let scans = self.options.scans.as_ref();
         console.freshen(scans.map_or(0, |(c, _)| c.ended()));
@@ -310,7 +319,6 @@ impl Web {
         let frame = page::Frame {
             url: &ask.url,
             style,
-            user,
             version: self.options.version,
             trouble: console.trouble.clone(),
             scanning: doing.or_else(|| console.app.scanning().map(|f| format!("scanning {f}"))),

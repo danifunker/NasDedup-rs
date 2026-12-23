@@ -19,7 +19,7 @@ done
 # One file more, or the two folders would be the copies and not the files.
 echo notes | sudo tee /volume1/Media/notes.txt > /dev/null
 # Only root, by its rights and not by the file's, may read this one.
-sudo chown 1026:100 /volume1/homes/dani/film.mkv
+sudo chown "$(id -u):100" /volume1/homes/dani/film.mkv
 sudo chmod 000 /volume1/homes/dani/film.mkv
 state() {
   sudo find /volume1 -path /volume1/docker/nasdedup-hub/data -prune -o -printf '%p %s %m %U %T@ %C@ %A@\n' | sort
@@ -31,8 +31,21 @@ before=$(state)
 
 docker compose -f compose.test.yml config -q
 docker tag "$image" "$(docker compose -f compose.yml config --images | sort -u)"
+# set_up <container> <port>: the first visit, which chooses the password. No scan before it.
+jar=$(mktemp)
+set_up() {
+  for _ in $(seq 30); do
+    curl -sf -o /dev/null "http://127.0.0.1:$2/setup" && break
+    sleep 1
+  done
+  sleep 2
+  if docker logs "$1" 2>&1 | grep "scanning"; then return 1; fi
+  curl -sf -o /dev/null -c "$jar" --data "password=only+for+this+test&again=only+for+this+test" \
+    "http://127.0.0.1:$2/setup"
+}
 docker compose -f compose.yml up -d --pull never
 trap 'docker logs $name; docker compose -f compose.yml down' EXIT
+set_up $name 8420
 for _ in $(seq 60); do
   docker logs $name 2>&1 | grep -q "the next round starts" && break
   sleep 1
@@ -54,22 +67,14 @@ say "it cannot write to the shares, and changed nothing"
 if docker exec $name touch /volume1/Media/x; then exit 1; fi
 [ "$before" = "$(state)" ]
 
-# signed_in <container> <port> <page>: the page, as someone who has just used a link sees it.
-signed_in() {
-  local link jar
-  link=$(docker exec "$1" nasdedup-hub sign-in-link)
-  grep -q "http://$(cat /etc/hostname).*:$2/sign-in?key=" <<< "$link"
-  jar=$(mktemp)
-  curl -sf -o /dev/null -c "$jar" --data "key=$(sed -n 's/.*key=//p' <<< "$link")" \
-    "http://127.0.0.1:$2/sign-in"
-  curl -sf -b "$jar" "http://127.0.0.1:$2$3"
-}
-
 say "the web pages want one to sign in, and show the copy"
 to=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8420/duplicates)
 [[ "$to" == "303 "*/login ]]
-seen=$(signed_in $name 8420 /duplicates)
+seen=$(curl -sf -b "$jar" http://127.0.0.1:8420/duplicates)
 grep -q "homes/dani/film.mkv" <<< "$seen"
+seen=$(curl -sf -b "$jar" http://127.0.0.1:8420/usage)
+grep -q ">$(id -un)<" <<< "$seen"
+docker logs $name 2>&1 | grep "the web pages are at http://$(cat /etc/hostname).*:8420"
 
 # shut_in <container>: what takes the web requests has no rights, no account of ours and no files.
 shut_in() {
@@ -103,6 +108,7 @@ END
 compose_test() { docker compose -p test -f compose.test.yml -f "$work/more.yml" "$@"; }
 compose_test up -d --pull never
 trap 'docker logs $test; compose_test down; docker compose -f compose.yml down' EXIT
+set_up $test 8421
 for _ in $(seq 60); do
   docker logs $test 2>&1 | grep -q "the next round starts" && break
   sleep 1
@@ -112,7 +118,7 @@ grep "archives were read without a seccomp filter" <<< "$log"
 if grep -E "Warning|error" <<< "$log"; then exit 1; fi
 found=$(docker exec $test nasdedup-hub show extracted)
 grep "Downloads/a.zip" <<< "$found"
-seen=$(signed_in $test 8421 /unpacked)
+seen=$(curl -sf -b "$jar" http://127.0.0.1:8421/unpacked)
 grep -q "a.zip" <<< "$seen"
 shut_in $test
 say OK
