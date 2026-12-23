@@ -1,8 +1,70 @@
 //! Paths as people know them. The index names a file by its place inside the volume, and on a
 //! Synology each share lies in a hidden folder there: `@syno/Media/film.mkv` is what File
 //! Station and everybody else calls `/volume1/Media/film.mkv`.
+//!
+//! From another computer the same file has a name in that system's own way: [`PathStyle`].
 
 use crate::VolumeStatus;
+
+/// How to write the path of a file on a share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PathStyle {
+    /// On the NAS itself: `/volume1/Media/film.mkv`.
+    #[default]
+    Nas,
+    /// `\\nas\Media\film.mkv`
+    Windows,
+    /// Where the Finder mounts a share: `/Volumes/Media/film.mkv`.
+    Mac,
+    /// `smb://nas/Media/film.mkv`, for the Finder's Connect to Server and Linux desktops.
+    Smb,
+    /// As `mount -t cifs` and `smbclient` want it: `//nas/Media/film.mkv`.
+    Cifs,
+    /// `nas:/volume1/Media/film.mkv`
+    Nfs,
+}
+
+impl PathStyle {
+    /// In the order a shell lists them.
+    pub const ALL: [PathStyle; 6] = [
+        PathStyle::Nas,
+        PathStyle::Windows,
+        PathStyle::Mac,
+        PathStyle::Smb,
+        PathStyle::Cifs,
+        PathStyle::Nfs,
+    ];
+
+    /// A stable name, for a setting.
+    pub fn id(self) -> &'static str {
+        match self {
+            PathStyle::Nas => "nas",
+            PathStyle::Windows => "windows",
+            PathStyle::Mac => "mac",
+            PathStyle::Smb => "smb",
+            PathStyle::Cifs => "cifs",
+            PathStyle::Nfs => "nfs",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PathStyle::Nas => "On the NAS",
+            PathStyle::Windows => "Windows",
+            PathStyle::Mac => "Mac",
+            PathStyle::Smb => "SMB address",
+            PathStyle::Cifs => "Linux, SMB/CIFS",
+            PathStyle::Nfs => "Linux, NFS",
+        }
+    }
+}
+
+/// Which way to write paths, and what the NAS is called on the network.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PathNaming {
+    pub style: PathStyle,
+    pub server: String,
+}
 
 const HIDDEN: &str = "@syno/";
 
@@ -23,9 +85,62 @@ pub(crate) fn on_nas(volume: Option<&VolumeStatus>, path: &str) -> Option<String
     Some(format!("{top}/{in_share}"))
 }
 
+/// [`on_nas`], written as `naming` says.
+pub(crate) fn named(
+    naming: &PathNaming,
+    volume: Option<&VolumeStatus>,
+    path: &str,
+) -> Option<String> {
+    let in_share = path.strip_prefix(HIDDEN)?;
+    let server = &naming.server;
+    let on_nas = on_nas(volume, path)?;
+    Some(match naming.style {
+        PathStyle::Nas => on_nas,
+        PathStyle::Windows => format!(r"\\{server}\{}", in_share.replace('/', r"\")),
+        PathStyle::Mac => format!("/Volumes/{in_share}"),
+        PathStyle::Smb => format!("smb://{server}/{}", in_address(in_share)),
+        PathStyle::Cifs => format!("//{server}/{in_share}"),
+        PathStyle::Nfs => format!("{server}:{on_nas}"),
+    })
+}
+
+/// A path as part of an address: everything but the plainest characters by its number.
+fn in_address(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_can_be_written_for_every_system() {
+        let written = |style| {
+            let server = "nas.local".to_string();
+            let naming = PathNaming { style, server };
+            named(&naming, None, "@syno/Media/Été & Co/a b.mkv").unwrap()
+        };
+        let all = PathStyle::ALL.map(written);
+        let expected = [
+            "/Media/Été & Co/a b.mkv",
+            r"\\nas.local\Media\Été & Co\a b.mkv",
+            "/Volumes/Media/Été & Co/a b.mkv",
+            "smb://nas.local/Media/%C3%89t%C3%A9%20%26%20Co/a%20b.mkv",
+            "//nas.local/Media/Été & Co/a b.mkv",
+            "nas.local:/Media/Été & Co/a b.mkv",
+        ];
+        assert_eq!(all, expected);
+        // What is on no share is left to the one who asks.
+        assert_eq!(named(&PathNaming::default(), None, "home/a"), None);
+    }
 
     #[test]
     fn a_path_on_a_synology_is_the_one_its_user_knows() {

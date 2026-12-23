@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use nasdedup_controller::app::{AppController, AppEffect, Page};
 use nasdedup_controller::table::Sort;
-use nasdedup_controller::{Controller, NoNotify};
+use nasdedup_controller::{Controller, NoNotify, PathNaming, PathStyle};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 pub mod accounts;
@@ -43,12 +43,17 @@ const FIRST_READ: Duration = Duration::from_secs(3);
 
 const COOKIE: &str = "nasdedup";
 
+/// Holds how this browser wants paths written.
+const PATHS_COOKIE: &str = "nasdedup-paths";
+
 pub struct Options {
     pub listen: SocketAddr,
     pub db: PathBuf,
     pub accounts: PathBuf,
     /// People reach it over HTTPS, so their browsers may send the cookie no other way.
     pub https: bool,
+    /// What the NAS is called on the network; else the name the browser reached us by.
+    pub nas_name: Option<String>,
     pub version: &'static str,
 }
 
@@ -164,12 +169,24 @@ fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
     all.find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
 }
 
-/// The value of our cookie.
-fn cookie(request: &Request) -> Option<&str> {
+/// The value of one of our cookies.
+fn cookie<'a>(request: &'a Request, wanted: &str) -> Option<&'a str> {
     header(request, "Cookie")?.split(';').find_map(|c| {
         let (name, value) = c.trim().split_once('=')?;
-        (name == COOKIE).then_some(value)
+        (name == wanted).then_some(value)
     })
+}
+
+/// The host in a `Host` header, without the port.
+fn host_name(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    }
+}
+
+fn style_named(id: &str) -> Option<PathStyle> {
+    PathStyle::ALL.into_iter().find(|s| s.id() == id)
 }
 
 /// Whether a form was sent from our own page. Browsers say so; what says nothing is no browser,
@@ -188,6 +205,13 @@ fn from_here(request: &Request) -> bool {
         let from = origin.split_once("://").map(|(_, o)| o);
         from.is_some() && header(request, n) == from
     })
+}
+
+fn form(request: &mut Request) -> Option<String> {
+    let mut body = String::new();
+    let mut from = request.as_reader().take(BODY_LIMIT);
+    from.read_to_string(&mut body).ok()?;
+    Some(body)
 }
 
 impl Web {
@@ -233,20 +257,24 @@ impl Web {
             answer.kind = "text/css; charset=utf-8";
             return answer;
         }
-        let user = cookie(request).and_then(|c| self.sessions.user(c, &self.accounts));
+        let user = cookie(request, COOKIE).and_then(|c| self.sessions.user(c, &self.accounts));
         match (post, path, user) {
             (true, "/login", _) => self.sign_in(request),
             (true, "/logout", _) => {
-                if let Some(c) = cookie(request) {
+                if let Some(c) = cookie(request, COOKIE) {
                     self.sessions.end(c);
                 }
                 Answer::go_to("/login").with("Set-Cookie", self.cookie_of("", 0))
             }
+            (true, "/paths", Some(_)) => self.choose_paths(request),
             (true, _, _) => Answer::page(404, page::message("There is no such page.")),
             (false, "/login", None) => Answer::page(200, page::sign_in(self.accounts.any(), None)),
             (false, "/login", Some(_)) => Answer::go_to("/"),
             (false, _, None) => Answer::go_to("/login"),
-            (false, _, Some(user)) => self.show(path, query, &user),
+            (false, _, Some(user)) => {
+                let naming = self.naming(request);
+                self.show(&url, path, query, &user, naming)
+            }
         }
     }
 
@@ -255,16 +283,47 @@ impl Web {
         format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
     }
 
+    fn naming(&self, request: &Request) -> PathNaming {
+        let chosen = cookie(request, PATHS_COOKIE).and_then(style_named);
+        let reached = header(request, "Host").map_or("nas", host_name);
+        PathNaming {
+            style: chosen.unwrap_or_default(),
+            server: self
+                .options
+                .nas_name
+                .clone()
+                .unwrap_or_else(|| reached.to_string()),
+        }
+    }
+
+    /// Remember the choice in the browser, and go back to where it was made.
+    fn choose_paths(&self, request: &mut Request) -> Answer {
+        let Some(body) = form(request) else {
+            return Answer::page(400, page::message("The form could not be read."));
+        };
+        let style = page::query_value(&body, "style").and_then(|s| style_named(&s));
+        let back = page::query_value(&body, "back").unwrap_or_default();
+        // A place of ours only: two slashes would begin another site's address.
+        let plain = back.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+        let ours = back.starts_with('/') && !back.starts_with("//") && plain;
+        let answer = Answer::go_to(if ours { &back } else { "/" });
+        match style {
+            Some(style) => {
+                let value = format!(
+                    "{PATHS_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
+                    style.id()
+                );
+                answer.with("Set-Cookie", value)
+            }
+            None => answer,
+        }
+    }
+
     fn sign_in(&self, request: &mut Request) -> Answer {
         let from: Option<IpAddr> = request.remote_addr().map(|a| a.ip());
-        let mut body = String::new();
-        let read = request
-            .as_reader()
-            .take(BODY_LIMIT)
-            .read_to_string(&mut body);
-        if read.is_err() {
+        let Some(body) = form(request) else {
             return Answer::page(400, page::message("The form could not be read."));
-        }
+        };
         let field = |name| page::query_value(&body, name).unwrap_or_default();
         let (user, password) = (field("user"), field("password"));
         match self
@@ -289,7 +348,7 @@ impl Web {
         }
     }
 
-    fn show(&self, path: &str, query: &str, user: &str) -> Answer {
+    fn show(&self, url: &str, path: &str, query: &str, user: &str, naming: PathNaming) -> Answer {
         let mut console = lock(&self.console);
         console.freshen();
         let patience = Instant::now() + FIRST_READ;
@@ -300,7 +359,12 @@ impl Web {
             console = lock(&self.console);
             console.tick();
         }
+        // Others may want them otherwise; the lock is held until the page has its table.
+        let style = naming.style;
+        console.app.name_paths(naming);
         let frame = page::Frame {
+            url,
+            style,
             user,
             version: self.options.version,
             trouble: console.trouble.clone(),

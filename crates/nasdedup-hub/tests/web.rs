@@ -174,6 +174,22 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert_eq!(status(&places), "200", "{places}");
     assert_eq!(places.matches("class=\"path\"").count(), 2);
 
+    // How paths are written is remembered by the browser, and leads back to our own pages only.
+    for (back, to) in [
+        ("%2Fscans%3Fsort%3D1", "/scans?sort=1"),
+        ("%2F%2Fevil.example", "/"),
+        ("https%3A%2F%2Fevil.example", "/"),
+    ] {
+        let form = format!("style=windows&back={back}");
+        let chosen = web.ask("POST /paths", &[&cookie], &form);
+        assert!(chosen.contains(&format!("Location: {to}\r\n")), "{chosen}");
+        assert!(chosen.contains("nasdedup-paths=windows;"));
+    }
+    let both = format!("{cookie}; nasdedup-paths=windows");
+    let copies = web.ask("GET /duplicates", &[&both], "");
+    assert!(copies.contains("value=\"windows\" selected"), "{copies}");
+    assert_eq!(status(&web.ask("POST /paths", &[], "style=mac")), "404");
+
     // Nothing takes an order, and signing out ends it.
     assert_eq!(status(&web.ask("POST /scans", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("DELETE /scans", &[&cookie], "")), "405");

@@ -127,6 +127,11 @@ struct WebArgs {
     #[arg(long)]
     https: bool,
 
+    /// What this NAS is called on the network, for paths as other computers write them. Without
+    /// it, the name in the address the browser used.
+    #[arg(long, value_name = "NAME", env = "NASDEDUP_NAS_NAME")]
+    nas_name: Option<String>,
+
     /// Where the accounts are kept. Defaults to `accounts.json` beside the database.
     #[arg(long, value_name = "FILE", env = "NASDEDUP_ACCOUNTS")]
     accounts: Option<PathBuf>,
@@ -158,6 +163,7 @@ fn run(cli: Cli) -> Result<i32> {
                 accounts: args.accounts.unwrap_or_else(|| beside(&db)),
                 db,
                 https: args.https,
+                nas_name: args.nas_name,
                 version: nasdedup_agent::cli::APP_VERSION,
             };
             web::serve(options, |at| println!("the web pages are at http://{at}"))?;

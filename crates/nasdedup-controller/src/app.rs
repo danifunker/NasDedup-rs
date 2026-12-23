@@ -24,9 +24,9 @@ use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
-    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, ReferenceItem,
-    ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SpaceReport, Standing, UsageRow,
-    Verify, VolumeFigures, VolumeState, VolumeStatus,
+    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, PathNaming,
+    PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow,
+    SpaceReport, Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
 };
 
 /// How many past scans the app lists.
@@ -197,6 +197,15 @@ pub struct View {
     pub busy: bool,
 }
 
+/// One of the places something is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyPlace {
+    /// What the figures assume of it.
+    pub role: &'static str,
+    /// Its path in every way to write it, each with what it is for; one if there is but one.
+    pub ways: Vec<(&'static str, String)>,
+}
+
 #[derive(Debug, Clone)]
 pub enum AppAction {
     Open(Page),
@@ -267,6 +276,7 @@ pub struct AppController {
     version: String,
     /// Shows what is in the index and starts nothing.
     viewer: bool,
+    naming: PathNaming,
     scan: ScanController,
     compare: CompareController,
     show: ShowController,
@@ -302,6 +312,7 @@ impl AppController {
     fn start(notify: Arc<dyn Notify>, db: PathBuf, version: &str, viewer: bool) -> Self {
         let mut app = AppController {
             viewer,
+            naming: PathNaming::default(),
             scan: ScanController::new(Arc::clone(&notify)),
             compare: CompareController::new(Arc::clone(&notify)),
             show: ShowController::new(Arc::clone(&notify), db.clone(), version),
@@ -361,6 +372,11 @@ impl AppController {
             _ => self.sorts.remove(&page),
         };
         self.view()
+    }
+
+    /// How to write the paths of files on a NAS from now on.
+    pub fn name_paths(&mut self, naming: PathNaming) {
+        self.naming = naming;
     }
 
     /// Whether the index is being read.
@@ -426,8 +442,9 @@ impl AppController {
         out
     }
 
-    /// Every place of one row of the duplicates page, and what the figures assume of it.
-    pub fn places(&self, key: &str) -> Vec<(String, &'static str)> {
+    /// Every place of one row of the duplicates page, in every way to write it, and what the
+    /// figures assume of it.
+    pub fn places(&self, key: &str) -> Vec<CopyPlace> {
         let mut items = self.data.duplicates.items.iter();
         let Some(item) = items.find(|i| copies_key(i) == key) else {
             return Vec::new();
@@ -439,8 +456,17 @@ impl AppController {
                 (Role::Extra, _) => "Extra",
                 (Role::OtherVolume, _) => "The only one on its volume",
             };
-            let at = self.place(&c.volume_id, &c.path);
-            (at, role)
+            let volume = self.volume(&c.volume_id);
+            let ways = PathStyle::ALL.into_iter().filter_map(|style| {
+                let server = self.naming.server.clone();
+                let written = paths::named(&PathNaming { style, server }, volume, &c.path)?;
+                Some((style.title(), written))
+            });
+            let mut ways: Vec<_> = ways.collect();
+            if ways.is_empty() {
+                ways.push(("Path", self.place(&c.volume_id, &c.path)));
+            }
+            CopyPlace { role, ways }
         };
         item.paths.iter().map(place).collect()
     }
@@ -603,12 +629,12 @@ impl AppController {
 
     /// A stored path as the user knows it.
     fn path(&self, volume: &str, path: &str) -> String {
-        paths::on_nas(self.volume(volume), path).unwrap_or_else(|| native(path))
+        paths::named(&self.naming, self.volume(volume), path).unwrap_or_else(|| native(path))
     }
 
     /// The same, and which volume it is on where the path does not say so itself.
     fn place(&self, volume: &str, path: &str) -> String {
-        paths::on_nas(self.volume(volume), path)
+        paths::named(&self.naming, self.volume(volume), path)
             .unwrap_or_else(|| format!("{} ({})", native(path), self.volume_name(volume)))
     }
 
@@ -1590,7 +1616,7 @@ mod tests {
         let copies = fx.app.view_of(Page::Duplicates, Some(sort)).table;
         let places = fx.app.places(&copies.rows[0].key);
         assert_eq!(places.len(), 2);
-        assert!(places.iter().any(|(at, _)| at.contains("copy.txt")));
+        assert!(places.iter().any(|p| p.ways[0].1.contains("copy.txt")));
         assert!(fx.app.places("nothing").is_empty());
         let found = ("Found more than once", "0 folders, 1 file".to_string());
         assert!(fx.app.overview().contains(&found));

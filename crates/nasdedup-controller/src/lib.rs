@@ -33,6 +33,7 @@ pub mod volumes;
 
 pub use failure::{Failure, FailureKind};
 pub use job::{NoNotify, Notify};
+pub use paths::{PathNaming, PathStyle};
 
 pub use nasdedup_core::compare::{CompareOptions, CompareReport};
 pub use nasdedup_core::duplicates::{

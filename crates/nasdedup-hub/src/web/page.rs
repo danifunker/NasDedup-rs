@@ -3,14 +3,17 @@
 
 use std::fmt::Write;
 
-use nasdedup_controller::app::{Page, View};
-use nasdedup_controller::local_time_at;
+use nasdedup_controller::app::{CopyPlace, Page, View};
 use nasdedup_controller::table::{Cell, Locale};
+use nasdedup_controller::{local_time_at, PathStyle};
 
 pub const STYLE: &str = include_str!("style.css");
 
 /// What is around every page.
 pub struct Frame<'a> {
+    /// The address of this very page.
+    pub url: &'a str,
+    pub style: PathStyle,
     pub user: &'a str,
     pub version: &'a str,
     pub trouble: Option<String>,
@@ -203,6 +206,35 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     document(title, head, &body)
 }
 
+/// The pulldown for how paths are written. It has a button, since the pages have no script.
+fn path_choice(f: &Frame<'_>) -> String {
+    let mut out = format!(
+        "<form class=\"choice\" method=\"post\" action=\"/paths\">\
+         <input type=\"hidden\" name=\"back\" value=\"{}\">\
+         <label>Show paths as <select name=\"style\">",
+        escape(f.url)
+    );
+    for style in PathStyle::ALL {
+        let now = if style == f.style { " selected" } else { "" };
+        let example = match style {
+            PathStyle::Nas => "/volume1/share",
+            PathStyle::Windows => r"\\nas\share",
+            PathStyle::Mac => "/Volumes/share",
+            PathStyle::Smb => "smb://nas/share",
+            PathStyle::Cifs => "//nas/share",
+            PathStyle::Nfs => "nas:/volume1/share",
+        };
+        let _ = write!(
+            out,
+            "<option value=\"{}\"{now}>{} ({example})</option>",
+            style.id(),
+            style.title()
+        );
+    }
+    out.push_str("</select></label><button>Show</button></form>");
+    out
+}
+
 pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
     let mut out = String::from("<dl class=\"figures\">");
     for (what, value) in figures {
@@ -221,22 +253,30 @@ pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
     framed(f, "", "Overview", &out)
 }
 
-pub fn places(f: &Frame<'_>, places: &[(String, &'static str)]) -> String {
+pub fn places(f: &Frame<'_>, places: &[CopyPlace]) -> String {
     let mut out = String::from("<p><a href=\"/duplicates\">Back to all duplicates</a></p>");
     if places.is_empty() {
         out.push_str("<p>This is not in the index any more.</p>");
         return framed(f, "duplicates", "Copies", &out);
     }
-    out.push_str("<div class=\"wide\"><table><tr><th>Where</th><th>In the figures</th></tr>");
-    for (at, role) in places {
+    for (n, place) in places.iter().enumerate() {
         let _ = write!(
             out,
-            "<tr><td class=\"path\">{}</td><td>{role}</td></tr>",
-            escape(at)
+            "<h2>Copy {} <small>{}</small></h2><div class=\"wide\"><table>",
+            n + 1,
+            place.role
         );
+        for (what, path) in &place.ways {
+            let _ = write!(
+                out,
+                "<tr><th scope=\"row\">{what}</th><td class=\"path\"><code>{}</code></td></tr>",
+                escape(path)
+            );
+        }
+        out.push_str("</table></div>");
     }
     out.push_str(
-        "</table></div><p class=\"soft\">Any of them may be the one that stays. Look into a \
+        "<p class=\"soft\">Any of them may be the one that stays. Look into a \
          folder before removing it: files the rules exclude are not in the index.</p>",
     );
     framed(f, "duplicates", "Copies", &out)
@@ -247,6 +287,10 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
     let mut out = format!("<p class=\"soft\">{}</p>", escape(view.about));
     if !view.status.is_empty() {
         let _ = write!(out, "<p>{}</p>", escape(&view.status));
+    }
+    let has_paths = !matches!(view.page, Page::Volumes | Page::Space | Page::Usage);
+    if has_paths && !view.table.rows.is_empty() {
+        out.push_str(&path_choice(f));
     }
     if view.table.rows.is_empty() {
         let _ = write!(out, "<p>{}</p>", escape(view.empty));
@@ -318,6 +362,8 @@ mod tests {
     #[test]
     fn a_name_is_never_markup() {
         let frame = Frame {
+            url: "/\"><script>",
+            style: PathStyle::Nas,
             user: "admin",
             version: "0",
             trouble: None,
@@ -325,7 +371,14 @@ mod tests {
             loading: false,
         };
         let bad = "<img src=x onerror=alert(1)>\"'\u{202e}gpj.exe".to_string();
-        let page = places(&frame, &[(bad, "Extra")]);
+        let ways = vec![("Path", bad)];
+        let page = places(
+            &frame,
+            &[CopyPlace {
+                role: "Extra",
+                ways,
+            }],
+        ) + &path_choice(&frame);
         assert!(
             !page.contains("<img") && !page.contains("<script"),
             "{page}"
