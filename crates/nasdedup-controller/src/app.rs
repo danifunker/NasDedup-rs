@@ -96,7 +96,7 @@ impl Page {
             }
             Page::Extracted => "Archives and compressed disc images whose contents all lie on disk as well.",
             Page::Siblings => {
-                "Archives and disk images that hold mostly the same files as another, or as a folder. They are not copies."
+                "Archives, disk images and folders that hold mostly the same files as another. They are not copies."
             }
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
@@ -112,7 +112,7 @@ impl Page {
             Page::Duplicates => "No duplicates among the files whose contents were read.",
             Page::Reference => "Nothing outside a reference volume is known to be on one.",
             Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
-            Page::Siblings => "No archive or disk image is much like another, or like a folder.",
+            Page::Siblings => "No archive, disk image or folder is much like another.",
             Page::Scans => "Nothing has been scanned yet.",
             Page::Problems => "The scan read everything it visited.",
         }
@@ -1817,7 +1817,7 @@ mod tests {
             dated: 4,
             same_date: 3,
             unpacked_at: None,
-            method: "",
+            method: String::new(),
         };
         let differs = "Changed: a, b, c and 2 more; Not there: f";
         assert_eq!(differences_of(&row), differs);
@@ -1829,6 +1829,7 @@ mod tests {
         fx.app.data.siblings = SiblingReport {
             rows: vec![row],
             total: 1,
+            made_at: None,
         };
         fx.app.apply(AppAction::Open(Page::Siblings));
         let table = fx.app.view().table;

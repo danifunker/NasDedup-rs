@@ -6,8 +6,8 @@ use std::sync::Arc;
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
 use nasdedup_core::{
-    platform, run_scan_monitored, scan, volumes, Db, Rules, ScanMonitor, ScanOptions, ScanReport,
-    Verify,
+    platform, run_scan_monitored, scan, siblings, volumes, Db, Rules, ScanMonitor, ScanOptions,
+    ScanReport, Verify,
 };
 
 use crate::job::{Job, JobCtx, Notify};
@@ -93,7 +93,16 @@ impl Controller for ScanController {
             ScanAction::Start(request) => {
                 self.job = Some(Job::start("scan", Arc::clone(&self.notify), move |ctx| {
                     let _alone = lock(&request.db)?;
-                    scan_folder(&request, &Monitor(ctx))
+                    let mut report = scan_folder(&request, &Monitor(ctx))?;
+                    if report.completed {
+                        let done = refresh(&request.db, news(&report), &|| ctx.cancelled());
+                        // The scan itself is done and must not be reported as failed.
+                        if let Err(f) = done {
+                            let note = format!("the siblings were not worked out: {}", f.message);
+                            report.notes.push(note);
+                        }
+                    }
+                    Ok(report)
                 }));
                 Vec::new()
             }
@@ -133,6 +142,18 @@ impl ScanMonitor for Monitor<'_> {
             counts: counts.clone(),
         });
     }
+}
+
+/// Whether a scan found anything that was not in the index before.
+pub(crate) fn news(r: &ScanReport) -> bool {
+    let c = &r.counts;
+    c.new + c.changed + c.deleted + c.renamed + c.hashed_files + c.containers > 0
+}
+
+/// Work out anew what takes too long to be worked out for every look at it. The caller holds the
+/// database's lock.
+pub(crate) fn refresh(db: &Path, changed: bool, stopped: &dyn Fn() -> bool) -> Result<(), Failure> {
+    Ok(siblings::refresh(&Db::open(db)?, changed, stopped)?)
 }
 
 /// The rules a request asks for, or why they cannot be used.

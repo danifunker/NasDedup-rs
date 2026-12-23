@@ -136,11 +136,11 @@ List the archives whose files all lie on disk as well, unpacked
 
 ### `nasdedup show siblings`
 
-List the archives and disk images that hold mostly the same files as another one, or as a folder they were unpacked to, and what differs. These are not copies and are in no other figure. Compared are ZIP, 7z and RAR, discs (ISO, BIN, CHD) and disk images
+List the archives, disk images and folders that hold mostly the same files as another one, and what differs. An archive is also compared with the folder it was unpacked to. These are not copies and are in no other figure. Compared are folders, ZIP, 7z and RAR, discs (ISO, BIN, CHD) and disk images. Worked out after each scan
 
 | Argument | Description |
 | --- | --- |
-| `--limit <N>` | Show at most this many |
+| `--limit <N>` | Show at most this many, up to 1000 |
 
 ### `nasdedup show contents`
 

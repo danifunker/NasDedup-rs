@@ -38,7 +38,7 @@ use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 use crate::control::Control;
 use crate::job::{Job, JobCtx, Notify};
 use crate::report;
-use crate::scan::{rules_of, scan_folder, shares, ScanRequest};
+use crate::scan::{news, refresh, rules_of, scan_folder, shares, ScanRequest};
 use crate::table::format_size;
 use crate::{lock, Controller, Counts, Failure, FailureKind};
 
@@ -470,6 +470,7 @@ impl<'a> Service<'a> {
         let first_line = locked(&self.said).len();
         let mut noted: Vec<String> = Vec::new();
         let mut scans = self.req.scans.clone();
+        let mut changed = false;
         for all in &self.req.shares {
             match shares(all) {
                 Ok((found, ended)) => {
@@ -483,6 +484,7 @@ impl<'a> Service<'a> {
                     };
                     scans.extend(found.into_iter().map(one));
                     for r in ended {
+                        changed |= news(&r);
                         self.say(format!(
                             "{}: {}; {} entries ended",
                             r.root,
@@ -506,6 +508,7 @@ impl<'a> Service<'a> {
                     self.say(format!("scanning {path} was stopped; the next one goes on"));
                 }
                 Ok(r) => {
+                    changed |= news(&r);
                     let c = &r.counts;
                     self.say(format!(
                         "scanned {path} in {}: {} files, {} new, {} changed, {} deleted",
@@ -546,6 +549,7 @@ impl<'a> Service<'a> {
                 self.trouble(format!("the comparison failed: {}", f.message));
             }
         }
+        self.siblings(changed);
         if self.stopped() {
             return Ok(false);
         }
@@ -556,6 +560,17 @@ impl<'a> Service<'a> {
             self.say(format!("the report is in {}", folder.display()));
         }
         Ok(true)
+    }
+
+    fn siblings(&mut self, changed: bool) {
+        let dbs = self.req.scans.iter().chain(&self.req.shares).map(|s| &s.db);
+        let Some(db) = dbs.clone().next().filter(|db| db.exists()).cloned() else {
+            return;
+        };
+        self.step("looking for siblings".into());
+        if let Err(f) = refresh(&db, changed, &|| self.stopped()) {
+            self.trouble(format!("the siblings were not worked out: {}", f.message));
+        }
     }
 
     fn compare(&mut self, options: &CompareOptions) -> Result<(), Failure> {

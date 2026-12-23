@@ -73,12 +73,13 @@ pub enum ShowCommand {
     },
     /// List the archives whose files all lie on disk as well, unpacked.
     Extracted,
-    /// List the archives and disk images that hold mostly the same files as
-    /// another one, or as a folder they were unpacked to, and what differs.
-    /// These are not copies and are in no other figure. Compared are ZIP, 7z
-    /// and RAR, discs (ISO, BIN, CHD) and disk images.
+    /// List the archives, disk images and folders that hold mostly the same
+    /// files as another one, and what differs. An archive is also compared with
+    /// the folder it was unpacked to. These are not copies and are in no other
+    /// figure. Compared are folders, ZIP, 7z and RAR, discs (ISO, BIN, CHD) and
+    /// disk images. Worked out after each scan.
     Siblings {
-        /// Show at most this many.
+        /// Show at most this many, up to 1000.
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
@@ -470,14 +471,15 @@ fn print_extracted(rows: &[ExtractedRow]) {
 
 fn print_siblings(report: &SiblingReport) {
     if report.rows.is_empty() {
-        println!("No archive or disk image is much like another, or like a folder.");
+        println!("No archive, disk image or folder is much like another.");
     }
     let place = |s: &Side| match &s.inside {
         Some(inside) => format!("{inside}, in {} [{}]", s.path, s.volume_id),
         None => format!("{} [{}]", s.path, s.volume_id),
     };
     for r in &report.rows {
-        println!("{:>4}%  {}", r.percent, place(&r.one));
+        let what = if r.one.folder { "folder  " } else { "" };
+        println!("{:>4}%  {what}{}", r.percent, place(&r.one));
         let what = if r.other.folder { "folder  " } else { "" };
         println!("  like  {what}{}", place(&r.other));
         println!(

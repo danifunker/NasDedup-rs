@@ -10,6 +10,9 @@
 //!   folder does not count against it: a build adds thousands of files to an unpacked
 //!   source tree. The top folder most archives have may have been renamed.
 //!
+//! - **Two folders** are siblings when more than half of the smaller one's files are in the
+//!   other at the same paths (`folders.rs`).
+//!
 //! Files are the same when size and CRC32 are, which every archive stores. **Dates**
 //! never make a match, they are told beside it: how many of the files that are the
 //! same have kept the archive's date, how many that differ are newer, and when most of
@@ -20,15 +23,20 @@
 //! For now these are ZIP, 7z and RAR, discs (ISO, raw or in a CHD) and disk images (raw or in a
 //! CHD); a CHD is an archive with the image in it, so its image is what is compared.
 //!
+//! Working this out takes a while in a large index, so [`refresh`] does it after a scan and keeps
+//! the result, which is what [`siblings`] shows.
+//!
 //! Only listings that are complete count. Office documents and e-books are ZIP files too,
 //! but share their parts with every other one, so they are left out.
+
+mod folders;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::tree::join;
@@ -61,7 +69,7 @@ const NAMED: usize = 10;
 const HOUR: i64 = 3600;
 
 /// One of two siblings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Side {
     pub volume_id: String,
     /// The file or folder on disk.
@@ -74,14 +82,14 @@ pub struct Side {
 }
 
 /// Two that hold mostly the same.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiblingRow {
-    /// The one that is compared with: an archive or disk image.
+    /// An archive or disk image, or the smaller of two folders.
     pub one: Side,
     pub other: Side,
     /// Files with the same contents.
     pub same: u64,
-    /// Of `one`'s files, or of the larger one's when neither is a folder.
+    /// Of `one`'s files; of the larger one's when neither is a folder.
     pub percent: u8,
     /// The same path with other contents.
     pub changed: u64,
@@ -92,7 +100,7 @@ pub struct SiblingRow {
     /// The first of them.
     pub changed_paths: Vec<String>,
     pub missing_paths: Vec<String>,
-    /// Empty for a folder.
+    /// Empty for an archive and a folder.
     pub added_paths: Vec<String>,
     /// Of the changed ones, those with a later date in `other`.
     pub newer: u64,
@@ -101,14 +109,16 @@ pub struct SiblingRow {
     pub same_date: u64,
     /// When most of the folder's files were created, in Unix seconds.
     pub unpacked_at: Option<i64>,
-    pub method: &'static str,
+    pub method: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SiblingReport {
     pub rows: Vec<SiblingRow>,
     /// Of all, also those `rows` has no room for.
     pub total: u64,
+    /// When this was worked out, in Unix seconds.
+    pub made_at: Option<i64>,
 }
 
 type Hash = Vec<u8>;
@@ -138,7 +148,54 @@ struct Sketched {
     sketch: Vec<u64>,
 }
 
+/// Rows kept of the result.
+const KEPT: usize = 1000;
+
+/// The name of the result in the index.
+const NAME: &str = "siblings";
+
+/// What the last scan's [`refresh`] found; worked out now if there was none yet.
 pub fn siblings(db: &Db, limit: usize) -> Result<SiblingReport> {
+    let mut report = match stored(db)? {
+        Some(report) => report,
+        None => work_out(db, &|| false)?,
+    };
+    report.rows.truncate(limit);
+    Ok(report)
+}
+
+fn stored(db: &Db) -> Result<Option<SiblingReport>> {
+    let body: Option<String> = db
+        .conn
+        .query_row(
+            "SELECT body FROM results WHERE name = ?1",
+            params![NAME],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // One that an older version wrote and this one cannot read is worked out again.
+    Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+}
+
+/// Work the siblings out anew and keep them. For whoever has the right to fill the database, when
+/// a scan has ended. `changed` is whether it found anything new. Stopped, it keeps the old ones.
+pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
+    if !changed && stored(db)?.is_some() {
+        return Ok(());
+    }
+    let report = work_out(db, stopped)?;
+    if stopped() {
+        return Ok(());
+    }
+    db.conn.execute(
+        "INSERT INTO results (name, made_at, body) VALUES (?1, ?2, ?3)
+         ON CONFLICT (name) DO UPDATE SET made_at = excluded.made_at, body = excluded.body",
+        params![NAME, report.made_at, serde_json::to_string(&report)?],
+    )?;
+    Ok(())
+}
+
+fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<SiblingReport> {
     db.large_cache()?;
     let all = sketches(db)?;
     let mut finder = Finder {
@@ -148,11 +205,18 @@ pub fn siblings(db: &Db, limit: usize) -> Result<SiblingReport> {
     };
     let mut rows = Vec::new();
     for (one, other) in pairs(&all) {
+        if stopped() {
+            break;
+        }
         rows.extend(finder.archives(&all[one], &all[other])?);
     }
     for archive in &all {
+        if stopped() {
+            break;
+        }
         rows.extend(finder.folders(archive)?);
     }
+    rows.extend(folders::pairs(db, stopped)?);
     // Those with the most in common first; of equal ones, those that differ least.
     rows.sort_by_cached_key(|r: &SiblingRow| {
         let differ = r.changed + r.missing;
@@ -160,8 +224,13 @@ pub fn siblings(db: &Db, limit: usize) -> Result<SiblingReport> {
         (Reverse(r.percent), differ, Reverse(r.same), names)
     });
     let total = rows.len() as u64;
-    rows.truncate(limit);
-    Ok(SiblingReport { rows, total })
+    rows.truncate(KEPT);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    Ok(SiblingReport {
+        rows,
+        total,
+        made_at: now.ok().map(|d| d.as_secs() as i64),
+    })
 }
 
 /// Spreads the bits, so that the smallest hashes are a fair choice of files.
@@ -584,7 +653,7 @@ impl SiblingRow {
             dated: 0,
             same_date: 0,
             unpacked_at: None,
-            method: "files matched by size and CRC32",
+            method: "files matched by size and CRC32".into(),
         }
     }
 }

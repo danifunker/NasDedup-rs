@@ -9,7 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use disk_core::filesystem::{CreateFileOptions, EditableFilesystem, Filesystem};
 use fs_pc::fat::{create_blank_fat, FatFilesystem};
-use nasdedup_core::siblings::{siblings, SiblingRow};
+use nasdedup_core::siblings::{refresh, siblings, SiblingRow};
 use nasdedup_core::{run_scan, Db, Rules, ScanOptions};
 use zip::write::SimpleFileOptions;
 
@@ -42,6 +42,7 @@ impl Fixture {
         opts.scratch_dir = Some(self.tmp.path().join("scratch"));
         let report = run_scan(&mut self.db, &opts).unwrap();
         assert_eq!(report.counts.errors, 0, "{:?}", report.errors);
+        refresh(&self.db, true, &|| false).unwrap();
         siblings(&self.db, 100).unwrap().rows
     }
 }
@@ -170,4 +171,50 @@ fn archives_and_disks_with_few_differences_are_like_each_other_in_any_form() {
     assert!(packed.path.ends_with("later.zip"));
     assert_eq!(packed.inside.as_deref(), Some("later.img"));
     assert_eq!((rows[0].same, rows[0].changed), (8, 1));
+}
+
+// Two folders with few differences are one pair, and nothing inside them is another.
+#[test]
+fn two_folders_with_few_differences_are_like_each_other() {
+    let mut fx = Fixture::new();
+    for (name, data) in files("project/app/") {
+        fx.write(&name, &data);
+    }
+    for (name, data) in files("backup/2024/old app/") {
+        fx.write(&name, &data);
+    }
+    fx.write("backup/2024/old app/FILE0.TXT", b"changed");
+    fs::remove_file(fx.root.join("backup/2024/old app/FILE1.TXT")).unwrap();
+    let rows = fx.found();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert!(row.one.path.ends_with("backup/2024/old app") && row.one.folder);
+    assert!(row.other.path.ends_with("project/app") && row.other.folder);
+    assert_eq!(
+        (row.same, row.changed, row.missing, row.added),
+        (8, 1, 0, 1)
+    );
+    assert_eq!(row.percent, 88);
+    assert_eq!(
+        (&row.changed_paths[..], &row.added_paths[..]),
+        (&["FILE0.TXT".into()][..], &["FILE1.TXT".into()][..])
+    );
+}
+
+#[test]
+fn folders_that_are_the_same_are_no_siblings_and_the_result_is_kept() {
+    let mut fx = Fixture::new();
+    for (name, data) in files("a/one/").iter().chain(&files("b/two/")) {
+        fx.write(name, data);
+    }
+    assert!(fx.found().is_empty());
+    // Shown as it was worked out, until a scan that found something says otherwise.
+    fx.write("b/two/FILE0.TXT", b"changed");
+    let before = siblings(&fx.db, 10).unwrap();
+    refresh(&fx.db, false, &|| false).unwrap();
+    assert_eq!(siblings(&fx.db, 10).unwrap().made_at, before.made_at);
+    assert_eq!(fx.found().len(), 1);
+    // One that is stopped leaves the last one.
+    refresh(&fx.db, true, &|| true).unwrap();
+    assert_eq!(siblings(&fx.db, 10).unwrap().rows.len(), 1);
 }
