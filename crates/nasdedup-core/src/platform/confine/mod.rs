@@ -14,8 +14,9 @@
 //! A Linux kernel without seccomp, such as Synology's, is the one exception, and only for a
 //! helper that starts as root: it must then get all of an empty root folder
 //! (`/var/empty`), an account of its own, no capabilities and no new processes.
-//! That leaves it no file to open and nothing to run. It could still open a socket, so
-//! the container that scans has no network.
+//! That leaves it no file to open and nothing to run. It could still open a socket.
+//!
+//! `shut_in` does the same for the part of the hub that takes web requests.
 //!
 //! A frame is a length, a mark for an attached file, a handle (Windows), and the
 //! message.
@@ -24,6 +25,8 @@ use std::io::{self, Read};
 
 #[cfg(unix)]
 mod unix;
+#[cfg(target_os = "linux")]
+pub use unix::shut_in;
 #[cfg(unix)]
 pub use unix::{confine, pipe, HelperLink, Link};
 

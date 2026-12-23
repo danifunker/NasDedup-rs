@@ -16,6 +16,9 @@
 //! - **Shares.** Instead of folders it can be given the one they are all in, such as a NAS's
 //!   volume. That is listed again in every round, so a new share is scanned without
 //!   being named, and one that is gone or left out from now on leaves the index.
+//! - **Orders.** With a [`Control`] another shell can start or stop a round and change the time;
+//!   what it chose is kept and goes before what the command line says. A round
+//!   that was stopped so counts as done: the next one is the next night's.
 //! - **Trouble.** What fails is said, in the log and the report, and the rest goes on. A round
 //!   that fails waits for the next day; neither it nor a database that cannot be
 //!   written ends the service, which would only be started again and again.
@@ -32,6 +35,7 @@ use nasdedup_core::platform::LocalTime;
 use nasdedup_core::reference::{reference, ReferenceQuery};
 use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
+use crate::control::Control;
 use crate::job::{Job, JobCtx, Notify};
 use crate::report;
 use crate::scan::{rules_of, scan_folder, shares, ScanRequest};
@@ -63,6 +67,12 @@ impl std::str::FromStr for TimeOfDay {
     }
 }
 
+impl std::fmt::Display for TimeOfDay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.0 / 3600, self.0 % 3600 / 60)
+    }
+}
+
 impl TimeOfDay {
     /// Seconds since it last was this time, when it is `now` seconds after midnight.
     fn since(self, now: i64) -> i64 {
@@ -70,7 +80,7 @@ impl TimeOfDay {
     }
 
     /// Seconds until it is this time again.
-    fn until(self, now: i64) -> i64 {
+    pub(crate) fn until(self, now: i64) -> i64 {
         DAY - self.since(now)
     }
 
@@ -100,6 +110,8 @@ pub struct ServiceRequest {
     pub compare: Option<CompareOptions>,
     /// A folder of our own for the report.
     pub report: Option<PathBuf>,
+    /// Through which another shell gives orders and looks on.
+    pub control: Option<Arc<Control>>,
 }
 
 #[derive(Debug)]
@@ -195,6 +207,8 @@ struct Service<'a> {
     problems: u64,
     /// When the last round ended, if that was in this run: the database may refuse to keep it.
     last: Option<i64>,
+    /// This round was asked for, whatever the time.
+    by_hand: bool,
 }
 
 /// Watches a scan or comparison for a stop, and says now and then that it goes on.
@@ -215,7 +229,7 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl ScanMonitor for Watch<'_> {
     fn cancelled(&self) -> bool {
-        self.service.ctx.cancelled()
+        self.service.stopped()
     }
 
     fn enough(&self) -> bool {
@@ -223,10 +237,13 @@ impl ScanMonitor for Watch<'_> {
     }
 
     fn progress(&self, at: &str, counts: &Counts) {
+        let files = counts.files + counts.rollup_files;
+        if let Some(control) = &self.service.req.control {
+            control.progress(at, files, counts.hashed_bytes);
+        }
         let mut last = locked(&self.last);
         if last.elapsed() >= STILL_THERE {
             *last = Instant::now();
-            let files = counts.files + counts.rollup_files;
             self.service.say(format!(
                 "{}: {files} files so far, {} read, now at {at}",
                 self.what,
@@ -236,7 +253,7 @@ impl ScanMonitor for Watch<'_> {
     }
 }
 
-fn wall_now() -> i64 {
+pub(crate) fn wall_now() -> i64 {
     platform::local_time().wall_seconds()
 }
 
@@ -279,11 +296,16 @@ impl<'a> Service<'a> {
             said: Mutex::default(),
             problems: 0,
             last: None,
+            by_hand: req.once,
         })
     }
 
     fn say(&self, text: String) {
         let at = platform::local_time();
+        if let Some(control) = &self.req.control {
+            let text = text.clone();
+            control.say(Line { at, text });
+        }
         let mut said = locked(&self.said);
         said.push(Line { at, text });
         self.ctx.tell(said.clone());
@@ -294,6 +316,23 @@ impl<'a> Service<'a> {
         self.say(format!("Warning: {line}"));
     }
 
+    /// Whether this round is to end, or everything.
+    fn stopped(&self) -> bool {
+        self.ctx.cancelled() || self.req.control.as_ref().is_some_and(|c| c.stopping())
+    }
+
+    /// When rounds start, unless only when asked.
+    fn at(&self) -> Option<TimeOfDay> {
+        match &self.req.control {
+            Some(control) => control.schedule(self.req.at),
+            None => Some(self.req.at),
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.req.control.as_ref().is_some_and(|c| c.waiting())
+    }
+
     fn run(mut self) -> Result<ServiceEffect, Failure> {
         if self.req.once {
             let _alone = lock(&self.req.db)?;
@@ -302,11 +341,19 @@ impl<'a> Service<'a> {
         }
         let mut waiting = false;
         while !self.ctx.cancelled() {
-            if is_due(self.last_round(), wall_now(), self.req.at) {
+            self.by_hand = self.asked();
+            let due = |at| is_due(self.last_round(), wall_now(), at);
+            if self.by_hand || self.at().is_some_and(due) {
                 match WorkLock::take(&self.req.db) {
                     Ok(Some(_alone)) => {
                         waiting = false;
+                        if let Some(control) = &self.req.control {
+                            control.begin();
+                        }
                         self.guarded_round();
+                        if let Some(control) = &self.req.control {
+                            control.end();
+                        }
                     }
                     Ok(None) if !waiting => {
                         waiting = true;
@@ -315,6 +362,10 @@ impl<'a> Service<'a> {
                     Ok(None) => {}
                     Err(e) => {
                         self.trouble(format!("this round could not begin: {e:#}"));
+                        // Or it would be tried without end.
+                        if let Some(control) = &self.req.control {
+                            control.stop();
+                        }
                         self.remember();
                     }
                 }
@@ -336,8 +387,9 @@ impl<'a> Service<'a> {
     /// One round, whatever comes of it, and then the wait for the next.
     fn guarded_round(&mut self) {
         match catch_unwind(AssertUnwindSafe(|| self.round())) {
-            // One that was told to stop is not done: it is due again at the next start.
-            Ok(Ok(false)) => return,
+            // Cut off with the whole program it is not done: it is due again at the next start.
+            Ok(Ok(false)) if self.ctx.cancelled() => return,
+            Ok(Ok(false)) => self.say("this round was stopped; the next one goes on".into()),
             Ok(Ok(true)) => {}
             Ok(Err(f)) => self.trouble(format!("this round failed: {}", f.message)),
             Err(_) => self.trouble("this round failed: internal error".into()),
@@ -347,7 +399,13 @@ impl<'a> Service<'a> {
 
     fn sleep(&self, seconds: u64) {
         let until = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < until && !self.ctx.cancelled() {
+        let (asked, at) = (self.asked(), self.at());
+        // An order is carried out at once.
+        while Instant::now() < until
+            && !self.ctx.cancelled()
+            && self.asked() == asked
+            && self.at() == at
+        {
             std::thread::sleep(TICK);
         }
     }
@@ -372,7 +430,10 @@ impl<'a> Service<'a> {
     }
 
     fn say_next(&self) {
-        let left = self.req.at.until(wall_now());
+        let Some(at) = self.at() else {
+            return self.say("the next round starts when it is asked for".into());
+        };
+        let left = at.until(wall_now());
         self.say(format!(
             "the next round starts in {} h {} min",
             left / 3600,
@@ -387,6 +448,14 @@ impl<'a> Service<'a> {
             end,
             last: Mutex::new(Instant::now()),
         }
+    }
+
+    /// Say what begins now, also to who looks on.
+    fn step(&self, what: String) {
+        if let Some(control) = &self.req.control {
+            control.step(&what);
+        }
+        self.say(what);
     }
 
     /// All folders, then the comparison, then the report. False when it was told to stop.
@@ -419,11 +488,11 @@ impl<'a> Service<'a> {
             }
         }
         for scan in &scans {
-            if self.ctx.cancelled() {
+            if self.stopped() {
                 return Ok(false);
             }
             let path = scan.path.display().to_string();
-            self.say(format!("scanning {path}"));
+            self.step(format!("scanning {path}"));
             let result = scan_folder(scan, &self.watch(format!("scanning {path}"), None));
             match result {
                 Ok(r) if !r.completed => {
@@ -470,7 +539,7 @@ impl<'a> Service<'a> {
                 self.trouble(format!("the comparison failed: {}", f.message));
             }
         }
-        if self.ctx.cancelled() {
+        if self.stopped() {
             return Ok(false);
         }
         if let Some(folder) = &self.req.report {
@@ -488,9 +557,9 @@ impl<'a> Service<'a> {
         if options.confirm {
             let now = wall_now();
             // Started by hand, it may read until that time comes; on a schedule, only at night.
-            let left = self.req.until.map(|until| match self.req.once {
-                true => until.until(now),
-                false => self.req.at.left_until(until, now),
+            let left = self.req.until.map(|until| match self.at() {
+                Some(at) if !self.by_hand => at.left_until(until, now),
+                _ => until.until(now),
             });
             match left {
                 Some(..=0) => self.say(
@@ -506,7 +575,7 @@ impl<'a> Service<'a> {
         }
         let last = steps.len() - 1;
         for (step, (confirm, end)) in steps.into_iter().enumerate() {
-            if self.ctx.cancelled() {
+            if self.stopped() {
                 return Ok(());
             }
             let what = if confirm {
@@ -514,7 +583,7 @@ impl<'a> Service<'a> {
             } else {
                 "comparing files of the same size"
             };
-            self.say(what.into());
+            self.step(what.into());
             let mut db = Db::open(&self.req.db)?;
             let options = CompareOptions {
                 confirm,
@@ -710,6 +779,77 @@ mod tests {
             once: true,
             compare: Some(CompareOptions::default()),
             report: Some(tmp.join("data/report")),
+            control: None,
+        }
+    }
+
+    // Milestone 7: the console starts, stops and plans rounds of the service beside it.
+    #[test]
+    fn another_shell_can_start_stop_and_plan_rounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.scans.remove(1);
+        req.once = false;
+        let control = Arc::new(Control::new(req.db.clone()));
+        req.control = Some(Arc::clone(&control));
+        // Chosen before the first start: nothing begins by itself then.
+        control.set_schedule(None).unwrap();
+        let mut c = ServiceController::new(Arc::new(NoNotify));
+        c.apply(ServiceAction::Start(Box::new(req.clone())));
+        let mut said = Vec::new();
+        let mut wait_for = |c: &mut ServiceController, what: &str, times: usize| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                for effect in c.tick() {
+                    if let ServiceEffect::Said(line) = effect {
+                        said.push(line.text);
+                    }
+                }
+                if said.iter().filter(|l| l.contains(what)).count() >= times {
+                    return said.clone();
+                }
+                assert!(Instant::now() < deadline, "{what}: {said:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let asked_for = "when it is asked for";
+        let said = wait_for(&mut c, asked_for, 1);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(control.running().is_none());
+        for round in [1, 2] {
+            control.scan_now();
+            let said = wait_for(&mut c, asked_for, 1 + round);
+            let scanned = said.iter().filter(|l| l.starts_with("scanned ")).count();
+            assert_eq!(scanned, 2 * round, "{said:?}");
+        }
+        assert!(control.lines()[0].text.contains(asked_for));
+        // A time that has passed since the last round is due, one still to come is not.
+        let next = TimeOfDay((wall_now() + 2 * HOUR).rem_euclid(DAY) / 60 * 60);
+        control.set_schedule(Some(next)).unwrap();
+        c.apply(ServiceAction::Cancel);
+
+        // Kept for the next start, and before what the command line says.
+        let again = Control::new(req.db.clone());
+        assert_eq!(again.schedule(req.at), Some(next));
+        assert_eq!(
+            Control::new(tmp.path().join("no.db")).schedule(req.at),
+            Some(req.at)
+        );
+        // A stop ends the round that runs, and takes back one that was only asked for.
+        again.scan_now();
+        again.stop();
+        assert!(!again.waiting());
+        again.begin();
+        again.stop();
+        assert!(again.stopping() && again.running().is_some_and(|r| r.stopping));
+        again.scan_now();
+        assert!(again.waiting(), "another one after it");
+    }
+
+    #[test]
+    fn a_time_of_day_is_written_as_it_is_read() {
+        for time in ["00:00", "02:30", "23:59"] {
+            assert_eq!(time.parse::<TimeOfDay>().unwrap().to_string(), time);
         }
     }
 

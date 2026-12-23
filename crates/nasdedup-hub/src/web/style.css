@@ -37,10 +37,11 @@ td:first-child:not(.n) { min-width: 11rem; }
 .t { white-space: nowrap; }
 .path { overflow-wrap: anywhere; min-width: 16rem; }
 .choice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0; }
+input[type=radio], input[type=time] { display: inline-block; width: auto; margin: 0 .25rem 0 0; }
 .choice label { margin: 0; color: var(--soft); }
 select { padding: .4rem; font: inherit; color: var(--ink); background: var(--card);
   border: 1px solid var(--soft); border-radius: 6px; max-width: 100%; }
-main .choice button { background: var(--card); color: var(--ink); border: 1px solid var(--soft); padding: .4rem .8rem; }
+main form[action="/paths"] button { background: var(--card); color: var(--ink); border: 1px solid var(--soft); padding: .4rem .8rem; }
 h2 { font-size: 1.05rem; margin: 1.25rem 0 .5rem; }
 h2 small { font-weight: normal; color: var(--soft); margin-left: .5rem; }
 th[scope=row] { width: 11rem; color: var(--soft); font-weight: normal; }

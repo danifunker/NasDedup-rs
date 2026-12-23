@@ -11,7 +11,7 @@ fn hub(tmp: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_nasdedup-hub"));
     c.env("NASDEDUP_DB", tmp.join("data/nas-agent.db"));
     c.env("NASDEDUP_HUB_DB", tmp.join("data/hub.db"));
-    c.env_remove("NASDEDUP_ACCOUNTS");
+    c.env_remove("NASDEDUP_NAS_NAME");
     c
 }
 
@@ -29,15 +29,17 @@ impl Drop for Web {
 
 impl Web {
     fn start(tmp: &Path) -> Web {
-        let mut child = hub(tmp)
-            .args(["web", "--listen", "127.0.0.1:0"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Self::run(hub(tmp).args(["web", "--listen", "127.0.0.1:0"]))
+    }
+
+    fn run(command: &mut Command) -> Web {
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
         let mut line = String::new();
         let mut said = BufReader::new(child.stdout.take().unwrap());
         said.read_line(&mut line).unwrap();
         let address = line.trim().rsplit('/').next().unwrap().to_string();
+        // It must be able to go on talking.
+        std::thread::spawn(move || said.lines().for_each(drop));
         Web { child, address }
     }
 
@@ -60,6 +62,45 @@ impl Web {
 
 fn status(answer: &str) -> &str {
     answer.split(' ').nth(1).unwrap()
+}
+
+/// What a program prints.
+fn printed(command: &mut Command) -> String {
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The `Cookie` header that an answer sets.
+fn cookie_in(answer: &str) -> String {
+    let set = answer.lines().find_map(|l| l.strip_prefix("Set-Cookie: "));
+    let set = set.unwrap_or_else(|| panic!("{answer}"));
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"));
+    format!("Cookie: {}", set.split(';').next().unwrap())
+}
+
+/// A new link, used: the cookie of a browser that is signed in.
+fn signed_in(tmp: &Path, web: &Web) -> String {
+    let said = printed(hub(tmp).arg("sign-in-link"));
+    let link = said.lines().find(|l| l.contains("/sign-in?key=")).unwrap();
+    let link = link.trim();
+    assert!(link.starts_with(&format!("http://{}/", web.address)));
+    let key = link.split_once("key=").unwrap().1;
+    // Looking does not use it up, as a program that previews links would.
+    for _ in 0..2 {
+        let look = web.ask(&format!("GET /sign-in?key={key}"), &[], "");
+        assert_eq!(status(&look), "200");
+        assert!(!look.contains("Set-Cookie"));
+    }
+    let form = format!("key={key}");
+    let answer = web.ask("POST /sign-in", &[], &form);
+    assert_eq!(status(&answer), "303", "{answer}");
+    assert_eq!(status(&web.ask("POST /sign-in", &[], &form)), "410");
+    assert_eq!(
+        status(&web.ask(&format!("GET /sign-in?{form}"), &[], "")),
+        "410"
+    );
+    cookie_in(&answer)
 }
 
 fn set_password(tmp: &Path, password: &str) {
@@ -93,10 +134,9 @@ const PAGES: [&str; 11] = [
 fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     let tmp = tempfile::tempdir().unwrap();
     let web = Web::start(tmp.path());
-    // Before there is an account it says how to make one.
-    assert!(web
-        .ask("GET /login", &[], "")
-        .contains("nasdedup-hub reset-password"));
+    // Without an account it only says how to make a link.
+    let login = web.ask("GET /login", &[], "");
+    assert!(login.contains("nasdedup-hub sign-in-link") && !login.contains("password"));
     for page in PAGES {
         let answer = web.ask(&format!("GET {page}"), &[], "");
         assert_eq!(status(&answer), "303", "{page}: {answer}");
@@ -124,10 +164,7 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
 
     let right = web.ask("POST /login", &[], form);
     assert_eq!(status(&right), "303", "{right}");
-    let set = right.lines().find_map(|l| l.strip_prefix("Set-Cookie: "));
-    let set = set.unwrap();
-    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict"));
-    let cookie = format!("Cookie: {}", set.split(';').next().unwrap());
+    let by_password = cookie_in(&right);
 
     // Two copies, one with a name that would be markup if it were let.
     for share in ["A", "B"] {
@@ -153,12 +190,11 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     round.wait().unwrap();
 
     let web = Web::start(tmp.path());
-    // Sessions are kept in memory, so the one of the other process is unknown here.
-    let old = web.ask("GET /", &[&cookie], "");
-    assert_eq!(status(&old), "303");
-    let right = web.ask("POST /login", &[], form);
-    let set = right.lines().find_map(|l| l.strip_prefix("Set-Cookie: "));
-    let cookie = format!("Cookie: {}", set.unwrap().split(';').next().unwrap());
+    // A session outlives a restart, until its password changes.
+    assert_eq!(status(&web.ask("GET /", &[&by_password], "")), "200");
+    set_password(tmp.path(), "battery staple");
+    assert_eq!(status(&web.ask("GET /", &[&by_password], "")), "303");
+    let cookie = signed_in(tmp.path(), &web);
     for page in PAGES {
         let answer = web.ask(&format!("GET {page}"), &[&cookie], "");
         let expected = if page.contains('?') { "404" } else { "200" };
@@ -190,11 +226,69 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert!(copies.contains("value=\"windows\" selected"), "{copies}");
     assert_eq!(status(&web.ask("POST /paths", &[], "style=mac")), "404");
 
-    // Nothing takes an order, and signing out ends it.
+    // This one scans nothing, so nothing takes an order; and signing out ends it.
+    assert_eq!(status(&web.ask("GET /scan", &[&cookie], "")), "404");
+    assert_eq!(status(&web.ask("POST /scan/start", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("POST /scans", &[&cookie], "")), "404");
     assert_eq!(status(&web.ask("DELETE /scans", &[&cookie], "")), "405");
     assert_eq!(status(&web.ask("POST /logout", &[&cookie], "")), "303");
     assert_eq!(status(&web.ask("GET /", &[&cookie], "")), "303");
+}
+
+// One program scans and shows, and the pages say when it scans.
+#[test]
+fn a_scan_is_started_and_planned_from_the_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let early = hub(tmp.path()).arg("sign-in-link").output().unwrap();
+    assert_eq!(early.status.code(), Some(2), "nothing shows pages yet");
+    let share = tmp.path().join("shares/Media");
+    fs::create_dir_all(&share).unwrap();
+    fs::write(share.join("a.txt"), "a").unwrap();
+    let web = Web::run(
+        hub(tmp.path())
+            .args(["serve", "--web", "127.0.0.1:0", "--shares"])
+            .arg(tmp.path().join("shares")),
+    );
+    for order in ["start", "stop", "schedule"] {
+        let answer = web.ask(&format!("POST /scan/{order}"), &[], "when=asked");
+        assert_eq!(status(&answer), "404", "nobody is signed in");
+    }
+    let cookie = signed_in(tmp.path(), &web);
+    // The page, once it says so.
+    let wait_for = |what: &str, times: usize| {
+        for _ in 0..600 {
+            let page = web.ask("GET /scan", &[&cookie], "");
+            if page.matches(what).count() >= times {
+                return page;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("{what}: {}", web.ask("GET /scan", &[&cookie], ""));
+    };
+    let page = wait_for("Nothing is running", 1);
+    assert!(page.contains("Every day at 02:00"), "{page}");
+
+    let order = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
+    assert_eq!(
+        status(&order("/scan/schedule", "when=daily&at=25%3A00")),
+        "400"
+    );
+    let changed = order("/scan/schedule", "when=daily&at=03%3A15");
+    assert!(changed.contains("Location: /scan\r\n"), "{changed}");
+    assert!(web
+        .ask("GET /scan", &[&cookie], "")
+        .contains("Every day at 03:15"));
+    order("/scan/schedule", "when=asked&at=03%3A15");
+    let page = web.ask("GET /scan", &[&cookie], "");
+    assert!(page.contains("Only when you press Scan now"), "{page}");
+
+    let before = page.matches("1 new, 0 changed").count();
+    assert_eq!(before, 1, "{page}");
+    fs::write(share.join("b.txt"), "b").unwrap();
+    assert_eq!(status(&order("/scan/start", "")), "303");
+    wait_for("1 new, 0 changed", 2);
+    assert!(printed(hub(tmp.path()).arg("sign-out")).contains("signed out: 1"));
+    assert_eq!(status(&web.ask("GET /scan", &[&cookie], "")), "303");
 }
 
 #[test]

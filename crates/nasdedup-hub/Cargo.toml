@@ -27,6 +27,7 @@ serde_json.workspace = true
 tiny_http = { version = "0.12", default-features = false }
 argon2 = "0.5"
 getrandom = "0.4"
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-pub(crate) mod confine;
+pub mod confine;
 mod identity;
 #[cfg(any(target_os = "linux", test))]
 mod mountinfo;
@@ -199,6 +199,15 @@ pub fn local_time() -> LocalTime {
 /// What the clock on the wall showed, or will show, at a moment in Unix seconds.
 pub fn local_time_at(unix: i64) -> LocalTime {
     imp::local_time_at(unix)
+}
+
+/// Whether this process runs as root, on systems that have one.
+pub fn is_root() -> bool {
+    #[cfg(unix)]
+    // SAFETY: a plain call.
+    return unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    false
 }
 
 /// Whether a path is on another machine. Quick, also when that machine is not there.

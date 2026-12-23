@@ -2,9 +2,11 @@
 //! runs the hub, `nasdedup-hub serve` does the same with the same options.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Args;
+use nasdedup_controller::control::Control;
 use nasdedup_controller::scan::{RulesChoice, ScanRequest};
 use nasdedup_controller::service::{
     ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay,
@@ -100,7 +102,7 @@ pub fn run(globals: &GlobalFlags, args: ServiceArgs) -> Result<i32> {
         paths: args.paths,
         ..What::default()
     };
-    run_schedule(globals, what, args.schedule, args.once)
+    run_schedule(globals, what, args.schedule, args.once, None)
 }
 
 /// The folders to scan, whichever way they were named.
@@ -118,6 +120,7 @@ pub fn run_schedule(
     what: What,
     args: ScheduleArgs,
     once: bool,
+    control: Option<Arc<Control>>,
 ) -> Result<i32> {
     let db = globals.db_path();
     let scan = |path: PathBuf| ScanRequest {
@@ -150,6 +153,7 @@ pub fn run_schedule(
             low_priority: !args.full_speed,
         }),
         report: args.report,
+        control,
     };
     let waker = Waker::new();
     let mut controller = ServiceController::new(waker.clone());

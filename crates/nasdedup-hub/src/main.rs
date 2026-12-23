@@ -9,15 +9,17 @@
 //! - **Everybody else's.** Receiving the other computers' indexes: milestone 5 (docs/PLAN.md).
 //!   Not built yet; until then `serve` needs something to scan.
 //!
-//! `web` shows the index in a browser. It is a process of its own, so that the one that reads
-//! the files needs no network and the one on the network sees no files.
+//! With `--web` it shows the index in a browser, and starts, stops and plans its scans from
+//! there. Whoever signs in does so with a link that `sign-in-link` prints. The part
+//! that is on the network runs shut in: see `front`.
 //!
 //! The commands that read and mark the local index are the agent's own, so the container
 //! needs no second program.
 
 use std::io::Read;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -25,9 +27,12 @@ use nasdedup_agent::cli::logging::GlobalFlags;
 use nasdedup_agent::cli::output::OutputFormat;
 use nasdedup_agent::cli::verbs::{compare, mark, service, show};
 use nasdedup_agent::cli::{exit, logging, output};
+use nasdedup_controller::control::Control;
 use nasdedup_controller::{Failure, FailureKind};
 use nasdedup_core::Db;
+use web::accounts::{Accounts, Sessions};
 
+mod front;
 mod web;
 
 #[derive(Parser, Debug)]
@@ -65,12 +70,18 @@ enum Command {
     /// Mark a volume or folder of this machine, for one as the reference set.
     Mark(mark::MarkArgs),
 
-    /// Show the index in a browser, to whoever signs in. Reads only. It speaks plain HTTP: put it
-    /// behind a reverse proxy, or keep it on a network you trust.
+    /// Only show the index in a browser, and scan nothing. `serve --web` does both.
     Web(WebArgs),
 
-    /// Give an account of the web pages a new password, or make the account. Prints the password,
-    /// unless you choose it yourself with --stdin.
+    /// Print a link that signs a browser in, once and within 15 minutes. The browser then stays
+    /// signed in for months, so there is no password to remember.
+    SignInLink,
+
+    /// Sign every browser out.
+    SignOut,
+
+    /// For those who want a password besides: give an account of the web pages a new one, or make
+    /// the account. Prints the password, unless you choose it yourself with --stdin.
     ResetPassword {
         /// The account.
         #[arg(value_name = "NAME", default_value = "admin")]
@@ -79,10 +90,6 @@ enum Command {
         /// Read the password from standard input instead of making one up.
         #[arg(long)]
         stdin: bool,
-
-        /// Where the accounts are kept.
-        #[arg(long, value_name = "FILE", env = "NASDEDUP_ACCOUNTS")]
-        accounts: Option<PathBuf>,
     },
 
     /// Create the central database, or bring an existing one to this build's schema.
@@ -113,29 +120,48 @@ struct ServeArgs {
 
     #[command(flatten)]
     schedule: service::ScheduleArgs,
+
+    /// Show the index in a browser too, at this address and port, and start and plan scans from
+    /// there. In a container the address is 0.0.0.0, and what is published decides who
+    /// can reach it. It speaks plain HTTP: put it behind a reverse proxy, or keep it
+    /// on a network you trust.
+    #[arg(long, value_name = "ADDRESS")]
+    web: Option<SocketAddr>,
+
+    #[command(flatten)]
+    pages: PageArgs,
 }
 
 #[derive(Args, Debug)]
 struct WebArgs {
-    /// The address and port to answer on. In a container it has to be 0.0.0.0, and what is
-    /// published decides who can reach it.
+    /// The address and port to answer on.
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:8420")]
     listen: SocketAddr,
 
-    /// People reach it over HTTPS, through a reverse proxy: their browsers then never send
-    /// the sign-in over anything else.
-    #[arg(long)]
-    https: bool,
+    #[command(flatten)]
+    pages: PageArgs,
+}
+
+/// How the web pages are reached.
+#[derive(Args, Debug)]
+struct PageArgs {
+    /// The address people open, for sign-in links, such as https://nas.example. Without it, the
+    /// name of the machine and the port. With https:// browsers never send the sign-in over
+    /// anything else.
+    #[arg(long, value_name = "URL")]
+    url: Option<String>,
 
     /// What this NAS is called on the network, for paths as other computers write them. Without
     /// it, the name in /etc/nas-hostname, where a container is given its host's; else
     /// the one in the address the browser used.
     #[arg(long, value_name = "NAME", env = "NASDEDUP_NAS_NAME")]
     nas_name: Option<String>,
+}
 
-    /// Where the accounts are kept. Defaults to `accounts.json` beside the database.
-    #[arg(long, value_name = "FILE", env = "NASDEDUP_ACCOUNTS")]
-    accounts: Option<PathBuf>,
+#[derive(serde::Serialize)]
+struct SignInLink {
+    url: String,
+    minutes: i64,
 }
 
 #[derive(serde::Serialize)]
@@ -159,25 +185,21 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Mark(args) => mark::run(&cli.globals, args),
         Command::Web(args) => {
             let db = std::path::absolute(cli.globals.db_path())?;
-            let options = web::Options {
-                listen: args.listen,
-                accounts: args.accounts.unwrap_or_else(|| beside(&db)),
-                db,
-                https: args.https,
-                nas_name: args.nas_name.or_else(|| {
-                    let given = std::fs::read_to_string(HOST_NAME).ok()?;
-                    network_name(&given)
-                }),
-                version: nasdedup_agent::cli::APP_VERSION,
-            };
-            web::serve(options, |at| println!("the web pages are at http://{at}"))?;
+            show_pages(args.listen, args.pages, &db, None)?;
+            loop {
+                std::thread::park();
+            }
+        }
+        Command::SignInLink => sign_in_link(&cli.globals),
+        Command::SignOut => {
+            let ended = sessions(&cli.globals.db_path()).end_all()?;
+            match cli.globals.format {
+                OutputFormat::Json => output::emit_envelope(&ended, exit::SUCCESS)?,
+                OutputFormat::Text => println!("signed out: {ended}"),
+            }
             Ok(exit::SUCCESS)
         }
-        Command::ResetPassword {
-            user,
-            stdin,
-            accounts,
-        } => reset_password(&cli.globals, user, stdin, accounts),
+        Command::ResetPassword { user, stdin } => reset_password(&cli.globals, user, stdin),
         Command::Migrate { hub_db } => {
             Db::open(&hub_db)?;
             let (path, version) = (hub_db.display(), nasdedup_core::db::SCHEMA_VERSION);
@@ -213,17 +235,83 @@ fn network_name(own: &str) -> Option<String> {
     })
 }
 
-/// Where the accounts are unless told otherwise.
-fn beside(db: &Path) -> PathBuf {
-    db.with_file_name("accounts.json")
+/// What signs people in, in files beside the index.
+fn accounts(db: &Path) -> Accounts {
+    Accounts::new(db.with_file_name("accounts.json"))
 }
 
-fn reset_password(
-    globals: &GlobalFlags,
-    account: String,
-    stdin: bool,
-    file: Option<PathBuf>,
-) -> Result<i32> {
+fn sessions(db: &Path) -> Sessions {
+    Sessions::new(db.with_file_name("sign-in"))
+}
+
+/// Where the running program leaves the address of its pages, for the links.
+fn address_file(db: &Path) -> PathBuf {
+    db.with_file_name("sign-in").join("address")
+}
+
+/// Show the pages from now on, beside whatever else this program does.
+fn show_pages(
+    listen: SocketAddr,
+    args: PageArgs,
+    db: &Path,
+    scans: Option<(Arc<Control>, nasdedup_controller::service::TimeOfDay)>,
+) -> Result<()> {
+    let nas_name = args.nas_name.or_else(|| {
+        let given = std::fs::read_to_string(HOST_NAME).ok()?;
+        network_name(&given)
+    });
+    let listener = TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
+    let at = listener.local_addr()?;
+    let host = match (&nas_name, at.ip()) {
+        (Some(name), _) => name.clone(),
+        (None, ip) if ip.is_unspecified() => "localhost".into(),
+        (None, _) if at.is_ipv6() => format!("[{}]", at.ip()),
+        (None, ip) => ip.to_string(),
+    };
+    let url = args
+        .url
+        .unwrap_or_else(|| format!("http://{host}:{}", at.port()));
+    let url = url.trim_end_matches('/').to_string();
+    let pages = web::Web::new(web::Options {
+        db: db.to_path_buf(),
+        accounts: accounts(db),
+        sessions: sessions(db),
+        https: url.starts_with("https://"),
+        nas_name,
+        version: nasdedup_agent::cli::APP_VERSION,
+        scans,
+    });
+    front::start(listener, Arc::new(pages))?;
+    let file = address_file(db);
+    web::accounts::write_private(&file, url.as_bytes())
+        .with_context(|| format!("writing {}", file.display()))?;
+    println!("the web pages are at {url}");
+    Ok(())
+}
+
+fn sign_in_link(globals: &GlobalFlags) -> Result<i32> {
+    let db = globals.db_path();
+    let Ok(at) = std::fs::read_to_string(address_file(&db)) else {
+        let why = "the web pages have not run yet with this database; start the hub with --web";
+        let failure = Failure::new(FailureKind::BadRequest, why.to_string());
+        return Err(exit::from_failure(failure));
+    };
+    let key = sessions(&db).new_link()?;
+    let link = SignInLink {
+        url: format!("{at}/sign-in?key={key}"),
+        minutes: web::accounts::LINK_MINUTES,
+    };
+    match globals.format {
+        OutputFormat::Json => output::emit_envelope(&link, exit::SUCCESS)?,
+        OutputFormat::Text => println!(
+            "Open this in the browser to sign in. It works once, within {} minutes:\n\n  {}\n",
+            link.minutes, link.url
+        ),
+    }
+    Ok(exit::SUCCESS)
+}
+
+fn reset_password(globals: &GlobalFlags, account: String, stdin: bool) -> Result<i32> {
     let password = if stdin {
         let mut text = String::new();
         std::io::stdin().take(4096).read_to_string(&mut text)?;
@@ -231,8 +319,7 @@ fn reset_password(
     } else {
         web::accounts::invent()?
     };
-    let file = file.unwrap_or_else(|| beside(&globals.db_path()));
-    web::accounts::Accounts::new(file).set(&account, &password)?;
+    accounts(&globals.db_path()).set(&account, &password)?;
     match globals.format {
         OutputFormat::Json => {
             let password = (!stdin).then_some(password);
@@ -269,7 +356,14 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         shares: args.shares,
         own_folders: own.into_iter().collect(),
     };
-    service::run_schedule(globals, what, args.schedule, false)
+    let mut control = None;
+    if let Some(listen) = args.web {
+        let orders = Arc::new(Control::new(db.clone()));
+        let scans = Some((Arc::clone(&orders), args.schedule.at));
+        show_pages(listen, args.pages, &db, scans)?;
+        control = Some(orders);
+    }
+    service::run_schedule(globals, what, args.schedule, false, control)
 }
 
 fn any_folder_in(folder: &Path) -> Result<bool> {
@@ -290,8 +384,10 @@ fn any_folder_in(folder: &Path) -> Result<bool> {
 }
 
 fn main() {
-    // The scanner starts this program again as its confined archive reader.
+    // The scanner starts this program again as its confined archive reader, and the web pages
+    // as the part of them that is on the network.
     nasdedup_controller::helper::run_if_helper();
+    front::run_if_front();
     let cli = Cli::parse();
     output::record_active_format(cli.globals.format);
     logging::init(&cli.globals);

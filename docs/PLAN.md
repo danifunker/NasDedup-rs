@@ -44,7 +44,7 @@ What each one must not lose from the brief:
 | Hub signing key (D2) | Ed25519. The hub makes one at first start, or the user supplies their own (for a hub outside the Linux container, say). | Milestone 5 |
 | Reference flag (D3) | On a volume, or on a folder within one (a share). A folder inherits its volume's flag unless it has its own. | Milestone 6 |
 | Shells (D1) | A desktop shell **in addition to** the web console. The shared UI layer carries everything both need, as `../icon-emu` does with `icon-gui-core` and its web and native shells. | Milestone 7 |
-| Console login | Local accounts. A password is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
+| Console login | A sign-in link made in a terminal of the container (2026-12-23), and local accounts for who wants a password. A password is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
 | Console transport | A browser cannot speak Noise, so the web console sits behind the user's reverse proxy, which holds the certificate. The hub serves the console as plain HTTP on a port of its own, meant for the proxy only; the bind address is a setting and defaults to localhost. | Milestone 7 |
 
 Still open: the privilege model in [docs/security.md](security.md) has not been tried on the NAS.
@@ -199,7 +199,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 ## Milestone 7 - console and shells (read-only) and reports
 
-- [x] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only. *(`nasdedup-hub web`; `tests/web.rs`, and `docker/hub/try-compose.sh` in CI. A first version: the desktop app's pages, over one machine's index)*
+- [x] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only. *(`nasdedup-hub serve --web`, which also starts and plans the hub's own scans; `tests/web.rs`, and `docker/hub/try-compose.sh` in CI. A first version: the desktop app's pages, over one machine's index)*
 - [ ] Native desktop apps, one per system, over one shared `AppController` (`nasdedup-controller::app`). They hold no logic, so what one can do they all can.
   - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*
   - [ ] macOS (AppKit), needs a Mac to build and look at.

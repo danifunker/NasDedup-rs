@@ -4,7 +4,9 @@
 use std::fmt::Write;
 
 use nasdedup_controller::app::{CopyPlace, Page, View};
-use nasdedup_controller::table::{Cell, Locale};
+use nasdedup_controller::control::Control;
+use nasdedup_controller::service::TimeOfDay;
+use nasdedup_controller::table::{format_size, Cell, Locale};
 use nasdedup_controller::{local_time_at, PathStyle};
 
 pub const STYLE: &str = include_str!("style.css");
@@ -17,7 +19,10 @@ pub struct Frame<'a> {
     pub user: &'a str,
     pub version: &'a str,
     pub trouble: Option<String>,
+    /// What a scan is doing now, whichever program runs it.
     pub scanning: Option<String>,
+    /// Whether this console starts scans.
+    pub scans: bool,
     pub loading: bool,
 }
 
@@ -132,14 +137,12 @@ pub fn message(text: &str) -> String {
 
 pub fn sign_in(any_account: bool, trouble: Option<&str>) -> String {
     let mut body = String::from("<main class=\"small\"><h1>NasDedup</h1>");
-    if !any_account {
-        body.push_str(
-            "<p>There is no account yet. Make one in a terminal in this container \
-             (in Portainer: the container, Console):</p>\
-             <pre>nasdedup-hub reset-password</pre>\
-             <p>It prints the password for <b>admin</b>. Then sign in here.</p>",
-        );
-    }
+    body.push_str(
+        "<p>To sign in, make a link in a terminal of the container this runs in (in \
+         Portainer: the container, Console):</p>\
+         <pre>nasdedup-hub sign-in-link</pre>\
+         <p>Open the link it prints in this browser. It stays signed in for months.</p>",
+    );
     if let Some(why) = trouble {
         let _ = write!(
             body,
@@ -147,12 +150,28 @@ pub fn sign_in(any_account: bool, trouble: Option<&str>) -> String {
             escape(why)
         );
     }
+    if !any_account {
+        body.push_str("</main>");
+        return document("Sign in", "", &body);
+    }
     body.push_str(
-        "<form method=\"post\" action=\"/login\">\
+        "<h2>Or with a password</h2><form method=\"post\" action=\"/login\">\
          <label>Name<input name=\"user\" value=\"admin\" autocomplete=\"username\" required></label>\
          <label>Password<input name=\"password\" type=\"password\" \
-         autocomplete=\"current-password\" required autofocus></label>\
+         autocomplete=\"current-password\" required></label>\
          <button>Sign in</button></form></main>",
+    );
+    document("Sign in", "", &body)
+}
+
+/// What a sign-in link leads to. The click is what uses it up.
+pub fn link(key: &str) -> String {
+    let body = format!(
+        "<main class=\"small\"><h1>NasDedup</h1><p>Sign this browser in? It stays signed in for \
+         months, so do this only on a device of your own.</p>\
+         <form method=\"post\" action=\"/sign-in\"><input type=\"hidden\" name=\"key\" \
+         value=\"{}\"><button>Sign in</button></form></main>",
+        escape(key)
     );
     document("Sign in", "", &body)
 }
@@ -167,15 +186,18 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
         format!("<a href=\"/{place}\"{now}>{text}</a>")
     };
     let mut nav = link("", "Overview");
+    if f.scans {
+        nav.push_str(&link("scan", "Scan"));
+    }
     for page in Page::ALL {
         nav.push_str(&link(name(page), page.title()));
     }
     let mut notes = String::new();
-    if let Some(folder) = &f.scanning {
+    if let (Some(doing), true) = (&f.scanning, here != "scan") {
         let _ = write!(
             notes,
-            "<p class=\"note\">Scanning {} now. The figures are of the scans before it.</p>",
-            escape(folder)
+            "<p class=\"note\">Working: {}. The figures are not complete until it is done.</p>",
+            escape(doing)
         );
     }
     if f.loading {
@@ -190,6 +212,7 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     }
     // Only while something changes: a table one is reading should stay put.
     let head = match (f.loading, f.scanning.is_some()) {
+        (_, true) if here == "scan" => "<meta http-equiv=\"refresh\" content=\"3\">",
         (true, _) => "<meta http-equiv=\"refresh\" content=\"3\">",
         (false, true) => "<meta http-equiv=\"refresh\" content=\"30\">",
         (false, false) => "",
@@ -197,13 +220,108 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     let body = format!(
         "<header><b>NasDedup</b><nav>{nav}</nav><form method=\"post\" action=\"/logout\">\
          <button>Sign out {}</button></form></header>\
-         <main><h1>{}</h1>{notes}{content}</main><footer>NasDedup {}. Shows the index and \
-         changes nothing.</footer>",
+         <main><h1>{}</h1>{notes}{content}</main><footer>NasDedup {}. Your files are \
+         only ever read.</footer>",
         escape(f.user),
         escape(title),
         escape(f.version)
     );
     document(title, head, &body)
+}
+
+fn lasted(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds / 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
+/// What runs, what is planned, and the log. While something runs it loads again by itself, so
+/// the form for the schedule is there only when nothing does.
+pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
+    let mut out = String::new();
+    let button = |action: &str, text: &str| {
+        format!(
+            "<form class=\"choice\" method=\"post\" action=\"/scan/{action}\">\
+             <button>{text}</button></form>"
+        )
+    };
+    let running = control.running();
+    if let Some(r) = &running {
+        let _ = write!(
+            out,
+            "<p class=\"note\"><b>{}{}</b><br>{} files, {} read. The round has run for {}.\
+             <br><span class=\"soft path\">{}</span></p>",
+            escape(&r.doing),
+            if r.stopping { ", stopping" } else { "" },
+            Plain.count(r.files),
+            format_size(r.read_bytes),
+            lasted(r.since.elapsed().as_secs()),
+            escape(&r.at)
+        );
+        if !r.stopping {
+            out.push_str(&button("stop", "Stop"));
+            out.push_str(
+                "<p class=\"soft\">Stopping keeps what was done; the next scan goes on from \
+                 there.</p>",
+            );
+        }
+    } else if control.waiting() {
+        out.push_str("<p class=\"note\">The scan begins in a moment.</p>");
+    } else {
+        out.push_str("<p>Nothing is running.</p>");
+        out.push_str(&button("start", "Scan now"));
+    }
+    let schedule = control.schedule(given);
+    out.push_str("<h2>Schedule</h2><p>");
+    match (schedule, control.next_in(given)) {
+        (Some(at), Some(left)) => {
+            let _ = write!(
+                out,
+                "Every day at {at}, by the clock of the NAS. The next time is in {}.",
+                lasted(left)
+            );
+        }
+        _ => out.push_str("Only when you press Scan now."),
+    }
+    out.push_str("</p>");
+    if running.is_none() && !control.waiting() {
+        let picked = |yes: bool| if yes { " checked" } else { "" };
+        let _ = write!(
+            out,
+            "<form class=\"choice\" method=\"post\" action=\"/scan/schedule\">\
+             <label><input type=\"radio\" name=\"when\" value=\"daily\"{}> Every day at</label>\
+             <input type=\"time\" name=\"at\" value=\"{}\" aria-label=\"Time\" required>\
+             <label><input type=\"radio\" name=\"when\" value=\"asked\"{}> Only when I ask</label>\
+             <button>Save</button></form>",
+            picked(schedule.is_some()),
+            schedule.unwrap_or(given),
+            picked(schedule.is_none())
+        );
+    }
+    out.push_str("<h2>Log</h2>");
+    let lines = control.lines();
+    if lines.is_empty() {
+        out.push_str("<p>Nothing was logged yet.</p>");
+    } else {
+        out.push_str("<div class=\"wide\"><table>");
+        for line in lines {
+            let bad = if line.text.starts_with("Warning") {
+                " trouble"
+            } else {
+                ""
+            };
+            let _ = write!(
+                out,
+                "<tr><td class=\"t\">{}</td><td class=\"path{bad}\">{}</td></tr>",
+                line.at,
+                escape(&line.text)
+            );
+        }
+        out.push_str("</table></div>");
+    }
+    framed(f, "scan", "Scan", &out)
 }
 
 /// The pulldown for how paths are written. It has a button, since the pages have no script.
@@ -368,6 +486,7 @@ mod tests {
             version: "0",
             trouble: None,
             scanning: Some("<script>1</script>".into()),
+            scans: true,
             loading: false,
         };
         let bad = "<img src=x onerror=alert(1)>\"'\u{202e}gpj.exe".to_string();

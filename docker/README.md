@@ -2,7 +2,7 @@
 
 Everything NasDedup does on the NAS. Today that is looking at the NAS's own shares every night, writing a report, and showing the result in a browser; taking in the other computers' indexes will be added. It cannot change your files: the volume is mounted read-only.
 
-It is two containers from one image. `nasdedup-hub` reads the shares and has no network. `nasdedup-hub-web` shows the web pages and sees only the index, none of the shares.
+It is one container. The program that reads the shares runs with the rights it needs for that; what takes web requests, and what opens archives, are processes of their own that are shut in an empty folder without any rights.
 
 CI runs these very files in Docker, with a made-up `/volume1`. On a real DS920+ scanning works (2026-12-23); opening archives and the web pages have not been seen there yet.
 
@@ -23,17 +23,22 @@ You need Container Manager (from Package Center) or Portainer, and a NAS with an
 
 ## The web pages
 
-They are at `http://<your NAS>:8420`, for whoever signs in. Make the password in a terminal on the NAS:
+They are at `http://<your NAS>:8420`. There is no password to remember: make a link in a terminal on the NAS, for one over SSH with your key,
 
 ```bash
-sudo docker exec nasdedup-hub-web nasdedup-hub reset-password
+sudo docker exec nasdedup-hub nasdedup-hub sign-in-link
 ```
 
-It prints the name, `admin`, and a new password. Run it again for another one; that also signs everybody out. To choose the password yourself, pipe it into `reset-password --stdin`, with `docker exec -i`.
+and open what it prints in the browser. The link works once, within 15 minutes. That browser then stays signed in: for a year, or until it has not been used for 90 days. Each device needs a link of its own. In Portainer the same goes without SSH: the container, **Console**, and there `nasdedup-hub sign-in-link`.
+
+- `nasdedup-hub sign-out` signs every browser out, for when a device is lost.
+- For a password as well, `nasdedup-hub reset-password` makes one for `admin`. Without it, links are the only way in.
+
+On the page **Scan** you start a scan, stop one, see how far it is, and choose the time it starts every day, or that it starts only when you ask. What you choose there goes before `--at` in `compose.yml`.
 
 Paths can be shown as you would type them on the NAS itself, on Windows, a Mac or Linux: **Show paths as**, above each table. Click a duplicate to see all of them at once. The NAS's name in them is its own, from `/etc/hostname`, with `.local` behind it; `--nas-name=...` in the command sets another.
 
-They show the same as the report and more, and nothing on them changes anything. They speak plain HTTP, so a password crosses your home network readable: do not forward the port to the internet. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add `--https` to the command.
+Nothing on them changes your files. They speak plain HTTP, so what crosses your network can be read there: do not forward the port to the internet. Away from home, use a VPN. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add its address to the command: `--url=https://nas.example`.
 
 ## Update it
 
@@ -100,7 +105,7 @@ nasdedup-hub show errors 1
    ```bash
    mkdir -p /volume1/docker/nasdedup-hub-test/data
    ```
-3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and its password comes from `sudo docker exec nasdedup-hub-test-web nasdedup-hub reset-password`.
+3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`. Its web pages are at port 8421, and `sudo docker exec nasdedup-hub-test nasdedup-hub sign-in-link` signs you in.
 
 It is done within minutes. `README.txt` among the files says which copies the report must name. To run it again from nothing, stop it and empty that `data` folder.
 

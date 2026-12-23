@@ -45,7 +45,7 @@ The aim: no write can reach a scanned file by accident, and a handler can read a
 
 Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested by a helper that tries to get out, on Windows, Linux and macOS in CI. macOS does not enforce a memory limit, so there the scanner looks every 50 ms how much the helper holds and ends one with too much.
 
-**A kernel without seccomp.** On the DS920+ the helper ended at once (2026-12-23), as it does where the kernel has no seccomp filters; Synology is known to leave them out. There, and only there, other things take the filter's place, and the helper must get **all** of them or it reads nothing: an empty root folder that only root can write to (`/var/empty`, by `chroot`), the account `nobody`, no capabilities, `no_new_privs` and no new processes. It then has no file to open and nothing to run. What is not taken away is the network, so the container that scans has none (`network_mode: none`), and the web console is a container of its own that cannot see the shares. This needs `SETUID`, `SETGID`, `SYS_CHROOT` and `KILL` in the container; the helper gives them all up. `scripts/without-seccomp.py` imitates such a kernel, and CI runs the same breakout test under it.
+**A kernel without seccomp.** On the DS920+ the helper ended at once (2026-12-23), as it does where the kernel has no seccomp filters; Synology is known to leave them out. There, and only there, other things take the filter's place, and the helper must get **all** of them or it reads nothing: an empty root folder that only root can write to (`/var/empty`, by `chroot`), the account `nobody`, no capabilities, `no_new_privs` and no new processes. It then has no file to open and nothing to run. What is not taken away is the network: a parser that was taken over could reach it, with nothing but the archive it was reading. The container that scans had no network for that reason, until it was merged with the console (the user's decision, 2026-12-23). This needs `SETUID`, `SETGID`, `SYS_CHROOT` and `KILL` in the container; the helper gives them all up. `scripts/without-seccomp.py` imitates such a kernel, and CI runs the same breakout test under it.
 
 - The helper is the same program started again with one argument, so there is nothing extra to install.
 - A file that is hashed and only read forward by its handler is read once: the scanner hashes it and passes the bytes on through a pipe. The hash is never the helper's word, since phase 3 decides by it.
@@ -93,14 +93,15 @@ Not decided. Phase 3.
 
 ## The console (milestone 7)
 
-- Local accounts, passwords stored as Argon2id hashes, read-only in phases 1 and 2.
+- Signing in is by a link that `nasdedup-hub sign-in-link` prints: 256 random bits, good once and for 15 minutes. So the SSH key that opens a terminal on the NAS opens the console too. Passkeys would be better still, but browsers have them only over HTTPS. Local accounts with a password, stored as Argon2id hashes, are optional.
+- Scanned files are only ever read in phases 1 and 2. The console can start, stop and plan scans.
 - A password is reset with `nasdedup-hub reset-password` inside the container: whoever can `docker exec` on the node is already its administrator.
 - A browser cannot speak Noise, so the web console goes through the user's reverse proxy, which holds the certificate (decided 2026-12-22). The hub serves the console as plain HTTP on its own port, separate from the agent port.
 - That port binds to localhost by default; the user sets the address the proxy reaches it on. Anyone who can reach the port directly bypasses TLS, not the login, so on the NAS it should be published to the proxy only.
-- It is a process of its own (`nasdedup-hub web`), in the container setup a container of its own: it reads the index and has no share mounted, while the scanner has no network.
-- The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` with `--https`, which the user sets when a proxy with a certificate is in front. No header of a proxy is believed, but for `X-Forwarded-Host` when a form's origin is checked, which no form can set.
+- **The half on the network is apart.** The hub runs as root and reads every file, so a second process takes the requests (`front.rs`): it is handed the listening socket, shuts itself in an empty root folder under an account of its own (65533) without capabilities, and turns HTTP into questions to the hub. It has no file, no index and no list of accounts. Taken over, it could see what people who are signed in send and get, use their sessions, and reach the network. If it cannot be shut in, the hub does not start. This is done as root on Linux; elsewhere both halves are one process of an ordinary user.
+- The session cookie is `HttpOnly` and `SameSite=Strict`, and `Secure` with an `https://` address in `--url`, which the user sets when a proxy with a certificate is in front. No header of a proxy is believed, but for `X-Forwarded-Host` when a form's origin is checked, which no form can set.
 - The pages have no script and the browser is told to run none. Names from the disks are escaped. After five wrong passwords an address has to wait, longer each time; behind a proxy all share its address.
-- Accounts are in `accounts.json` beside the index (`0600`). A new password ends the account's sessions.
+- Accounts are in `accounts.json` beside the index, links and sessions a file each in `sign-in`, named by the hash of their secret (`0600`). A session lasts a year, or 90 days without use, and over restarts. A new password ends the account's sessions, `nasdedup-hub sign-out` all.
 - The desktop shell does not use this path: it pairs like an agent.
 
 ## The index at rest

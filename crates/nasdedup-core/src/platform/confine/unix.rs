@@ -323,6 +323,63 @@ fn lock_down(missing: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
+/// Leave root for good, for a program that takes requests from the network on sockets it has
+/// open already: an empty root folder, an account of its own, and no capabilities. Call it
+/// before starting a thread. Unlike [`confine`] it leaves the network, and it is all or nothing.
+#[cfg(target_os = "linux")]
+pub fn shut_in(memory: u64) -> Result<(), String> {
+    /// Not the helper's, so that neither can touch the other.
+    const ACCOUNT: libc::uid_t = 65533;
+    const NONE: libc::c_ulong = 0;
+    let ok = |what: &str, rc: libc::c_int| match rc {
+        0 => Ok(()),
+        _ => Err(format!("{what}: {}", io::Error::last_os_error())),
+    };
+    jail().map_err(|e| format!("an empty root folder: {e}"))?;
+    // SAFETY: plain calls with integers or live local structs.
+    unsafe {
+        ok("no groups", libc::setgroups(0, std::ptr::null()))?;
+        ok(
+            "a group of its own",
+            libc::setresgid(ACCOUNT, ACCOUNT, ACCOUNT),
+        )?;
+        ok(
+            "an account of its own",
+            libc::setresuid(ACCOUNT, ACCOUNT, ACCOUNT),
+        )?;
+        let who: [u32; 2] = [0x2008_0522, 0];
+        let none = [0u32; 6];
+        let rc = libc::syscall(libc::SYS_capset, who.as_ptr(), none.as_ptr());
+        ok("no capabilities", rc as libc::c_int)?;
+        for (what, call, value) in [
+            ("no new rights", libc::PR_SET_NO_NEW_PRIVS, 1),
+            ("privacy", libc::PR_SET_DUMPABLE, 0),
+            // After the change of account, which clears it.
+            (
+                "an end with its parent",
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as _,
+            ),
+        ] {
+            ok(
+                what,
+                libc::prctl(call, value as libc::c_ulong, NONE, NONE, NONE),
+            )?;
+        }
+        for (what, which, value) in [
+            ("no core dumps", libc::RLIMIT_CORE, 0),
+            ("a memory limit", libc::RLIMIT_AS, memory),
+        ] {
+            let value = libc::rlimit {
+                rlim_cur: value as _,
+                rlim_max: value as _,
+            };
+            ok(what, libc::setrlimit(which, &value))?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether the kernel can filter system calls. Synology's cannot. Asked with no filter at all:
 /// a kernel that knows the call finds fault with the address, any other with the question.
 #[cfg(target_os = "linux")]

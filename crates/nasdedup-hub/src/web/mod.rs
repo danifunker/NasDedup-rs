@@ -1,39 +1,34 @@
-//! The web console: the desktop app's pages in a browser (docs/PLAN.md, milestone 7).
+//! The web console: the desktop app's pages in a browser (docs/PLAN.md, milestone 7), and the
+//! scans of the hub it is part of.
 //!
 //! A shell like the others: everything on a page comes from
-//! `nasdedup_controller::app`, in its form without commands. It reads the index
-//! and nothing else, so it needs no access to a scanned disk and gets none: in
-//! the container setup it is a container of its own.
+//! `nasdedup_controller::app`, in its form without commands, and from the
+//! `control` of the service beside it. It changes no scanned file.
 //!
 //! - Every page but the sign-in needs a session (`accounts`), and there is no
 //!   script anywhere: file names come from the disks and are only ever text.
 //! - It speaks plain HTTP, for the user's reverse proxy or a network they trust
-//!   (docs/security.md, "The console").
+//!   (docs/security.md, "The console"). Taking requests off the wire is a part of its own
+//!   (`http`), which on a NAS runs shut in (`crate::front`).
 //! - One controller serves everybody. It is read again when a page is asked for
 //!   and what it has is old; a page shows what is there meanwhile.
 
-use std::io::Read;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Result};
 use nasdedup_controller::app::{AppController, AppEffect, Page};
+use nasdedup_controller::control::Control;
+use nasdedup_controller::service::TimeOfDay;
 use nasdedup_controller::table::Sort;
 use nasdedup_controller::{Controller, NoNotify, PathNaming, PathStyle};
-use tiny_http::{Header, Method, Request, Response, Server};
 
 pub mod accounts;
+pub mod http;
 mod page;
 
 use accounts::{Accounts, Sessions, SignIn};
-
-/// Requests answered at the same time.
-const WORKERS: usize = 4;
-
-/// A sign-in form is far smaller.
-const BODY_LIMIT: u64 = 4096;
+use http::{Answer, Ask};
 
 /// How old the figures may be before they are read again.
 const FRESH: Duration = Duration::from_secs(15);
@@ -47,14 +42,16 @@ const COOKIE: &str = "nasdedup";
 const PATHS_COOKIE: &str = "nasdedup-paths";
 
 pub struct Options {
-    pub listen: SocketAddr,
     pub db: PathBuf,
-    pub accounts: PathBuf,
+    pub accounts: Accounts,
+    pub sessions: Sessions,
     /// People reach it over HTTPS, so their browsers may send the cookie no other way.
     pub https: bool,
     /// What the NAS is called on the network; else the name the browser reached us by.
     pub nas_name: Option<String>,
     pub version: &'static str,
+    /// The scans of this same program, and the time the command line gave for them.
+    pub scans: Option<(Arc<Control>, TimeOfDay)>,
 }
 
 struct Console {
@@ -90,91 +87,31 @@ impl Console {
     }
 }
 
-struct Web {
+pub struct Web {
     options: Options,
     console: Mutex<Console>,
-    accounts: Accounts,
-    sessions: Sessions,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Serve until the process ends. `ready` is told the address, which may have been asked for as
-/// port 0.
-pub fn serve(options: Options, ready: impl FnOnce(SocketAddr)) -> Result<()> {
-    let server = Server::http(options.listen)
-        .map_err(|e| anyhow!("listening on {}: {e}", options.listen))?;
-    let app = AppController::viewer(Arc::new(NoNotify), options.db.clone(), options.version);
-    let web = Web {
-        console: Mutex::new(Console {
-            app,
-            asked: Instant::now(),
-            took: None,
-            trouble: None,
-        }),
-        accounts: Accounts::new(options.accounts.clone()),
-        sessions: Sessions::default(),
-        options,
+/// Whether a form was sent from our own page. Browsers say so; what says nothing is no browser,
+/// and carries nobody's cookie.
+fn from_here(ask: &Ask) -> bool {
+    // The clearest answer, which browsers give over HTTPS and to this machine itself.
+    if let Some(site) = ask.header("Sec-Fetch-Site") {
+        return site == "same-origin";
+    }
+    let Some(origin) = ask.header("Origin") else {
+        return true;
     };
-    if let Some(at) = server.server_addr().to_ip() {
-        ready(at);
-    }
-    std::thread::scope(|s| {
-        for _ in 0..WORKERS {
-            s.spawn(|| loop {
-                match server.recv() {
-                    Ok(request) => web.handle(request),
-                    Err(e) => log::warn!("a request could not be taken: {e}"),
-                }
-            });
-        }
-    });
-    Ok(())
-}
-
-/// What goes back: a status, a kind, a body, and headers of its own.
-struct Answer {
-    status: u16,
-    kind: &'static str,
-    body: String,
-    headers: Vec<(&'static str, String)>,
-}
-
-impl Answer {
-    fn page(status: u16, body: String) -> Self {
-        Answer {
-            status,
-            kind: "text/html; charset=utf-8",
-            body,
-            headers: Vec::new(),
-        }
-    }
-
-    fn go_to(place: &str) -> Self {
-        let mut answer = Self::page(303, String::new());
-        answer.headers.push(("Location", place.to_string()));
-        answer
-    }
-
-    fn with(mut self, name: &'static str, value: String) -> Self {
-        self.headers.push((name, value));
-        self
-    }
-}
-
-fn header<'a>(request: &'a Request, name: &'static str) -> Option<&'a str> {
-    let mut all = request.headers().iter();
-    all.find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
-}
-
-/// The value of one of our cookies.
-fn cookie<'a>(request: &'a Request, wanted: &str) -> Option<&'a str> {
-    header(request, "Cookie")?.split(';').find_map(|c| {
-        let (name, value) = c.trim().split_once('=')?;
-        (name == wanted).then_some(value)
-    })
+    // A proxy may ask by another name; no form can set these headers.
+    let from = origin.split_once("://").map(|(_, o)| o);
+    from.is_some()
+        && ["Host", "X-Forwarded-Host"]
+            .map(|n| ask.header(n))
+            .contains(&from)
 }
 
 /// The host in a `Host` header, without the port.
@@ -189,166 +126,162 @@ fn style_named(id: &str) -> Option<PathStyle> {
     PathStyle::ALL.into_iter().find(|s| s.id() == id)
 }
 
-/// Whether a form was sent from our own page. Browsers say so; what says nothing is no browser,
-/// and carries nobody's cookie.
-fn from_here(request: &Request) -> bool {
-    // The clearest answer, which browsers give over HTTPS and to this machine itself.
-    if let Some(site) = header(request, "Sec-Fetch-Site") {
-        return site == "same-origin";
-    }
-    let Some(origin) = header(request, "Origin") else {
-        return true;
-    };
-    // A proxy may ask by another name; no form can set these headers.
-    let mut names = ["Host", "X-Forwarded-Host"].into_iter();
-    names.any(|n| {
-        let from = origin.split_once("://").map(|(_, o)| o);
-        from.is_some() && header(request, n) == from
-    })
-}
-
-fn form(request: &mut Request) -> Option<String> {
-    let mut body = String::new();
-    let mut from = request.as_reader().take(BODY_LIMIT);
-    from.read_to_string(&mut body).ok()?;
-    Some(body)
+fn message(status: u16, text: &str) -> Answer {
+    Answer::page(status, page::message(text))
 }
 
 impl Web {
-    fn handle(&self, mut request: Request) {
-        let answer = self.answer(&mut request);
-        let mut response = Response::from_string(answer.body).with_status_code(answer.status);
-        let fixed = [
-            ("Content-Type", answer.kind.to_string()),
+    pub fn new(options: Options) -> Self {
+        let db = options.db.clone();
+        let app = AppController::viewer(Arc::new(NoNotify), db, options.version);
+        Web {
+            console: Mutex::new(Console {
+                app,
+                asked: Instant::now(),
+                took: None,
+                trouble: None,
+            }),
+            options,
+        }
+    }
+
+    pub fn answer(&self, ask: &Ask) -> Answer {
+        self.find(ask)
             // File names are nobody else's business: not a cache's, a frame's or a linked site's.
-            ("Cache-Control", "no-store".into()),
+            .with("Cache-Control", "no-store".into())
             // Not "no-referrer": with that a browser hides from us where a form comes from.
-            ("Referrer-Policy", "same-origin".into()),
-            ("X-Content-Type-Options", "nosniff".into()),
-            (
+            .with("Referrer-Policy", "same-origin".into())
+            .with("X-Content-Type-Options", "nosniff".into())
+            .with(
                 "Content-Security-Policy",
                 "default-src 'none'; style-src 'self'; form-action 'self'; \
                  base-uri 'none'; frame-ancestors 'none'"
                     .into(),
-            ),
-        ];
-        for (name, value) in fixed.into_iter().chain(answer.headers) {
-            match Header::from_bytes(name, value) {
-                Ok(h) => response.add_header(h),
-                Err(()) => log::warn!("the header {name} could not be sent"),
-            }
-        }
-        // The browser may have left.
-        let _ = request.respond(response);
+            )
     }
 
-    fn answer(&self, request: &mut Request) -> Answer {
-        let url = request.url().to_string();
-        let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-        let post = *request.method() == Method::Post;
-        if !post && *request.method() != Method::Get {
-            return Answer::page(405, page::message("That cannot be done here."));
-        }
-        if post && !from_here(request) {
-            return Answer::page(403, page::message("This form came from another site."));
-        }
+    fn find(&self, ask: &Ask) -> Answer {
+        let (path, query) = ask.url.split_once('?').unwrap_or((&ask.url, ""));
+        let post = match ask.method.as_str() {
+            "GET" => false,
+            "POST" if from_here(ask) => true,
+            "POST" => return message(403, "This form came from another site."),
+            _ => return message(405, "That cannot be done here."),
+        };
         if path == "/style.css" {
-            let mut answer = Answer::page(200, page::STYLE.to_string());
-            answer.kind = "text/css; charset=utf-8";
-            return answer;
+            return Answer::new(200, "text/css; charset=utf-8", page::STYLE.to_string());
         }
-        let user = cookie(request, COOKIE).and_then(|c| self.sessions.user(c, &self.accounts));
+        let (accounts, sessions) = (&self.options.accounts, &self.options.sessions);
+        let user = ask.cookie(COOKIE).and_then(|c| sessions.user(c, accounts));
         match (post, path, user) {
-            (true, "/login", _) => self.sign_in(request),
+            (true, "/login", _) => self.sign_in(ask),
+            (true, "/sign-in", _) => self.use_link(ask),
             (true, "/logout", _) => {
-                if let Some(c) = cookie(request, COOKIE) {
-                    self.sessions.end(c);
+                if let Some(c) = ask.cookie(COOKIE) {
+                    sessions.end(c);
                 }
                 Answer::go_to("/login").with("Set-Cookie", self.cookie_of("", 0))
             }
-            (true, "/paths", Some(_)) => self.choose_paths(request),
-            (true, _, _) => Answer::page(404, page::message("There is no such page.")),
-            (false, "/login", None) => Answer::page(200, page::sign_in(self.accounts.any(), None)),
+            (true, "/paths", Some(_)) => choose_paths(ask),
+            (true, _, Some(_)) if path.starts_with("/scan/") => self.order(ask, path),
+            (true, _, _) => message(404, "There is no such page."),
+            // Only a click uses a link up: programs that look at addresses in advance do not.
+            (false, "/sign-in", _) => {
+                let key = page::query_value(query, "key").unwrap_or_default();
+                match sessions.link_is_good(&key) {
+                    true => Answer::page(200, page::link(&key)),
+                    false => message(
+                        410,
+                        "This link was used already, or it is too old. Make a new one.",
+                    ),
+                }
+            }
+            (false, "/login", None) => Answer::page(200, page::sign_in(accounts.any(), None)),
             (false, "/login", Some(_)) => Answer::go_to("/"),
             (false, _, None) => Answer::go_to("/login"),
-            (false, _, Some(user)) => {
-                let naming = self.naming(request);
-                self.show(&url, path, query, &user, naming)
-            }
+            (false, _, Some(user)) => self.show(ask, path, query, &user),
         }
     }
 
-    fn cookie_of(&self, value: &str, seconds: u64) -> String {
+    fn cookie_of(&self, value: &str, seconds: i64) -> String {
         let secure = if self.options.https { "; Secure" } else { "" };
         format!("{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={seconds}{secure}")
     }
 
-    fn naming(&self, request: &Request) -> PathNaming {
-        let chosen = cookie(request, PATHS_COOKIE).and_then(style_named);
-        let reached = header(request, "Host").map_or("nas", host_name);
-        PathNaming {
-            style: chosen.unwrap_or_default(),
-            server: self
-                .options
-                .nas_name
-                .clone()
-                .unwrap_or_else(|| reached.to_string()),
-        }
+    fn welcome(&self, token: &str) -> Answer {
+        Answer::go_to("/").with("Set-Cookie", self.cookie_of(token, accounts::LONGEST))
     }
 
-    /// Remember the choice in the browser, and go back to where it was made.
-    fn choose_paths(&self, request: &mut Request) -> Answer {
-        let Some(body) = form(request) else {
-            return Answer::page(400, page::message("The form could not be read."));
-        };
-        let style = page::query_value(&body, "style").and_then(|s| style_named(&s));
-        let back = page::query_value(&body, "back").unwrap_or_default();
-        // A place of ours only: two slashes would begin another site's address.
-        let plain = back.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
-        let ours = back.starts_with('/') && !back.starts_with("//") && plain;
-        let answer = Answer::go_to(if ours { &back } else { "/" });
-        match style {
-            Some(style) => {
-                let value = format!(
-                    "{PATHS_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
-                    style.id()
-                );
-                answer.with("Set-Cookie", value)
+    fn use_link(&self, ask: &Ask) -> Answer {
+        let key = page::query_value(&ask.body, "key").unwrap_or_default();
+        match self.options.sessions.use_link(&key) {
+            Some(token) => {
+                log::info!("a browser signed in with a link");
+                self.welcome(&token)
             }
-            None => answer,
+            None => message(410, "This link does not work any more. Make a new one."),
         }
     }
 
-    fn sign_in(&self, request: &mut Request) -> Answer {
-        let from: Option<IpAddr> = request.remote_addr().map(|a| a.ip());
-        let Some(body) = form(request) else {
-            return Answer::page(400, page::message("The form could not be read."));
-        };
-        let field = |name| page::query_value(&body, name).unwrap_or_default();
+    fn sign_in(&self, ask: &Ask) -> Answer {
+        let accounts = &self.options.accounts;
+        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
         let (user, password) = (field("user"), field("password"));
-        match self
-            .sessions
-            .sign_in(&self.accounts, &user, &password, from)
-        {
+        let sessions = &self.options.sessions;
+        match sessions.sign_in(accounts, &user, &password, ask.from) {
             SignIn::Welcome(token) => {
                 log::info!("{user} signed in");
-                let seconds = accounts::LONGEST.as_secs();
-                Answer::go_to("/").with("Set-Cookie", self.cookie_of(&token, seconds))
+                self.welcome(&token)
             }
             SignIn::Wrong => {
                 log::warn!("a sign-in failed");
                 let why = "That name and password do not go together.";
-                Answer::page(401, page::sign_in(self.accounts.any(), Some(why)))
+                Answer::page(401, page::sign_in(accounts.any(), Some(why)))
             }
             SignIn::Wait(seconds) => {
                 let why = format!("Too many attempts. Try again in {seconds} seconds.");
-                Answer::page(429, page::sign_in(self.accounts.any(), Some(&why)))
+                Answer::page(429, page::sign_in(accounts.any(), Some(&why)))
                     .with("Retry-After", seconds.to_string())
             }
         }
     }
 
-    fn show(&self, url: &str, path: &str, query: &str, user: &str, naming: PathNaming) -> Answer {
+    fn naming(&self, ask: &Ask) -> PathNaming {
+        let chosen = ask.cookie(PATHS_COOKIE).and_then(style_named);
+        let reached = ask.header("Host").map_or("nas", host_name);
+        let own = self.options.nas_name.clone();
+        PathNaming {
+            style: chosen.unwrap_or_default(),
+            server: own.unwrap_or_else(|| reached.to_string()),
+        }
+    }
+
+    /// Start, stop or plan a scan.
+    fn order(&self, ask: &Ask, path: &str) -> Answer {
+        let Some((control, _)) = &self.options.scans else {
+            return message(404, "This program does no scans.");
+        };
+        match path {
+            "/scan/start" => control.scan_now(),
+            "/scan/stop" => control.stop(),
+            "/scan/schedule" => {
+                let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+                let at = match (field("when").as_str(), field("at").parse()) {
+                    ("daily", Ok(at)) => Some(at),
+                    ("asked", _) => None,
+                    _ => return message(400, "A time looks like 02:30."),
+                };
+                if let Err(f) = control.set_schedule(at) {
+                    let why = format!("The schedule could not be stored: {}", f.message);
+                    return message(500, &why);
+                }
+            }
+            _ => return message(404, "There is no such page."),
+        }
+        Answer::go_to("/scan")
+    }
+
+    fn show(&self, ask: &Ask, path: &str, query: &str, user: &str) -> Answer {
         let mut console = lock(&self.console);
         console.freshen();
         let patience = Instant::now() + FIRST_READ;
@@ -360,19 +293,29 @@ impl Web {
             console.tick();
         }
         // Others may want them otherwise; the lock is held until the page has its table.
+        let naming = self.naming(ask);
         let style = naming.style;
         console.app.name_paths(naming);
+        let doing = self.options.scans.as_ref().and_then(|(c, _)| {
+            let waiting = || c.waiting().then(|| "about to begin".to_string());
+            c.running().map(|r| r.doing).or_else(waiting)
+        });
         let frame = page::Frame {
-            url,
+            url: &ask.url,
             style,
             user,
             version: self.options.version,
             trouble: console.trouble.clone(),
-            scanning: console.app.scanning(),
+            scanning: doing.or_else(|| console.app.scanning().map(|f| format!("scanning {f}"))),
             loading: console.app.loading(),
+            scans: self.options.scans.is_some(),
         };
         if path == "/" {
             return Answer::page(200, page::overview(&frame, &console.app.overview()));
+        }
+        if let (Some((control, given)), true) = (&self.options.scans, path == "/scan") {
+            drop(console);
+            return Answer::page(200, page::scan(&frame, control, *given));
         }
         if path == "/duplicates/places" {
             let key = page::query_value(query, "of").unwrap_or_default();
@@ -382,7 +325,7 @@ impl Web {
         }
         let mut all = Page::ALL.into_iter();
         let Some(which) = all.find(|p| path.strip_prefix('/') == Some(page::name(*p))) else {
-            return Answer::page(404, page::message("There is no such page."));
+            return message(404, "There is no such page.");
         };
         let number = page::query_value(query, "sort").and_then(|v| v.parse().ok());
         let sort = number.map(|column| Sort {
@@ -394,4 +337,22 @@ impl Web {
         drop(console);
         Answer::page(200, page::table(&frame, &view))
     }
+}
+
+/// Remember the choice in the browser, and go back to where it was made.
+fn choose_paths(ask: &Ask) -> Answer {
+    let style = page::query_value(&ask.body, "style").and_then(|s| style_named(&s));
+    let back = page::query_value(&ask.body, "back").unwrap_or_default();
+    // A place of ours only: two slashes would begin another site's address.
+    let plain = back.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    let ours = back.starts_with('/') && !back.starts_with("//") && plain;
+    let answer = Answer::go_to(if ours { &back } else { "/" });
+    let Some(style) = style else {
+        return answer;
+    };
+    let value = format!(
+        "{PATHS_COOKIE}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
+        style.id()
+    );
+    answer.with("Set-Cookie", value)
 }
