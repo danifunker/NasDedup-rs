@@ -27,6 +27,7 @@ pub mod query;
 pub mod reference;
 pub mod rules;
 pub mod scan;
+pub mod siblings;
 pub mod space;
 mod store;
 mod tree;

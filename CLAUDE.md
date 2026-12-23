@@ -77,6 +77,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `store.rs` - every SQL statement the scanner runs. Portable SQL only.
   - `volumes.rs` - known volumes, connected or not, permanent or removable. `query.rs` - read-only questions about past scans. `space.rs` and `flags.rs` - what is worked out after a scan.
   - `duplicates.rs` - the duplicate and unpacked-archive reports; its module header says how things are counted. `reference.rs` - what the reference set has already. Both stand on `tree.rs` (folders, disks, marks).
+  - `siblings.rs` - archives and disks that hold mostly what another or a folder does. Never counted as copies.
   - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one.
   - `hash.rs` - SHA-256 + CRC32 + content sniff in one streaming pass.
   - `platform/` - **all** OS-specific code: `unix.rs`, `windows.rs`, behind `FileMeta` and `VolumeInfo`; `identity.rs` (volume IDs), `names.rs` (names that are not Unicode), `space.rs` (what each system knows about used space), `sync.rs` (cloud sync roots).

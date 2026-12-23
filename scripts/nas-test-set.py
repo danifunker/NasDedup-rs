@@ -62,6 +62,12 @@ ARCHIVES
   Backups/documents.tar.gz               Documents, which also lie unpacked
   Backups/everything.zip                 holds photos.zip (an archive in an archive) and Documents
 
+SIBLINGS (mostly the same files)
+  Downloads/Programs/jq-1.7.1.zip   was unpacked to Users/alex/Projects/jq, where README.md was
+                                    changed, ChangeLog deleted and a build folder added
+  Small Mac Disk later.chd          is Small Mac Disk with one file changed, one gone and one new
+  Downloads/Disk images/FreeDOS     the start disks of 120m, 144m and 720k
+
 NOT COPIES
   HomePhotos/2022 Kittens                two shots of one scene, seconds apart
   Media/Movies                           three different films
@@ -259,6 +265,43 @@ def mac_disk(root, cache, work, folder, rb, chdman):
         z.write(disk, disk.name)
 
 
+def project(root, cache):
+    """Source code that was unpacked, worked on and built."""
+    source = root / "Downloads/Programs/jq-1.7.1.zip"
+    copy(cache / "jq.zip", source)
+    place = root / "Users/alex/Projects/jq"
+    with zipfile.ZipFile(source) as z:
+        for info in z.infolist():
+            # As most programs do it: the files keep the date they have in the archive.
+            file = place / info.filename.split("/", 1)[1]
+            if info.is_dir():
+                file.mkdir(parents=True, exist_ok=True)
+                continue
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(z.read(info))
+            when = time.mktime((*info.date_time, 0, 0, -1))
+            os.utime(file, (when, when))
+    with open(place / "README.md", "a", encoding="utf-8", newline="\n") as f:
+        f.write("\nBuilt here with the default options.\n")
+    (place / "ChangeLog").unlink(missing_ok=True)
+    copy(cache / "jq-linux-amd64", place / "build/jq")
+    (place / "build/config.log").write_text("configure: creating ./config.status\n")
+
+
+def later_disk(root, cache, rb, chdman):
+    """The Mac disk some time later: one file changed, one gone, one new. Only as a CHD."""
+    disks = root / "Downloads/Disk images"
+    disk = disks / "Small Mac Disk later.hda"
+    shutil.copyfile(disks / "Small Mac Disk.hda", disk)
+    for args in (("rm", f"{disk}@1", "/Books/Alice in Wonderland"),
+                 ("put", f"{disk}@1", cache / "alice.html", "/Books/Alice in Wonderland"),
+                 ("rm", f"{disk}@1", "/Music/Stars and Stripes.mp3"),
+                 ("put", f"{disk}@1", cache / "maple.mp3", "/Music/Maple Leaf Rag.mp3")):
+        run(rb, *args)
+    run(chdman, "createhd", "-i", disk, "-o", disk.with_suffix(".chd"))
+    disk.unlink()
+
+
 def backups(root):
     old, own = root / "Backups", root / "Users/alex"
     shutil.copytree(own / "Documents", old / "old-pc/Documents")
@@ -302,6 +345,8 @@ def main():
     else:
         print("Without --discs: the USBODE discs that README.txt names are left out")
     mac_disk(root, cache, work, a.discs, rb, chdman)
+    project(root, cache)
+    later_disk(root, cache, rb, chdman)
     backups(root)
     credits = [f"  {s['file']}: {s['credit']}. {s['licence']}\n    {s['url']}\n" for s in sources]
     credits.append("  the USBODE discs: the USBODE project's own test discs\n")

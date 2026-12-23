@@ -26,7 +26,8 @@ use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
     DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, PathNaming,
     PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow,
-    SpaceReport, Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
+    SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify, VolumeFigures,
+    VolumeState, VolumeStatus,
 };
 
 /// How many past scans the app lists.
@@ -44,13 +45,14 @@ pub enum Page {
     Duplicates,
     Reference,
     Extracted,
+    Siblings,
     Scans,
     Problems,
 }
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -58,6 +60,7 @@ impl Page {
         Page::Duplicates,
         Page::Reference,
         Page::Extracted,
+        Page::Siblings,
         Page::Scans,
         Page::Problems,
     ];
@@ -71,6 +74,7 @@ impl Page {
             Page::Duplicates => "Duplicates",
             Page::Reference => "On the reference",
             Page::Extracted => "Unpacked archives",
+            Page::Siblings => "Siblings",
             Page::Scans => "Scans",
             Page::Problems => "Problems",
         }
@@ -91,6 +95,9 @@ impl Page {
                 "What a reference volume has already. Mark one, such as your NAS, on the Volumes page."
             }
             Page::Extracted => "Archives and compressed disc images whose contents all lie on disk as well.",
+            Page::Siblings => {
+                "Archives and disk images that hold mostly the same files as another, or as a folder. They are not copies."
+            }
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
         }
@@ -105,6 +112,7 @@ impl Page {
             Page::Duplicates => "No duplicates among the files whose contents were read.",
             Page::Reference => "Nothing outside a reference volume is known to be on one.",
             Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
+            Page::Siblings => "No archive or disk image is much like another, or like a folder.",
             Page::Scans => "Nothing has been scanned yet.",
             Page::Problems => "The scan read everything it visited.",
         }
@@ -258,6 +266,7 @@ struct Data {
     duplicates: DuplicateReport,
     reference: ReferenceReport,
     extracted: Vec<ExtractedRow>,
+    siblings: SiblingReport,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -604,7 +613,12 @@ impl AppController {
                 let confirm = known && d.unconfirmed_files > 0;
                 out.push(button(Command::ConfirmCopies, "Confirm...", confirm));
             }
-            Page::Space | Page::Usage | Page::Folders | Page::Extracted | Page::Problems => {}
+            Page::Space
+            | Page::Usage
+            | Page::Folders
+            | Page::Extracted
+            | Page::Siblings
+            | Page::Problems => {}
         }
         out.push(button(Command::Refresh, "Refresh", self.loading == 0));
         for (command, label, ticked) in [
@@ -660,6 +674,7 @@ impl AppController {
             Page::Duplicates => self.duplicates_table(),
             Page::Reference => self.reference_table(),
             Page::Extracted => self.extracted_table(),
+            Page::Siblings => self.siblings_table(),
             Page::Scans => self.scans_table(),
             Page::Problems => self.problems_table(),
         };
@@ -942,6 +957,55 @@ impl AppController {
         }
     }
 
+    fn siblings_table(&self) -> Table {
+        let place = |s: &Side| {
+            let file = self.place(&s.volume_id, &s.path);
+            match &s.inside {
+                Some(inside) => format!("{inside}, in {file}"),
+                None => file,
+            }
+        };
+        let row = |s: &SiblingRow| Row {
+            key: format!("{}|{}", side_key(&s.one), side_key(&s.other)),
+            cells: vec![
+                text(name_of(s.one.inside.as_deref().unwrap_or(&s.one.path))),
+                Cell::Count(s.percent as u64),
+                Cell::Count(s.same),
+                Cell::Count(s.changed),
+                Cell::Count(s.missing),
+                Cell::Count(s.added),
+                text(place(&s.other)),
+                text(place(&s.one)),
+                text(differences_of(s)),
+                text(dates_of(s)),
+                Cell::Time(s.unpacked_at),
+            ],
+        };
+        let mut table = Table {
+            columns: vec![
+                left("Name", 26),
+                right("Same, %", 9),
+                right("Same files", 11),
+                right("Changed", 9),
+                right("Not there", 10),
+                right("Added there", 12),
+                left("Much like", 48),
+                left("Its path", 48),
+                left("What differs", 40),
+                left("Dates", 40),
+                left("Unpacked", 18),
+            ],
+            rows: self.data.siblings.rows.iter().map(row).collect(),
+        };
+        // "Never" would be wrong: it is not known, or nothing was unpacked.
+        for row in &mut table.rows {
+            if let Some(cell @ Cell::Time(None)) = row.cells.last_mut() {
+                *cell = text("");
+            }
+        }
+        table
+    }
+
     fn scans_table(&self) -> Table {
         let row = |s: &ScanRow| {
             let stat = |name: &str| {
@@ -1048,6 +1112,9 @@ impl AppController {
         self.ask(ShowAction::Usage);
         self.ask(ShowAction::Flags);
         self.ask(ShowAction::Extracted);
+        self.ask(ShowAction::Siblings {
+            limit: DUPLICATES_SHOWN,
+        });
         self.ask_about_copies();
     }
 
@@ -1295,6 +1362,7 @@ impl AppController {
             ShowEffect::Duplicates(report) => self.data.duplicates = report,
             ShowEffect::Reference(report) => self.data.reference = report,
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
+            ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
             ShowEffect::Rules(_)
@@ -1415,6 +1483,49 @@ fn native(path: &str) -> String {
 }
 
 /// A path can be in a certain group and in a likely one.
+fn side_key(s: &Side) -> String {
+    format!(
+        "{}/{}/{}",
+        s.volume_id,
+        s.path,
+        s.inside.as_deref().unwrap_or_default()
+    )
+}
+
+/// The files two siblings differ in, the first few by name.
+fn differences_of(s: &SiblingRow) -> String {
+    let part = |what: &str, paths: &[String], all: u64| {
+        let named: Vec<&str> = paths.iter().take(3).map(String::as_str).collect();
+        let more = all.saturating_sub(named.len() as u64);
+        match (named.is_empty(), more) {
+            (true, _) => None,
+            (_, 0) => Some(format!("{what}: {}", named.join(", "))),
+            _ => Some(format!("{what}: {} and {more} more", named.join(", "))),
+        }
+    };
+    let parts = [
+        part("Changed", &s.changed_paths, s.changed),
+        part("Not there", &s.missing_paths, s.missing),
+        part("Added there", &s.added_paths, s.added),
+    ];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("; ")
+}
+
+/// What the dates say about two siblings.
+fn dates_of(s: &SiblingRow) -> String {
+    let mut out = Vec::new();
+    if s.dated > 0 {
+        out.push(format!(
+            "{} of {} same files have the same date",
+            s.same_date, s.dated
+        ));
+    }
+    if s.newer > 0 {
+        out.push(format!("{} of the changed are newer there", s.newer));
+    }
+    out.join("; ")
+}
+
 fn copies_key(i: &DuplicateItem) -> String {
     let first = &i.paths[0];
     format!(
@@ -1669,6 +1780,7 @@ mod tests {
             (Page::Duplicates, 1),
             (Page::Reference, 0),
             (Page::Extracted, 0),
+            (Page::Siblings, 0),
             (Page::Problems, 0),
             (Page::Space, 0),
         ] {
@@ -1679,6 +1791,48 @@ mod tests {
                 assert_eq!(row.cells.len(), view.table.columns.len(), "{page:?}");
             }
         }
+    }
+
+    #[test]
+    fn siblings_name_what_differs_and_what_the_dates_say() {
+        let side = |path: &str, folder| Side {
+            volume_id: "v".into(),
+            path: path.into(),
+            inside: None,
+            folder,
+            files: 10,
+        };
+        let row = SiblingRow {
+            one: side("app.zip", false),
+            other: side("work/app", true),
+            same: 4,
+            percent: 40,
+            changed: 5,
+            missing: 1,
+            added: 200,
+            changed_paths: ["a", "b", "c", "d", "e"].map(String::from).to_vec(),
+            missing_paths: vec!["f".into()],
+            added_paths: Vec::new(),
+            newer: 5,
+            dated: 4,
+            same_date: 3,
+            unpacked_at: None,
+            method: "",
+        };
+        let differs = "Changed: a, b, c and 2 more; Not there: f";
+        assert_eq!(differences_of(&row), differs);
+        assert_eq!(
+            dates_of(&row),
+            "3 of 4 same files have the same date; 5 of the changed are newer there"
+        );
+        let mut fx = Fixture::new();
+        fx.app.data.siblings = SiblingReport {
+            rows: vec![row],
+            total: 1,
+        };
+        fx.app.apply(AppAction::Open(Page::Siblings));
+        let table = fx.app.view().table;
+        assert_eq!(table.rows[0].cells.len(), table.columns.len());
     }
 
     #[test]

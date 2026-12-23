@@ -56,6 +56,7 @@ pub struct NewEntry<'a> {
     pub allocated: Option<u64>,
     pub mtime_ns: Option<i64>,
     pub ctime_ns: Option<i64>,
+    pub created_ns: Option<i64>,
     pub file_id: Option<&'a str>,
     pub nlink: Option<u64>,
     pub owner: Option<&'a str>,
@@ -217,8 +218,9 @@ pub fn insert_entry(conn: &Connection, e: &NewEntry<'_>) -> Result<i64> {
     let mut stmt = conn.prepare_cached(
         "INSERT INTO entries (volume_id, dir_id, name, kind, size, allocated_size, mtime_ns,
              ctime_ns, file_id, nlink, owner, detected_type, content_hash, crc32, scan_level,
-             first_scan, last_scan, note)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17)",
+             first_scan, last_scan, note, created_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, ?17,
+             ?18)",
     )?;
     stmt.execute(params![
         e.volume_id,
@@ -238,6 +240,7 @@ pub fn insert_entry(conn: &Connection, e: &NewEntry<'_>) -> Result<i64> {
         e.scan_level,
         e.scan,
         e.note,
+        e.created_ns,
     ])?;
     Ok(conn.last_insert_rowid())
 }
@@ -247,7 +250,8 @@ pub fn update_entry(conn: &Connection, entry_id: i64, e: &NewEntry<'_>) -> Resul
     let mut stmt = conn.prepare_cached(
         "UPDATE entries SET size = ?2, allocated_size = ?3, mtime_ns = ?4, ctime_ns = ?5,
              file_id = ?6, nlink = ?7, owner = ?8, detected_type = ?9, content_hash = ?10,
-             crc32 = ?11, scan_level = ?12, last_scan = ?13, note = ?14
+             crc32 = ?11, scan_level = ?12, last_scan = ?13, note = ?14,
+             created_ns = ?15
          WHERE entry_id = ?1",
     )?;
     stmt.execute(params![
@@ -265,13 +269,25 @@ pub fn update_entry(conn: &Connection, entry_id: i64, e: &NewEntry<'_>) -> Resul
         e.scan_level,
         e.scan,
         e.note,
+        e.created_ns,
     ])?;
     Ok(())
 }
 
-pub fn touch(conn: &Connection, entry_id: i64, scan: i64, level: u8) -> Result<()> {
-    conn.prepare_cached("UPDATE entries SET last_scan = ?2, scan_level = ?3 WHERE entry_id = ?1")?
-        .execute(params![entry_id, scan, level])?;
+/// A row that stands as it is. One from before created dates were kept gets its date now.
+pub fn touch(
+    conn: &Connection,
+    entry_id: i64,
+    scan: i64,
+    level: u8,
+    created_ns: Option<i64>,
+) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE entries SET last_scan = ?2, scan_level = ?3,
+             created_ns = COALESCE(created_ns, ?4)
+         WHERE entry_id = ?1",
+    )?
+    .execute(params![entry_id, scan, level, created_ns])?;
     Ok(())
 }
 

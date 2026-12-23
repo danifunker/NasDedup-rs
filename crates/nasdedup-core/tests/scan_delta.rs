@@ -967,3 +967,21 @@ fn a_folders_own_metadata_is_kept_up_to_date() {
     let stale: i64 = fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
     assert_eq!(stale, 0);
 }
+
+// An index from before created dates were kept gets them without reading a file again.
+#[test]
+fn a_file_that_did_not_change_gets_the_created_date_it_lacks() {
+    let mut fx = Fixture::new();
+    fx.write("a.txt", b"alpha");
+    fx.scan();
+    let date = "SELECT created_ns FROM entries WHERE name = 'a.txt'";
+    let first: Option<i64> = fx.db.conn.query_row(date, [], |r| r.get(0)).unwrap();
+    let forget = "UPDATE entries SET created_ns = NULL";
+    fx.db.conn.execute(forget, []).unwrap();
+    let again = fx.scan();
+    assert_eq!((again.counts.new, again.counts.unchanged), (0, 1));
+    let second: Option<i64> = fx.db.conn.query_row(date, [], |r| r.get(0)).unwrap();
+    assert_eq!(first, second);
+    // Every file system the tests run on has it on Windows and macOS; on Linux not all do.
+    assert!(first.is_some() || cfg!(target_os = "linux"));
+}

@@ -43,6 +43,9 @@ pub struct EntryMeta {
     /// `None` when the container does not say, as for a plain compressed file.
     pub size: Option<u64>,
     pub mtime_ns: Option<i64>,
+    pub created_ns: Option<i64>,
+    /// These times are by a clock whose time zone the container does not state.
+    pub local_time: bool,
     /// The checksum the container stores for it, if any.
     pub crc32: Option<u32>,
 }

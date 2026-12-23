@@ -22,7 +22,7 @@ impl Handler for Cab {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -41,20 +41,22 @@ impl Handler for Cab {
             let mut start = 0u64;
             for file in folder.file_entries() {
                 let size = file.uncompressed_size() as u64;
-                files.push((file.name().to_string(), start, size));
+                let made = file.datetime().map(|t| t.assume_utc().unix_timestamp());
+                files.push((file.name().to_string(), start, size, made));
                 start += size;
             }
         }
         let mut names = HashSet::new();
         let mut work = 0u64;
-        for (name, start, size) in files {
+        for (name, start, size, made) in files {
             let id = ctx.emit_entry(EntryMeta {
                 path: crate::clean_path(&name),
                 kind: "file",
                 size: Some(size),
-                // Local time in an unknown zone.
-                mtime_ns: None,
+                mtime_ns: made.map(|t| t * 1_000_000_000),
+                local_time: true,
                 crc32: None,
+                ..EntryMeta::default()
             })?;
             if !names.insert(name.clone()) {
                 ctx.note_entry(id, "not hashed: another member has this name");

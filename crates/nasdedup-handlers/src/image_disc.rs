@@ -67,6 +67,7 @@ impl Handler for Iso {
                     size: (file.kind == "file").then(|| file.size()),
                     mtime_ns: file.mtime_ns,
                     crc32: None,
+                    ..EntryMeta::default()
                 })?;
                 match file.kind {
                     "file" => ctx.emit_child_stream(id, &mut Pieces::new(src, &file.pieces))?,
@@ -311,20 +312,10 @@ impl RockRidge {
 
 /// Seven bytes: years since 1900, month, day, hour, minute, second, and quarters of an hour east.
 fn time_of(b: &[u8]) -> Option<i64> {
-    let (year, month, day) = (1900 + b[0] as i64, b[1] as i64, b[2] as i64);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Counting years from March puts the leap day at a year's end.
-    let (y, m) = if month > 2 {
-        (year, month - 3)
-    } else {
-        (year - 1, month + 9)
-    };
-    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468;
-    let clock = (b[3] as i64 * 60 + b[4] as i64) * 60 + b[5] as i64;
+    let at = |i: usize| b[i] as i64;
+    let clock = crate::on_the_clock([1900 + at(0), at(1), at(2)], [at(3), at(4), at(5)])?;
     let east = (b[6] as i8) as i64 * 15 * 60;
-    Some((days * 86_400 + clock - east) * 1_000_000_000)
+    Some(clock - east * 1_000_000_000)
 }
 
 /// A file's pieces, one after the other.

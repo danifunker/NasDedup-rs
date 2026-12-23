@@ -1,4 +1,4 @@
-//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|contents|rules|version}` - read-only views of the agent's database.
+//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|siblings|contents|rules|version}` - read-only views of the agent's database.
 
 use std::path::PathBuf;
 
@@ -6,9 +6,9 @@ use anyhow::Result;
 use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
-    Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
-    FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SpaceReport, Standing,
-    UsageRow, VolumeStatus,
+    local_time_at, Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow,
+    ExtractedRow, FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SiblingReport,
+    Side, SpaceReport, Standing, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -73,6 +73,15 @@ pub enum ShowCommand {
     },
     /// List the archives whose files all lie on disk as well, unpacked.
     Extracted,
+    /// List the archives and disk images that hold mostly the same files as
+    /// another one, or as a folder they were unpacked to, and what differs.
+    /// These are not copies and are in no other figure. Compared are ZIP, 7z
+    /// and RAR, discs (ISO, BIN, CHD) and disk images.
+    Siblings {
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
     /// List what is inside an archive, inner archives included. Without FILE,
     /// list every archive that has been opened, those listed only in part first.
     Contents {
@@ -101,6 +110,7 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
             ShowAction::Reference(ReferenceQuery { limit, missing })
         }
         ShowCommand::Extracted => ShowAction::Extracted,
+        ShowCommand::Siblings { limit } => ShowAction::Siblings { limit },
         ShowCommand::Contents { file: None } => ShowAction::Containers,
         ShowCommand::Contents { file: Some(file) } => ShowAction::Contents { file },
         ShowCommand::Rules => ShowAction::Rules,
@@ -129,6 +139,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Reference(r) => print_reference(&r),
         ShowEffect::Extracted(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Extracted(rows) => print_extracted(&rows),
+        ShowEffect::Siblings(r) if json => emit_envelope(&r, exit::SUCCESS)?,
+        ShowEffect::Siblings(r) => print_siblings(&r),
         ShowEffect::Containers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Containers(rows) => print_containers(&rows),
         ShowEffect::Contents(c) if json => emit_envelope(&c, exit::SUCCESS)?,
@@ -453,6 +465,59 @@ fn print_extracted(rows: &[ExtractedRow]) {
             format_size(e.unpacked_bytes),
             e.method
         );
+    }
+}
+
+fn print_siblings(report: &SiblingReport) {
+    if report.rows.is_empty() {
+        println!("No archive or disk image is much like another, or like a folder.");
+    }
+    let place = |s: &Side| match &s.inside {
+        Some(inside) => format!("{inside}, in {} [{}]", s.path, s.volume_id),
+        None => format!("{} [{}]", s.path, s.volume_id),
+    };
+    for r in &report.rows {
+        println!("{:>4}%  {}", r.percent, place(&r.one));
+        let what = if r.other.folder { "folder  " } else { "" };
+        println!("  like  {what}{}", place(&r.other));
+        println!(
+            "        {} files are the same, {} changed, {} not there, {} added there",
+            r.same, r.changed, r.missing, r.added
+        );
+        for (what, paths, all) in [
+            ("changed", &r.changed_paths, r.changed),
+            ("not there", &r.missing_paths, r.missing),
+            ("added", &r.added_paths, r.added),
+        ] {
+            if !paths.is_empty() {
+                let more = all as usize - paths.len();
+                let more = if more > 0 {
+                    format!(", and {more} more")
+                } else {
+                    String::new()
+                };
+                println!("        {what}: {}{more}", paths.join(", "));
+            }
+        }
+        if r.dated > 0 {
+            println!(
+                "        {} of {} same files have the same date",
+                r.same_date, r.dated
+            );
+        }
+        if r.newer > 0 {
+            println!("        {} of the changed files are newer there", r.newer);
+        }
+        if let Some(at) = r.unpacked_at {
+            println!(
+                "        most files there were created about {}",
+                local_time_at(at)
+            );
+        }
+    }
+    let shown = report.rows.len() as u64;
+    if report.total > shown {
+        println!("{} more are not shown", report.total - shown);
     }
 }
 

@@ -309,8 +309,8 @@ impl Opener<'_> {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO members (container_hash, path, kind, size, mtime_ns, crc32,
-                     content_hash, detected_type, note)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     content_hash, detected_type, note, created_ns, local_time)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for m in &l.members {
                 insert.execute(params![
@@ -323,6 +323,8 @@ impl Opener<'_> {
                     m.content.as_ref().map(|h| &h[..]),
                     m.detected_type,
                     m.note,
+                    m.meta.created_ns,
+                    m.meta.local_time,
                 ])?;
             }
         }

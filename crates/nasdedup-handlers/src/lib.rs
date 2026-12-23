@@ -134,6 +134,31 @@ fn clean_path(path: &str) -> String {
     path.trim_start_matches("./").trim_matches('/').to_string()
 }
 
+/// A date as on the clock of whoever wrote it, in nanoseconds since 1970 as if that were UTC.
+fn on_the_clock(date: [i64; 3], time: [i64; 3]) -> Option<i64> {
+    let ([year, month, day], [hour, minute, second]) = (date, time);
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Counting years from March puts the leap day at a year's end.
+    let (y, m) = match month > 2 {
+        true => (year, month - 3),
+        false => (year - 1, month + 9),
+    };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468;
+    let seconds = days * 86_400 + (hour * 60 + minute) * 60 + second;
+    seconds.checked_mul(1_000_000_000)
+}
+
+/// The date of MS-DOS, two seconds coarse and by the clock of the PC it was made on.
+fn from_dos(date: u16, time: u16) -> Option<i64> {
+    let (date, time) = (date as i64, time as i64);
+    on_the_clock(
+        [1980 + (date >> 9), date >> 5 & 15, date & 31],
+        [time >> 11, time >> 5 & 63, (time & 31) * 2],
+    )
+}
+
 /// A Windows file time (100 ns since 1601) as Unix nanoseconds.
 fn from_filetime(ticks: u64) -> i64 {
     const EPOCH_DIFF: i64 = 116_444_736_000_000_000;
@@ -163,4 +188,16 @@ pub fn compiled_features() -> Vec<&'static str> {
         .filter(|(_, on)| *on)
         .map(|(name, _)| *name)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_dos_date_is_read_as_its_clock_showed_it() {
+        // 2020-01-02 03:04:06, and the empty date many tools write.
+        let date = 40 << 9 | 1 << 5 | 2;
+        let time = 3 << 11 | 4 << 5 | 3;
+        assert_eq!(super::from_dos(date, time), Some(1_577_934_246_000_000_000));
+        assert_eq!(super::from_dos(0, 0), None);
+    }
 }

@@ -756,6 +756,7 @@ fn new_entry<'e>(
         allocated: meta.allocated,
         mtime_ns: Some(meta.mtime_ns),
         ctime_ns: meta.ctime_ns,
+        created_ns: meta.created_ns,
         file_id: meta.file_id.as_deref(),
         nlink: meta.nlink,
         owner: meta.owner.as_deref(),
@@ -1550,7 +1551,7 @@ impl Walker<'_> {
         let entry_id = match plan {
             Plan::Unchanged(row) => {
                 self.counts.unchanged += 1;
-                store::touch(conn, row.entry_id, self.scan, level)?;
+                store::touch(conn, row.entry_id, self.scan, level, meta.created_ns)?;
                 row.entry_id
             }
             Plan::Verify(row) => {
@@ -1558,7 +1559,7 @@ impl Walker<'_> {
                 match &hashed {
                     Some(h) if row.content_hash.as_deref() == Some(&h.sha256[..]) => {
                         self.counts.verified += 1;
-                        store::touch(conn, row.entry_id, self.scan, level)?;
+                        store::touch(conn, row.entry_id, self.scan, level, meta.created_ns)?;
                         row.entry_id
                     }
                     Some(_) => {
@@ -1574,7 +1575,7 @@ impl Walker<'_> {
                         store::insert_entry(conn, &entry)?
                     }
                     None => {
-                        store::touch(conn, row.entry_id, self.scan, level)?;
+                        store::touch(conn, row.entry_id, self.scan, level, meta.created_ns)?;
                         row.entry_id
                     }
                 }
@@ -1587,7 +1588,7 @@ impl Walker<'_> {
                 if hashed.is_some() {
                     store::update_entry(conn, row.entry_id, &entry)?;
                 } else {
-                    store::touch(conn, row.entry_id, self.scan, level)?;
+                    store::touch(conn, row.entry_id, self.scan, level, meta.created_ns)?;
                 }
                 row.entry_id
             }
@@ -1630,7 +1631,7 @@ impl Walker<'_> {
                 self.counts.placeholders += 1;
                 match old {
                     Some(row) if same => {
-                        store::touch(conn, row.entry_id, self.scan, level)?;
+                        store::touch(conn, row.entry_id, self.scan, level, meta.created_ns)?;
                         row.entry_id
                     }
                     other => {

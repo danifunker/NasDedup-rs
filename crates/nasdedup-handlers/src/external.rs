@@ -151,6 +151,7 @@ fn json_line(line: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
                 size,
                 mtime_ns,
                 crc32,
+                ..EntryMeta::default()
             })?;
         }
         Line::Note { text } => ctx.emit_note(&text),

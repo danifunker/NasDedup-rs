@@ -203,6 +203,8 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         allocated: have_standard.then_some(standard.AllocationSize as u64),
         mtime_ns: ticks_to_unix_ns(mtime_ticks),
         ctime_ns: have_basic.then(|| ticks_to_unix_ns(basic.ChangeTime)),
+        created_ns: (have_basic && basic.CreationTime > 0)
+            .then(|| ticks_to_unix_ns(basic.CreationTime)),
         // FAT and some network shares report index 0; that is no identity at all.
         file_id: (index != 0).then(|| format!("{index:x}")),
         nlink: Some(info.nNumberOfLinks as u64),

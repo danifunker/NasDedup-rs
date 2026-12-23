@@ -43,12 +43,19 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         allocated: Some(m.blocks() * 512),
         mtime_ns: nanoseconds(m.mtime(), m.mtime_nsec()),
         ctime_ns: Some(nanoseconds(m.ctime(), m.ctime_nsec())),
+        created_ns: m.created().ok().and_then(since_1970),
         file_id: Some(format!("{:x}", m.ino())),
         nlink: Some(m.nlink()),
         owner: Some(m.uid().to_string()),
         dev: device(path, &m),
         placeholder: is_placeholder(&m),
     })
+}
+
+fn since_1970(t: std::time::SystemTime) -> Option<i64> {
+    let after = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+    // Some file systems have the field and leave it at zero.
+    i64::try_from(after.as_nanos()).ok().filter(|ns| *ns > 0)
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -63,6 +63,8 @@ pub struct FileMeta {
     pub mtime_ns: i64,
     /// Status-change time (Unix ctime, NTFS ChangeTime); `None` when the OS would not say.
     pub ctime_ns: Option<i64>,
+    /// When it was put where it is; `None` where the file system or the kernel does not say.
+    pub created_ns: Option<i64>,
     /// The file's ID within its volume (inode number, NTFS file index), as hex.
     pub file_id: Option<String>,
     pub nlink: Option<u64>,

@@ -78,6 +78,7 @@ fn list_tar(src: impl Read, ctx: &mut dyn IndexCtx) -> Result<()> {
             size: (kind == "file").then_some(size),
             mtime_ns: mtime.map(|t| (t as i64).saturating_mul(1_000_000_000)),
             crc32: None,
+            ..EntryMeta::default()
         };
         let id = ctx.emit_entry(meta)?;
         if holes {
@@ -187,6 +188,7 @@ impl Handler for Compressed {
             size: None,
             mtime_ns: None,
             crc32: None,
+            ..EntryMeta::default()
         };
         let id = ctx.emit_entry(meta)?;
         peeked?;

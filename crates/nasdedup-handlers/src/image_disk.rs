@@ -126,6 +126,7 @@ fn list(volume: &mut Volume<'_>, top: &str, ctx: &mut dyn IndexCtx) -> Result<()
             size: (kind == "file").then_some(entry.size),
             mtime_ns: seconds.and_then(|t| t.checked_mul(1_000_000_000)),
             crc32: None,
+            ..EntryMeta::default()
         };
         let id = ctx.emit_entry(meta.clone())?;
         if kind != "file" {

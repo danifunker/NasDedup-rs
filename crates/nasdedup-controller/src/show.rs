@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nasdedup_core::{db, duplicates, query, reference, volumes, Db, Rules};
+use nasdedup_core::{db, duplicates, query, reference, siblings, volumes, Db, Rules};
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
-    Failure, FailureKind, FlagRow, ReferenceQuery, ReferenceReport, ScanRow, SpaceReport, UsageRow,
-    VolumeStatus,
+    Failure, FailureKind, FlagRow, ReferenceQuery, ReferenceReport, ScanRow, SiblingReport,
+    SpaceReport, UsageRow, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,10 @@ pub enum ShowAction {
     Reference(ReferenceQuery),
     /// Archives whose files all lie on disk as well.
     Extracted,
+    /// Archives and disk images that hold mostly what another or a folder does, at most this many.
+    Siblings {
+        limit: usize,
+    },
     /// Every archive that has been opened.
     Containers,
     /// What is inside one archive.
@@ -63,6 +67,7 @@ pub enum ShowEffect {
     Duplicates(DuplicateReport),
     Reference(ReferenceReport),
     Extracted(Vec<ExtractedRow>),
+    Siblings(SiblingReport),
     Containers(Vec<ContainerRow>),
     Contents(Contents),
     Rules(RulesInfo),
@@ -166,6 +171,9 @@ impl Controller for ShowController {
             }
             ShowAction::Extracted => {
                 self.query(|db| Ok(ShowEffect::Extracted(duplicates::extracted(db)?)));
+            }
+            ShowAction::Siblings { limit } => {
+                self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
             ShowAction::Containers => {
                 self.query(|db| Ok(ShowEffect::Containers(query::containers(db)?)));

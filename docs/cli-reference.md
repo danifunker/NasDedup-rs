@@ -134,6 +134,14 @@ Show what the reference set has already, for every volume outside it: which file
 
 List the archives whose files all lie on disk as well, unpacked
 
+### `nasdedup show siblings`
+
+List the archives and disk images that hold mostly the same files as another one, or as a folder they were unpacked to, and what differs. These are not copies and are in no other figure. Compared are ZIP, 7z and RAR, discs (ISO, BIN, CHD) and disk images
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many |
+
 ### `nasdedup show contents`
 
 List what is inside an archive, inner archives included. Without FILE, list every archive that has been opened, those listed only in part first

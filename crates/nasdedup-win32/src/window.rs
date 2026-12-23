@@ -77,6 +77,7 @@ fn glyph(page: Page) -> char {
         Page::Duplicates => '\u{E8C8}',
         Page::Reference => '\u{E73E}',
         Page::Extracted => '\u{E7B8}',
+        Page::Siblings => '\u{E9D5}',
         Page::Scans => '\u{E81C}',
         Page::Problems => '\u{E7BA}',
     }

@@ -15,7 +15,7 @@ impl Handler for Lha {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn streams(&self) -> bool {
@@ -41,6 +41,11 @@ impl Handler for Lha {
             let header = lha.header();
             let size = header.original_size;
             let is_dir = header.is_directory();
+            let (mtime_ns, local_time) = match header.parse_last_modified() {
+                TimestampResult::Utc(t) => (t.timestamp_nanos_opt(), false),
+                TimestampResult::Naive(t) => (t.and_utc().timestamp_nanos_opt(), true),
+                TimestampResult::None => (None, false),
+            };
             let meta = EntryMeta {
                 path: crate::clean_path(&readable(
                     &header.parse_pathname_to_str(),
@@ -48,12 +53,10 @@ impl Handler for Lha {
                 )),
                 kind: if is_dir { "dir" } else { "file" },
                 size: Some(size),
-                mtime_ns: match header.parse_last_modified() {
-                    // Any other form is local time in an unknown zone.
-                    TimestampResult::Utc(t) => t.timestamp_nanos_opt(),
-                    _ => None,
-                },
+                mtime_ns,
+                local_time,
                 crc32: None,
+                ..EntryMeta::default()
             };
             let id = ctx.emit_entry(meta)?;
             if !is_dir {

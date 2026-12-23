@@ -53,6 +53,7 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Gap | Effect today | Milestone |
 | --- | --- | --- |
 | NTFS and FAT drives on macOS | macOS reports a UUID it derives itself, so such a drive has another ID on a Mac than on Windows or Linux | 2 |
+| Created dates | On Linux they need `statx` (kernel 4.11), so a Synology with kernel 4.4 gives none and siblings cannot say when an archive was unpacked there. Not checked on the NAS | 7 |
 | Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |
 | Files the system holds open | `pagefile.sys` and the like cannot be opened, so they are a problem in the scan's list and an item in its space report | 2 |
 | Building fills a small disk | `target` takes several GB for all targets. C: on the development PC filled up once; `cargo clean` frees it | - |

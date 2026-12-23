@@ -57,6 +57,7 @@ pub fn name(page: Page) -> &'static str {
         Page::Duplicates => "duplicates",
         Page::Reference => "reference",
         Page::Extracted => "unpacked",
+        Page::Siblings => "siblings",
         Page::Scans => "scans",
         Page::Problems => "problems",
     }

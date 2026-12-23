@@ -28,7 +28,7 @@ impl Handler for Zip {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -117,17 +117,37 @@ fn meta_of<R: std::io::Read>(f: &zip::read::ZipFile<'_, R>) -> EntryMeta {
     } else {
         "file"
     };
-    // The extended timestamp is UTC. The old DOS one is local time in an unknown zone, two
-    // seconds coarse: better none than a wrong one.
-    let mtime = f.extra_data_fields().find_map(|x| match x {
-        ExtraField::ExtendedTimestamp(t) => t.mod_time(),
-        _ => None,
-    });
+    // Two fields some programs add have UTC. The date every member has is by the clock of the PC
+    // that made the archive, two seconds coarse.
+    let (mut mtime_ns, mut created_ns) = (None, None);
+    for extra in f.extra_data_fields() {
+        let (modified, created) = match extra {
+            ExtraField::ExtendedTimestamp(t) => {
+                let ns = |t: u32| t as i64 * 1_000_000_000;
+                (t.mod_time().map(ns), t.cr_time().map(ns))
+            }
+            ExtraField::Ntfs(t) => {
+                let ns = |t: u64| (t > 0).then(|| crate::from_filetime(t));
+                (ns(t.mtime()), ns(t.ctime()))
+            }
+        };
+        mtime_ns = mtime_ns.or(modified);
+        created_ns = created_ns.or(created);
+    }
+    let local_time = mtime_ns.is_none();
+    if local_time {
+        // A lone created date would be by another clock.
+        created_ns = None;
+        let dos = f.last_modified();
+        mtime_ns = dos.and_then(|t| crate::from_dos(t.datepart(), t.timepart()));
+    }
     EntryMeta {
         path: crate::clean_path(f.name()),
         kind,
         size: Some(f.size()),
-        mtime_ns: mtime.map(|t| t as i64 * 1_000_000_000),
+        mtime_ns,
+        created_ns,
+        local_time,
         // WinZip's encryption stores 0 in place of the checksum.
         crc32: (kind == "file" && !(f.encrypted() && f.crc32() == 0)).then(|| f.crc32()),
     }

@@ -29,7 +29,7 @@ impl Handler for Rar {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -213,7 +213,7 @@ fn list_4(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()
 fn file_4(f: &mut Fields<'_>, flags: u16) -> Result<(Member, u64)> {
     let (mut packed, mut size) = (f.u32()? as u64, f.u32()? as u64);
     let (host, crc) = (f.u8()?, f.u32()?);
-    let _dos_time = f.u32()?; // Local time in an unknown zone, as in ZIP: not used.
+    let dos = f.u32()?;
     let (_version, method, name_size, attributes) = (f.u8()?, f.u8()?, f.u16()?, f.u32()?);
     if flags & 0x100 != 0 {
         packed |= (f.u32()? as u64) << 32;
@@ -238,8 +238,10 @@ fn file_4(f: &mut Fields<'_>, flags: u16) -> Result<(Member, u64)> {
             path: crate::clean_path(&name),
             kind,
             size: Some(size),
-            mtime_ns: None,
+            mtime_ns: crate::from_dos((dos >> 16) as u16, dos as u16),
+            local_time: true,
             crc32: (kind == "file").then_some(crc),
+            ..EntryMeta::default()
         },
         encrypted: flags & 0x04 != 0,
         stored: method == 0x30,
@@ -366,6 +368,7 @@ fn file_5(f: &mut Fields<'_>) -> Result<Member> {
             size: (flags & 8 == 0).then_some(size),
             mtime_ns: mtime.map(|t| t as i64 * 1_000_000_000),
             crc32: crc.filter(|_| !is_dir),
+            ..EntryMeta::default()
         },
         encrypted: false,
         stored: compression >> 7 & 7 == 0,
@@ -392,6 +395,13 @@ fn extras_5(mut f: Fields<'_>, m: &mut Member) -> Result<()> {
                 let flags = r.vint()?;
                 if flags & 2 != 0 {
                     m.meta.mtime_ns = Some(if flags & 1 != 0 {
+                        r.u32()? as i64 * 1_000_000_000
+                    } else {
+                        crate::from_filetime(r.u64()?)
+                    });
+                }
+                if flags & 4 != 0 {
+                    m.meta.created_ns = Some(if flags & 1 != 0 {
                         r.u32()? as i64 * 1_000_000_000
                     } else {
                         crate::from_filetime(r.u64()?)

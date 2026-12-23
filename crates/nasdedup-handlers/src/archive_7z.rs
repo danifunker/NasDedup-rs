@@ -15,7 +15,7 @@ impl Handler for SevenZ {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -79,11 +79,15 @@ fn meta_of(f: &ArchiveEntry) -> EntryMeta {
         kind: if f.is_directory() { "dir" } else { "file" },
         size: Some(f.size()),
         mtime_ns: mtime,
+        created_ns: f
+            .has_creation_date
+            .then(|| crate::from_filetime(f.creation_date().into())),
         // An empty file has no stream and so no checksum: it is the checksum of nothing.
         crc32: match (f.is_directory(), f.has_stream()) {
             (true, _) => None,
             (false, false) => Some(0),
             (false, true) => f.has_crc.then_some(f.crc as u32),
         },
+        ..EntryMeta::default()
     }
 }

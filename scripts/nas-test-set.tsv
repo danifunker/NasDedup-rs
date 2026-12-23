@@ -24,6 +24,7 @@ putty.exe	16cbe40fb24ce2d422afddb5a90a5801ced32ef52c22c2fc77b25a90837f28ad	https
 putty.zip	9a4376156971c17896fdb80b550b6f1c1dffd7bac40de5d7b16e774bad49cf76	https://the.earth.li/~sgtatham/putty/0.83/w64/putty.zip	MIT	Simon Tatham and others
 sqlite-tools.zip	8ce18347ea86a1ce65f33b533d2f144d8d1237140529fbf818574ca11fa13ad5	https://www.sqlite.org/2025/sqlite-tools-win-x64-3500400.zip	Public domain	SQLite
 jq.tar.gz	478c9ca129fd2e3443fe27314b455e211e0d8c60bc8ff7df703873deeee580c2	https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-1.7.1.tar.gz	MIT	jq
+jq.zip	c9fab0ed0ce278dabc0606462ab9c4c3385bc801e958993dc0ed3ebedc15cddb	https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-1.7.1.zip	MIT	jq
 jq-linux-amd64	5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5	https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64	MIT	jq
 hello.deb	2e6e2f1a0007dc43bc91c273fd36e91e40a4f1c2765a03eca68b70a42103878a	https://ftp.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb	GPL 3	GNU Hello, Debian
 rectangle.dmg	4c1502e73d8164cb7479bf4d003dffcbdcb6de2473b3b6112527f26f740dd4c7	https://github.com/rxhanson/Rectangle/releases/download/v0.85/Rectangle0.85.dmg	MIT	Rectangle, Ryan Hanson
