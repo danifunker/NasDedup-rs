@@ -14,12 +14,15 @@ use super::{body, header, parse, HEADER};
 pub struct Link {
     child: Child,
     socket: UnixStream,
+    #[cfg(target_os = "macos")]
+    memory: u64,
 }
 
 impl Link {
     /// On Linux the helper ends when the calling thread does, so call it from one that lives as
     /// long as the helper should.
-    pub fn start(program: &Path, arg: &str, _memory: u64) -> io::Result<Link> {
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    pub fn start(program: &Path, arg: &str, memory: u64) -> io::Result<Link> {
         let (socket, theirs) = UnixStream::pair()?;
         let child = Command::new(program)
             .arg(arg)
@@ -31,7 +34,30 @@ impl Link {
             // Ctrl-C in a terminal goes to the whole group; ending the helper is up to us.
             .process_group(0)
             .spawn()?;
-        Ok(Link { child, socket })
+        Ok(Link {
+            child,
+            socket,
+            #[cfg(target_os = "macos")]
+            memory,
+        })
+    }
+
+    /// Whether it holds more memory than it may. Elsewhere the system sees to that.
+    #[cfg(not(target_os = "macos"))]
+    pub fn over_memory(&self) -> bool {
+        false
+    }
+
+    /// Whether it holds more memory than it may, which macOS would let it.
+    #[cfg(target_os = "macos")]
+    pub fn over_memory(&self) -> bool {
+        // SAFETY: plain data, filled in by the call below.
+        let mut usage: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+        let buffer = (&mut usage as *mut libc::rusage_info_v0).cast();
+        let pid = self.child.id() as libc::c_int;
+        // SAFETY: `buffer` points at a live struct of the version asked for.
+        let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, buffer) };
+        rc == 0 && usage.ri_phys_footprint > self.memory
     }
 
     pub fn reader(&mut self) -> Box<dyn Read + Send> {
@@ -182,8 +208,10 @@ pub fn confine(memory: u64) -> Vec<String> {
     };
     limit("no core dumps", libc::RLIMIT_CORE, 0);
     limit("few open files", libc::RLIMIT_NOFILE, 64);
-    // macOS accepts this limit and does not enforce it.
-    limit("a memory limit", libc::RLIMIT_AS, memory);
+    // macOS does not enforce this one: there the scanner watches, `Link::over_memory`.
+    if cfg!(not(target_os = "macos")) {
+        limit("a memory limit", libc::RLIMIT_AS, memory);
+    }
     if let Err(e) = lock_down(&mut missing) {
         log::error!("no confinement: {e}");
         std::process::exit(3);

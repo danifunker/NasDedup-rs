@@ -24,9 +24,9 @@ Runs since 2026-12-22. The whole code was reviewed that day: [clanker/REVIEW.md]
 - The x86_64 macOS tests run under Rosetta and are `continue-on-error`.
 - macOS machines can be scarce: a job that finds none in 15 minutes is cancelled and has to be started again.
 
-### 1b. macOS has only been type-checked; Linux has run once, under WSL
+### 1b. macOS has only run in CI
 
-The core, controller and handler tests (172) pass on Ubuntu under WSL 2 (kernel 6.18, ext4), cross-built from Windows with WSL's gcc, the hub's included and with every archive format. `nasdedup-imageopen` and musl have not run on Linux. On macOS the platform layer passes clippy for `aarch64-apple-darwin` and nothing has run: the `getattrlist` volume UUID, the background priority, the firmlink paths (`/Users` on the Data volume), `SF_DATALESS` and the iCloud folders are unexecuted.
+The tests run on GitHub's ARM machines, volume IDs and the paths of the Data volume (`/Users`) included. Not run: `SF_DATALESS`, the iCloud folders, and anything on one of the user's own Macs.
 
 ### 1c. Cloud placeholders
 
@@ -127,8 +127,8 @@ The applications are AGPL-3.0 (`LICENSE`); any crate split out for others to use
 Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Still open:
 
 - **Handler isolation:** built for the handlers in this repo (docs/security.md, layer 3). Open:
-  - macOS has never run it. The sandbox call it uses is deprecated, and macOS does not enforce the memory limit.
-  - Not tried in the hub's container or on the NAS, whose kernel is old, nor on ARM or musl Linux: the list of allowed system calls was only exercised on x86_64 with glibc, and a library that needs one more fails there with a note.
+  - The sandbox call used on macOS is deprecated. macOS enforces no memory limit; the scanner checks every 50 ms and ends a helper that holds too much, which may be some hundred MB over by then.
+  - Not tried in the hub's container or on the NAS, whose kernel is old. The list of allowed system calls is exercised in CI on x86_64 and ARM, glibc and musl.
   - Outside programs still run with the agent's rights.
   - Landlock is not used; the filter already refuses every call that opens a file.
   - A handler that keeps reading without end counts as alive. There is no limit on the time one file may take.

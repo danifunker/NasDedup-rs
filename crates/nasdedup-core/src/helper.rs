@@ -51,6 +51,9 @@ const BATCH: usize = 256;
 /// A helper that is working says so at least this often.
 const TICK: Duration = Duration::from_millis(500);
 
+/// How often the scanner looks whether a helper holds too much memory, where it has to.
+const LOOK: Duration = Duration::from_millis(50);
+
 /// How long a helper may take to start.
 const START_LIMIT: Duration = Duration::from_secs(30);
 
@@ -92,6 +95,8 @@ enum Ask {
     Answer(bool),
     /// Try to break out, for the tests.
     Probe(Probe),
+    /// Take and use this much memory and keep it, for the tests.
+    Grab(u64),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -119,6 +124,7 @@ enum Say {
     Nothing,
     Unreadable(String),
     Probed(Escapes),
+    Grabbed(bool),
 }
 
 /// Things a confined process must not manage.
@@ -397,11 +403,18 @@ impl Conversation<'_, '_> {
             return lost("the helper was gone");
         }
         let mut heard_at = Instant::now();
+        let mut looked_at = Instant::now();
         loop {
             if self.opener.monitor.cancelled() {
                 return Ok(End::Found(Found::Stopped));
             }
-            let said = match helper.heard.recv_timeout(Duration::from_millis(50)) {
+            if looked_at.elapsed() >= LOOK {
+                looked_at = Instant::now();
+                if helper.link.over_memory() {
+                    return lost("the handler took more memory than it may on this file");
+                }
+            }
+            let said = match helper.heard.recv_timeout(LOOK) {
                 Ok(Ok(said)) => said,
                 Err(RecvTimeoutError::Timeout) if heard_at.elapsed() < patience => continue,
                 Err(RecvTimeoutError::Timeout) => return lost("the handler hung on this file"),
@@ -511,7 +524,7 @@ impl Conversation<'_, '_> {
             }
             Say::Nothing => Next::End(Found::Nothing),
             Say::Unreadable(why) => Next::End(Found::Unreadable(why)),
-            Say::Ready { .. } | Say::Probed(_) => {
+            Say::Ready { .. } | Say::Probed(_) | Say::Grabbed(_) => {
                 return Ok(Err(anyhow::anyhow!("an answer to no question")))
             }
         }))
@@ -536,10 +549,18 @@ enum Next {
 pub fn probe(launch: &Launch, limits: &Limits, probe: Probe) -> Result<(Escapes, Vec<String>)> {
     let (mut helper, missing) = Helper::start(launch, limits, None)?;
     helper.ask(&Ask::Probe(probe))?;
-    match helper.heard.recv_timeout(START_LIMIT) {
-        Ok(Ok(Say::Probed(escapes))) => Ok((escapes, missing)),
+    let mut escapes = match helper.heard.recv_timeout(START_LIMIT) {
+        Ok(Ok(Say::Probed(escapes))) => escapes,
         other => bail!("the helper did not answer: {other:?}"),
-    }
+    };
+    // Last, since it may cost the helper its life. It still holds what it got when it answers.
+    helper.ask(&Ask::Grab(limits.memory_bytes))?;
+    escapes.memory = match helper.heard.recv_timeout(START_LIMIT) {
+        Ok(Ok(Say::Grabbed(got))) => got && !helper.link.over_memory(),
+        Ok(Err(_)) => false,
+        other => bail!("the helper did not answer: {other:?}"),
+    };
+    Ok((escapes, missing))
 }
 
 // --- the helper's side ------------------------------------------------------
@@ -626,7 +647,19 @@ fn serve(registry: &Registry) -> Result<()> {
                     Found::Stopped => return Ok(()),
                 }
             }
-            Ask::Probe(p) => host.say(Say::Probed(try_to_escape(&p, memory))),
+            Ask::Probe(p) => host.say(Say::Probed(try_to_escape(&p))),
+            Ask::Grab(bytes) => {
+                let mut taken = Vec::<u8>::new();
+                let bytes = usize::try_from(bytes).unwrap_or(usize::MAX / 2);
+                let got = taken.try_reserve_exact(bytes).is_ok();
+                if got {
+                    // Used, not only promised.
+                    taken.resize(bytes, 1);
+                }
+                std::hint::black_box(&taken);
+                host.say(Say::Grabbed(got));
+                std::mem::forget(taken);
+            }
             Ask::Setup { .. } | Ask::Answer(_) => bail!("an answer to no question"),
         }
     }
@@ -773,17 +806,16 @@ impl Seek for Borrowed<'_> {
 
 // Every way out a fooled parser would try. Run only on request, in a helper that is confined.
 #[allow(clippy::disallowed_methods)]
-fn try_to_escape(p: &Probe, memory: u64) -> Escapes {
+fn try_to_escape(p: &Probe) -> Escapes {
     // On Windows the socket library cannot even start, which the standard library panics over.
     let works = |attempt: &dyn Fn() -> bool| {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt)).unwrap_or(false)
     };
-    let more = usize::try_from(memory).unwrap_or(usize::MAX / 2);
     Escapes {
         read: works(&|| p.read.iter().any(|f| File::open(f).is_ok())),
         write: works(&|| File::create(&p.write).is_ok()),
         run: works(&|| std::process::Command::new(&p.run).spawn().is_ok()),
         connect: works(&|| std::net::TcpStream::connect(&p.connect).is_ok()),
-        memory: works(&|| Vec::<u8>::new().try_reserve_exact(more).is_ok()),
+        memory: false,
     }
 }

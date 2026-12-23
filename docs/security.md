@@ -41,9 +41,9 @@ The aim: no write can reach a scanned file by accident, and a handler can read a
 | --- | --- | --- |
 | Linux, NAS | `SCM_RIGHTS` over a socket | a seccomp filter with a short list of allowed calls, none of which opens, creates, runs or connects anything; `no_new_privs`, no capabilities, an unprivileged UID when the agent is root and may change it; a memory limit |
 | Windows | `DuplicateHandle` with read access only | a token that grants nothing: no privileges, low integrity, restricted to the null SID, which also keeps it off the network; a job that allows no second process and limits memory |
-| macOS | `SCM_RIGHTS` over a socket | the `pure-computation` sandbox profile |
+| macOS | `SCM_RIGHTS` over a socket | the `pure-computation` sandbox profile; the scanner watches its memory |
 
-Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested on Windows and on x86_64 Linux by a helper that tries to get out. macOS compiles and has never run; the NAS and the container are untried. The DS920+ kernel is old (4.4 as far as is known, not checked on the device), which seccomp does not mind.
+Built in milestone 3 (`helper.rs`, `platform/confine/`) and tested by a helper that tries to get out, on Windows, Linux and macOS in CI. macOS does not enforce a memory limit, so there the scanner looks every 50 ms how much the helper holds and ends one with too much; the NAS and the container are untried. The DS920+ kernel is old (4.4 as far as is known, not checked on the device), which seccomp does not mind.
 
 - The helper is the same program started again with one argument, so there is nothing extra to install.
 - A file that is hashed and only read forward by its handler is read once: the scanner hashes it and passes the bytes on through a pipe. The hash is never the helper's word, since phase 3 decides by it.

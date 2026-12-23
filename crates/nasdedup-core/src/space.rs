@@ -33,7 +33,7 @@ fn tally(root: &Path) -> (u64, bool) {
                 complete = false;
                 continue;
             };
-            if m.dev != top.dev {
+            if m.dev.is_some() && m.dev != top.dev {
                 continue;
             }
             let first = match (&m.file_id, m.kind, m.nlink) {

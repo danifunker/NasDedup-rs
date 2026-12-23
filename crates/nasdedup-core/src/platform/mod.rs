@@ -68,7 +68,8 @@ pub struct FileMeta {
     pub nlink: Option<u64>,
     /// The raw owner ID, a Unix UID or a Windows SID; [`account_name`] names it.
     pub owner: Option<String>,
-    /// Device number; a change below the scan root marks a mount point.
+    /// The file system it is on; a change below the scan root marks a mount point. On macOS only
+    /// folders say it.
     pub dev: Option<u64>,
     /// A cloud-only placeholder (iCloud, OneDrive). Its content must never be read.
     pub placeholder: bool,

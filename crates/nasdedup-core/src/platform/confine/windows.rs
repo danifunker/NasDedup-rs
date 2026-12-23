@@ -329,6 +329,11 @@ impl Link {
         }
     }
 
+    /// Whether it holds more memory than it may. The job sees to that.
+    pub fn over_memory(&self) -> bool {
+        false
+    }
+
     /// Send a message, with a file the helper may then read, or also write.
     pub fn send(&mut self, message: &[u8], file: Option<(&File, bool)>) -> io::Result<()> {
         let theirs = match file {

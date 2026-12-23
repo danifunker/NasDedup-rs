@@ -46,9 +46,27 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         file_id: Some(format!("{:x}", m.ino())),
         nlink: Some(m.nlink()),
         owner: Some(m.uid().to_string()),
-        dev: Some(m.dev()),
+        dev: device(path, &m),
         placeholder: is_placeholder(&m),
     })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn device(_path: &Path, m: &Metadata) -> Option<u64> {
+    Some(m.dev())
+}
+
+// The System and Data volumes of a Mac report one device number between them, so a folder is asked
+// for the ID of its file system. Only folders are ever mounted on; for the rest it says nothing.
+#[cfg(target_os = "macos")]
+fn device(path: &Path, m: &Metadata) -> Option<u64> {
+    if !m.is_dir() {
+        return None;
+    }
+    let (_, st) = mounted_at(path)?;
+    // SAFETY: an fsid_t is two 32-bit numbers, which libc keeps private; any bits are valid.
+    let id: [u32; 2] = unsafe { std::mem::transmute(st.f_fsid) };
+    Some(((id[1] as u64) << 32) | id[0] as u64)
 }
 
 // A damaged or invented time may lie past the year 2262, where 64 bits of nanoseconds end.

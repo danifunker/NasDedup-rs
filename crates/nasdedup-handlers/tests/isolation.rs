@@ -199,6 +199,8 @@ fn a_confined_process_cannot_break_out() {
     let text = |p: &Path| p.to_str().unwrap().to_string();
     let run = if cfg!(windows) {
         r"C:\Windows\System32\hostname.exe"
+    } else if cfg!(target_os = "macos") {
+        "/usr/bin/true"
     } else {
         "/bin/true"
     };

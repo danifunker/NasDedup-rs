@@ -108,7 +108,7 @@ The same schema runs in every agent and in the hub. Content is stored once per h
 
 - Windows: one handle per path, opened with no access rights, gives the file index, link count, ChangeTime and allocated size without recalling a placeholder. Reparse points are reported as links and never crossed.
 - Linux: files are opened with `O_NOATIME` where permitted so a scan does not touch access times. Volume UUIDs come from the filesystem itself (an ioctl, which works in containers), else from `/dev/disk/by-uuid`.
-- macOS: `SF_DATALESS` marks iCloud placeholders. Volume UUIDs come from `getattrlist`; written but never run (OUTSTANDINGWORK.md).
+- macOS: `SF_DATALESS` marks iCloud placeholders. Volume UUIDs come from `getattrlist`. The System and Data volumes share a device number, so folders are told apart by file system ID.
 - NTFS updates a directory's times in its parent's listing lazily; tests that compare trees must stat each path, not trust the listing.
 
 ## Development Guidelines

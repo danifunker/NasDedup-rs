@@ -4,7 +4,7 @@
 //! | --- | --- | --- |
 //! | Windows | `DuplicateHandle`, read-only | a token that grants nothing (no files, no network), at low integrity, and a job: no child process, a memory limit, no desktop access |
 //! | Linux | `SCM_RIGHTS` | a seccomp filter that lets it read, write and seek what is open and nothing else; no capabilities, no new privileges, not root where it can stop being root; a memory limit |
-//! | macOS | `SCM_RIGHTS` | the `pure-computation` sandbox, and the same limits. **Never run** |
+//! | macOS | `SCM_RIGHTS` | the `pure-computation` sandbox; the scanner watches its memory, which the system does not limit |
 //!
 //! On Windows the parent confines the process before it runs; a step that fails
 //! means no process. On Unix the process confines itself before it reads its

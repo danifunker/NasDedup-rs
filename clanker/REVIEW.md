@@ -52,6 +52,8 @@ Those marked (test) have a test that failed before the fix.
 26. **Two programs opening a new database at once: one failed.** `core/db.rs:47`, `88`. Confirmed (test).
 27. **Unix**: a link put in a file's place between the look and the read was followed (`core/platform/unix.rs:68`, `83`; test). Every Mac was called "unknown" (`core/platform/mod.rs:253`; test). Dates past 2262 wrapped or crashed a debug build (`unix.rs:44`; test). On macOS volumes past 16 TiB would wrap (`unix.rs:218`) and `/Volumes/Macintosh HD`, a link, counted as a part of the system volume (`:394`); both from the code.
    On macOS a folder's volume was worked out by device number, which put files of the Data volume under the System volume; found by the first test run on a Mac (`unix.rs:348`; test).
+   The System and Data volumes also share one device number, by which a scan notices that it leaves its volume: a scan of `/` would have listed all of Data as part of System (`core/platform/unix.rs:49`; test).
+   **A greedy archive had no memory limit on a Mac**, where the system accepts the limit and ignores it (`core/platform/confine/unix.rs:185`; test). The scanner watches it there now.
 28. **The list of volumes named whichever part was mounted first**, in Docker perhaps `/etc/hosts`. `core/volumes.rs:165`. Confirmed (test).
 29. A rename that only changes case was counted as a hard link and a deletion (test); a folder kept the date and owner of its first scan (test). `core/scan.rs:1582`, `1105`.
 30. `nasdedup-imageopen`, not used by a scan yet: partition offsets could overflow or lie outside the image, entries were numbered wrongly (test), and a damaged folder that leads back to itself was walked almost without end (`src/partition.rs:93`, `src/volume.rs:165`).
