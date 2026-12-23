@@ -146,6 +146,7 @@ impl Taker<'_> {
             Part::Volume(state) => self.volume(state),
             Part::Folder(folder) => self.folder(folder),
             Part::VolumeDone(id) => self.volume_done(id),
+            Part::Flags(volume, flags) => self.flags(volume, flags),
             Part::Listing(listing) => self.listing(listing),
             Part::Owners(owners) => {
                 for (id, name) in owners {
@@ -215,7 +216,6 @@ impl Taker<'_> {
         )?;
         let scan = self.conn.last_insert_rowid();
         self.scans.insert(v.volume_id.clone(), scan);
-        // Marks, and whether it is permanent, are the hub's own to say.
         self.conn.execute(
             "INSERT INTO volumes (volume_id, identified, label, filesystem, mount_point, capacity,
                  free, last_machine_id, last_scan_id, detected_id, last_seen_at)
@@ -239,6 +239,15 @@ impl Taker<'_> {
                 v.last_seen_at
             ],
         )?;
+        // What a computer marks is for its own reports; here the hub's marks count.
+        let own: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1 AND value = ?2)",
+            params![super::OWN, self.machine],
+            |r| r.get(0),
+        )?;
+        if own {
+            self.marks(v)?;
+        }
         for (path, kind, message) in &v.errors {
             self.conn
                 .prepare_cached(
@@ -270,6 +279,41 @@ impl Taker<'_> {
                     params![scan, kind, detail, bytes, in_scan, method],
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    fn marks(&mut self, v: &VolumeState) -> Result<()> {
+        self.conn.execute(
+            "UPDATE volumes SET permanent = ?2 WHERE volume_id = ?1",
+            params![v.volume_id, v.permanent],
+        )?;
+        self.conn.execute(
+            "DELETE FROM reference_marks WHERE volume_id = ?1",
+            params![v.volume_id],
+        )?;
+        for (path, reference) in &v.marks {
+            self.conn.execute(
+                "INSERT INTO reference_marks (volume_id, path, is_reference) VALUES (?1, ?2, ?3)",
+                params![v.volume_id, path, reference],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn flags(&mut self, volume: &str, flags: &[(String, String, String, String)]) -> Result<()> {
+        let scan = self.scan(volume)?;
+        for (dir, name, reason, detail) in flags {
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO expansion_flags (scan_id, entry_id, reason, detail)
+                     SELECT ?1, e.entry_id, ?5, ?6 FROM dirs d
+                     JOIN entries e ON e.dir_id = d.dir_id
+                     WHERE d.volume_id = ?2 AND d.path = ?3 AND e.name = ?4
+                       AND e.deleted_in_scan IS NULL LIMIT 1
+                     ON CONFLICT DO NOTHING",
+                )?
+                .execute(params![scan, volume, dir, name, reason, detail])?;
         }
         Ok(())
     }
@@ -537,7 +581,7 @@ pub fn wanted(db: &Db, machine: &str) -> Result<Vec<u64>> {
     Ok(sizes?.into_iter().map(|n| n as u64).collect())
 }
 
-/// A machine that sends its index here.
+/// Another machine that sends its index here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SenderRow {
     pub machine_id: String,
@@ -558,7 +602,9 @@ pub fn senders(db: &Db) -> Result<Vec<SenderRow>> {
                  JOIN entries e ON e.volume_id = v.volume_id
                  WHERE v.last_machine_id = s.machine_id AND e.kind = 'file'
                    AND e.deleted_in_scan IS NULL)
-         FROM senders s LEFT JOIN machines m ON m.machine_id = s.machine_id ORDER BY 2",
+         FROM senders s LEFT JOIN machines m ON m.machine_id = s.machine_id
+         WHERE s.machine_id <> COALESCE((SELECT value FROM meta WHERE key = 'own_machine'), '')
+         ORDER BY 2",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(SenderRow {
@@ -573,10 +619,10 @@ pub fn senders(db: &Db) -> Result<Vec<SenderRow>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Take a machine's files out of the reports. Its rows are ended, and when it is paired again it
-/// sends everything anew.
-pub fn forget(db: &mut Db, machine: &str) -> Result<()> {
-    if db.meta("machine_id")?.as_deref() == Some(machine) {
+/// Take everything a machine sent out of the combined index, history and all. The only place where
+/// rows are deleted: the user shut the computer out, and its own index is elsewhere.
+pub fn purge(db: &mut Db, machine: &str) -> Result<()> {
+    if db.meta(super::OWN)?.as_deref() == Some(machine) {
         bail!("this is the hub itself");
     }
     let tx = db.conn.transaction()?;
@@ -585,22 +631,48 @@ pub fn forget(db: &mut Db, machine: &str) -> Result<()> {
         let rows = stmt.query_map(params![machine], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    const ENTRIES: &str = "entry_id IN (SELECT entry_id FROM entries WHERE volume_id = ?1)";
     for volume in &volumes {
-        tx.execute(
-            "UPDATE entries SET deleted_in_scan = last_scan, end_reason = 'removed'
-             WHERE volume_id = ?1 AND deleted_in_scan IS NULL",
-            params![volume],
+        for table in ["samples", "entry_tags", "rollups", "expansion_flags"] {
+            let sql = format!("DELETE FROM {table} WHERE {ENTRIES}");
+            tx.execute(&sql, params![volume])?;
+        }
+        for table in ["entries", "dirs", "reference_marks", "volumes"] {
+            let sql = format!("DELETE FROM {table} WHERE volume_id = ?1");
+            tx.execute(&sql, params![volume])?;
+        }
+    }
+    for table in ["scan_errors", "space", "space_items"] {
+        let of = "scan_id IN (SELECT scan_id FROM scans WHERE machine_id = ?1)";
+        tx.execute(&format!("DELETE FROM {table} WHERE {of}"), params![machine])?;
+    }
+    for table in ["scans", "owners", "senders", "machines"] {
+        let sql = format!("DELETE FROM {table} WHERE machine_id = ?1");
+        tx.execute(&sql, params![machine])?;
+    }
+    // Archives only it had, and then those that were only inside of them.
+    loop {
+        let gone = tx.execute(
+            "DELETE FROM containers WHERE NOT EXISTS (
+                 SELECT 1 FROM entries e WHERE e.content_hash = containers.content_hash)
+               AND NOT EXISTS (
+                 SELECT 1 FROM members m WHERE m.content_hash = containers.content_hash)",
+            [],
         )?;
-        // Nobody's now: whoever has the drive next may send it.
         tx.execute(
-            "UPDATE volumes SET last_machine_id = NULL WHERE volume_id = ?1",
-            params![volume],
+            "DELETE FROM members WHERE NOT EXISTS (
+                 SELECT 1 FROM containers c WHERE c.content_hash = members.container_hash)",
+            [],
         )?;
+        if gone == 0 {
+            break;
+        }
     }
     tx.execute(
-        "DELETE FROM senders WHERE machine_id = ?1",
-        params![machine],
+        "DELETE FROM content WHERE NOT EXISTS (
+             SELECT 1 FROM entries e WHERE e.content_hash = content.sha256)",
+        [],
     )?;
-    crate::siblings::outdated(&tx)?;
+    tx.execute("DELETE FROM results", [])?;
     Ok(tx.commit()?)
 }

@@ -8,6 +8,7 @@ use anyhow::Result;
 use clap::Args;
 use nasdedup_controller::control::Control;
 use nasdedup_controller::scan::{RulesChoice, ScanRequest};
+pub use nasdedup_controller::service::AfterRound;
 use nasdedup_controller::service::{
     ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay,
 };
@@ -113,6 +114,8 @@ pub struct What {
     pub shares: Vec<PathBuf>,
     /// Folders this program writes to.
     pub own_folders: Vec<PathBuf>,
+    /// What the hub does with what a round found.
+    pub after_round: Option<AfterRound>,
 }
 
 pub fn run_schedule(
@@ -154,6 +157,7 @@ pub fn run_schedule(
         }),
         report: args.report,
         control,
+        after_round: what.after_round,
     };
     let waker = Waker::new();
     let mut controller = ServiceController::new(waker.clone());

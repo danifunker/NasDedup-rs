@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
 use nasdedup_core::sync::{
-    abandon, forget, send, senders, take, want, wanted, welcome, Batch, Hello, Sent, Welcome,
-    PROTOCOL,
+    abandon, combine, purge, send, senders, take, want, wanted, welcome, Batch, Hello, Sent,
+    Welcome, PROTOCOL,
 };
 use nasdedup_core::{db, run_scan, Db, Rules, ScanMonitor, ScanOptions};
 
@@ -212,7 +212,7 @@ fn a_new_hub_gets_everything_and_a_cut_off_sync_is_made_up_for() {
 }
 
 #[test]
-fn a_volume_belongs_to_one_machine_and_can_be_let_go() {
+fn a_volume_belongs_to_one_machine_and_can_be_cleared_out() {
     let (mut pc, mut mac) = (Machine::new("pc"), Machine::new("mac"));
     let mut hub = Db::open_in_memory().unwrap();
     mac.volume = pc.volume.clone();
@@ -245,8 +245,15 @@ fn a_volume_belongs_to_one_machine_and_can_be_let_go() {
     assert_eq!(dump(&hub, LIVE), before);
 
     let first = pc.hello().machine_id;
-    forget(&mut hub, &first).unwrap();
-    assert!(dump(&hub, LIVE).is_empty());
+    purge(&mut hub, &first).unwrap();
+    // Not only out of sight: nothing of it is left.
+    for table in ["entries", "dirs", "volumes", "content", "scans"] {
+        let sql = format!("SELECT * FROM {table}");
+        assert!(dump(&hub, &sql).is_empty(), "{table}");
+    }
+    assert!(!dump(&hub, "SELECT * FROM machines")
+        .join(" ")
+        .contains(&first));
     assert_eq!(
         senders(&hub)
             .unwrap()
@@ -318,4 +325,49 @@ fn copies_on_two_computers_are_found_when_the_hub_has_none() {
         .collect();
     seen.sort_unstable();
     assert_eq!(seen, [(false, true, 2), (true, false, 2)], "{found:?}");
+}
+
+// The hub keeps each computer's index by itself; the combined one can be made from them again.
+#[test]
+fn the_combined_index_is_made_from_the_others_and_can_be_made_again() {
+    let (mut pc, mut nas) = (Machine::new("pc"), Machine::new("nas"));
+    pc.write("a.txt", b"the same");
+    nas.write("Media/b.txt", b"the same");
+    pc.scan(2);
+    nas.scan(2);
+    nasdedup_core::volumes::mark(
+        &mut nas.db,
+        "test:nas",
+        nasdedup_core::volumes::Mark::Reference,
+        "test",
+    )
+    .unwrap();
+    let (pc_id, nas_id) = (pc.hello().machine_id, nas.hello().machine_id);
+    let mut its_own = Db::open_in_memory().unwrap();
+    pc.sync(&mut its_own, &none());
+    let make = |its_own: &mut Db, nas: &mut Db| {
+        let mut all = Db::open_in_memory().unwrap();
+        combine(nas, &nas_id, true, &mut all, &|| false).unwrap();
+        combine(its_own, &pc_id, false, &mut all, &|| false).unwrap();
+        let state = "SELECT d.path, e.name, e.content_hash FROM entries e
+                     JOIN dirs d ON d.dir_id = e.dir_id
+                     WHERE e.deleted_in_scan IS NULL ORDER BY 1, 2";
+        (dump(&all, state), all)
+    };
+    let (first, all) = make(&mut its_own, &mut nas.db);
+    let query = DuplicateQuery {
+        limit: 10,
+        reference_only: false,
+    };
+    let found = duplicates(&all, &query).unwrap();
+    assert_eq!((found.items.len(), found.items[0].confirmed), (1, true));
+    let volumes = nasdedup_core::volumes::list_against(&all, &[]).unwrap();
+    let of = |id: &str| volumes.iter().find(|v| v.volume_id == id).unwrap();
+    // Only the other computer is named, and the hub's own mark came along.
+    assert_eq!(of("test:pc").computer.as_deref(), Some("test:pc"));
+    assert!(of("test:nas").computer.is_none() && of("test:nas").reference);
+    let others = senders(&all).unwrap();
+    assert_eq!((others.len(), others[0].machine_id == pc_id), (1, true));
+    drop(all);
+    assert_eq!(make(&mut its_own, &mut nas.db).0, first);
 }

@@ -8,6 +8,9 @@
 //! - **Batches** are numbered, and stored in one transaction with their number. The agent
 //!   remembers the last one the hub confirmed. When the two disagree, because one
 //!   of them has another database than before, everything is sent again.
+//! - **On the hub** each computer's index is a database of its own, which only that computer's sync
+//!   writes to. [`combine`] brings them and the hub's own together, by the same
+//!   means, in one more: the reports read that one, and it can be made again from the others.
 //! - **A volume belongs to one machine**, the first that sent or scanned it. Another that has it
 //!   too, such as a drive that was moved, is told so and leaves it out.
 //! - **Network shares are not sent**: the machine they are on sends its own files, and
@@ -21,13 +24,62 @@
 mod incoming;
 mod outgoing;
 
+use anyhow::{bail, Result};
+
 use serde::{Deserialize, Serialize};
 
-pub use incoming::{abandon, forget, senders, take, wanted, welcome, SenderRow};
+use crate::db::Db;
+
+pub use incoming::{abandon, purge, senders, take, wanted, welcome, SenderRow};
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
 pub const PROTOCOL: u32 = 1;
+
+/// In the hub's combined index: which of the machines is the hub itself.
+const OWN: &str = "own_machine";
+
+/// Bring what changed in one machine's index into the combined one. `own` says that it is the
+/// hub's own, whose marks count for all.
+pub fn combine(
+    from: &mut Db,
+    machine: &str,
+    own: bool,
+    into: &mut Db,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Sent> {
+    if own {
+        into.set_meta(OWN, machine)?;
+    }
+    let hello = from.conn.query_row(
+        "SELECT hostname, os, arch, agent_version FROM machines WHERE machine_id = ?1",
+        [machine],
+        |r| {
+            Ok(Hello {
+                protocol: PROTOCOL,
+                schema: crate::db::SCHEMA_VERSION,
+                machine_id: machine.to_string(),
+                hostname: r.get(0)?,
+                os: r.get(1)?,
+                arch: r.get(2)?,
+                version: r.get(3)?,
+            })
+        },
+    )?;
+    let (index, received) = match welcome(into, &hello)? {
+        Welcome::Ready { index, received } => (index, received),
+        Welcome::Refused(why) => bail!("{why}"),
+    };
+    let sent = send(
+        from,
+        &index,
+        received,
+        &mut |b| take(into, machine, &b),
+        stopped,
+    );
+    abandon(into, machine)?;
+    sent
+}
 
 /// What an agent opens with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +137,8 @@ pub enum Part {
     /// Folders of this volume follow.
     Volume(Box<VolumeState>),
     Folder(FolderState),
+    /// Rolled-up folders of a volume that stand out: their folder, name, reason and detail.
+    Flags(String, Vec<(String, String, String, String)>),
     /// All of the volume's folders that differ were sent.
     VolumeDone(String),
     Listing(ListingState),
@@ -115,6 +169,9 @@ pub struct VolumeState {
     pub rules_version: String,
     pub rules: String,
     pub space: Option<SpaceState>,
+    pub permanent: bool,
+    /// The user's marks of the reference set: folder, and whether it is part of it.
+    pub marks: Vec<(String, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

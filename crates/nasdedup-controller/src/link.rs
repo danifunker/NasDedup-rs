@@ -12,7 +12,7 @@ use anyhow::{bail, Context};
 use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::sync::{self, Hello, Reply, Say, Sent, Welcome};
 use nasdedup_core::{db, platform, Db, ScanMonitor};
-use nasdedup_link::{connect, pair, write_private, Channel, Code, DeviceKey, Secret, PORT};
+use nasdedup_link::{connect, pair, write_private, Channel, DeviceKey, Secret, PORT};
 use serde::{Deserialize, Serialize};
 
 use crate::job::{Job, JobCtx, Notify};
@@ -39,16 +39,24 @@ pub struct PairRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PairAnswer {
-    Paired { public: Secret, key: DeviceKey },
+    /// Somebody has to say yes on the hub's web pages: at this address, or else at this port of
+    /// the computer the agent reached.
+    Waiting {
+        url: Option<String>,
+        port: u16,
+    },
+    Paired {
+        public: Secret,
+        key: DeviceKey,
+    },
     Refused(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkAction {
-    /// Join the hub at an address, with a code it issued.
+    /// Ask the hub at an address to be let in, and wait until somebody there decides.
     Pair {
         address: String,
-        code: String,
     },
     /// Send what changed, and sample the files the hub asks about.
     Sync {
@@ -81,8 +89,19 @@ pub struct SyncReport {
     pub sampled: u64,
 }
 
+/// The hub waits for somebody to let this computer in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Approval {
+    /// The page where that is done.
+    pub page: String,
+    /// The same there and here, if nobody is in between.
+    pub number: String,
+}
+
 #[derive(Debug)]
 pub enum LinkEffect {
+    /// Tell the user. The answer comes later.
+    Approve(Approval),
     Paired(LinkStatus),
     Synced(SyncReport),
     Status(LinkStatus),
@@ -94,7 +113,9 @@ pub struct LinkController {
     notify: Arc<dyn Notify>,
     db: PathBuf,
     version: String,
-    jobs: Vec<Job<(), LinkEffect>>,
+    jobs: Vec<Job<Option<Approval>, LinkEffect>>,
+    /// The approval the shell knows of.
+    told: Option<Approval>,
 }
 
 impl LinkController {
@@ -104,7 +125,18 @@ impl LinkController {
             db,
             version: version.to_string(),
             jobs: Vec::new(),
+            told: None,
         }
+    }
+
+    /// Whether something runs.
+    pub fn working(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    /// What somebody has to approve now.
+    pub fn approval(&self) -> Option<&Approval> {
+        self.told.as_ref()
     }
 }
 
@@ -127,10 +159,16 @@ impl Controller for LinkController {
 
     fn tick(&mut self) -> Vec<LinkEffect> {
         let mut effects = Vec::new();
+        let asked = self.jobs.iter().find_map(Job::progress);
+        if asked != self.told {
+            effects.extend(asked.clone().map(LinkEffect::Approve));
+            self.told = asked;
+        }
         self.jobs.retain(|job| match job.take_outcome() {
             None => true,
             Some(outcome) => {
                 effects.push(outcome.unwrap_or_else(LinkEffect::Failed));
+                self.told = None;
                 false
             }
         });
@@ -142,14 +180,14 @@ fn act(
     db: &Path,
     version: &str,
     action: LinkAction,
-    ctx: &JobCtx<(), LinkEffect>,
+    ctx: &JobCtx<Option<Approval>, LinkEffect>,
 ) -> Result<LinkEffect, Failure> {
     let status = |hub: Option<Hub>| LinkStatus {
         address: hub.map(|h| h.address),
     };
     Ok(match action {
-        LinkAction::Pair { address, code } => {
-            LinkEffect::Paired(status(Some(join(db, version, &address, &code)?)))
+        LinkAction::Pair { address } => {
+            LinkEffect::Paired(status(Some(join(db, version, &address, ctx)?)))
         }
         LinkAction::Sync { compare } => {
             let _alone = lock(db)?;
@@ -190,11 +228,6 @@ fn hub_of(db: &Path) -> Result<Option<Hub>, Failure> {
     Ok(Some(hub.with_context(|| {
         format!("{} is damaged; pair again", path.display())
     })?))
-}
-
-/// On the hub: take the files of a computer that was shut out from the reports.
-pub fn forget(db: &Path, machine_id: &str) -> Result<(), Failure> {
-    Ok(sync::forget(&mut Db::open(db)?, machine_id)?)
 }
 
 /// Whether this computer has a hub to send its index to.
@@ -244,21 +277,47 @@ fn reach(address: &str) -> anyhow::Result<TcpStream> {
     }
 }
 
-fn join(db: &Path, version: &str, address: &str, code: &str) -> Result<Hub, Failure> {
+/// The page where the hub's user lets computers in. What the hub says of it may only be a web
+/// address: the user will be asked to open it.
+fn page_of(address: &str, url: Option<String>, port: u16) -> String {
+    let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+    let web = |u: &String| u.starts_with("http://") || u.starts_with("https://");
+    let top = url.filter(web).filter(|u| !u.contains(char::is_whitespace));
+    let top = top.unwrap_or_else(|| format!("http://{host}:{port}"));
+    format!("{}/computers", top.trim_end_matches('/'))
+}
+
+fn join(
+    db: &Path,
+    version: &str,
+    address: &str,
+    ctx: &JobCtx<Option<Approval>, LinkEffect>,
+) -> Result<Hub, Failure> {
     let bad = |text: String| Failure::new(FailureKind::BadRequest, text);
-    let code = Code::parse(code)
-        .ok_or_else(|| bad("that is not a code; it has 20 letters and digits".into()))?;
+    if address.trim().is_empty() {
+        return Err(bad("name the hub, such as nas.local".into()));
+    }
     let address = with_port(address);
     let index = Db::open(db)?;
     let request = PairRequest {
         machine_id: index.machine_id(version)?,
         hostname: platform::hostname(),
     };
-    let mut channel = pair(reach(&address)?, &code)?;
+    let (mut channel, number) = pair(reach(&address)?)?;
     channel.send(&request)?;
-    let (public, key) = match channel.receive()? {
-        PairAnswer::Paired { public, key } => (public, key),
-        PairAnswer::Refused(why) => return Err(bad(format!("the hub refused: {why}"))),
+    let (public, key) = loop {
+        match channel.receive().context("the hub hung up")? {
+            PairAnswer::Waiting { url, port } => ctx.tell(Some(Approval {
+                page: page_of(&address, url, port),
+                number: number.clone(),
+            })),
+            PairAnswer::Paired { public, key } => break (public, key),
+            PairAnswer::Refused(why) => return Err(bad(format!("the hub refused: {why}"))),
+        }
+        // The hub is heard every few seconds, so this is soon enough.
+        if ctx.cancelled() {
+            return Err(bad("stopped waiting for the hub".into()));
+        }
     };
     let hub = Hub {
         address,
@@ -363,6 +422,19 @@ fn ask(channel: &mut Channel<TcpStream>, say: &Say) -> anyhow::Result<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_to_open_is_a_web_page() {
+        let page = |url: Option<&str>| page_of("nas.local:8425", url.map(String::from), 8420);
+        assert_eq!(page(None), "http://nas.local:8420/computers");
+        assert_eq!(
+            page(Some("https://nas.example/")),
+            "https://nas.example/computers"
+        );
+        for odd in ["file:///c:/x", "calc.exe", "http://a b"] {
+            assert_eq!(page(Some(odd)), "http://nas.local:8420/computers");
+        }
+    }
 
     #[test]
     fn an_address_has_the_hubs_port_unless_it_names_one() {

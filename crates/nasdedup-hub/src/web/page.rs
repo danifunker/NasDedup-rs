@@ -12,7 +12,7 @@ use nasdedup_controller::{local_time_at, PathStyle, SenderRow};
 pub const STYLE: &str = include_str!("style.css");
 
 use super::accounts::SHORTEST;
-use crate::computers::Computer;
+use crate::computers::{Computer, Waiting};
 
 /// What is around every page.
 pub struct Frame<'a> {
@@ -27,6 +27,8 @@ pub struct Frame<'a> {
     pub scans: bool,
     /// There is a page for the other computers.
     pub agents: bool,
+    /// Computers that ask to be let in.
+    pub waiting: usize,
     pub loading: bool,
 }
 
@@ -257,9 +259,16 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
             escape(why)
         );
     }
+    if f.waiting > 0 && here != "computers" {
+        notes.push_str(
+            "<p class=\"note\">A computer asks to be let in. <a href=\"/computers\">Look at it</a></p>",
+        );
+    }
     // Only while something changes: a table one is reading should stay put.
     let head = match (f.loading, f.scanning.is_some()) {
         (_, true) if here == "scan" => "<meta http-equiv=\"refresh\" content=\"3\">",
+        // One comes here to see a computer turn up.
+        _ if here == "computers" => "<meta http-equiv=\"refresh\" content=\"5\">",
         (true, _) => "<meta http-equiv=\"refresh\" content=\"3\">",
         (false, true) => "<meta http-equiv=\"refresh\" content=\"30\">",
         (false, false) => "",
@@ -370,25 +379,45 @@ pub fn scan(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
     framed(f, "scan", "Scan", &out)
 }
 
-/// The computers that send their index, and how to add one.
+/// The computers that send their index, those that ask to, and how to add one.
 pub fn computers(
     f: &Frame<'_>,
     all: &[Computer],
     known: &[SenderRow],
-    code: Option<(String, i64)>,
+    waiting: &[Waiting],
     address: &str,
 ) -> String {
     let mut out = String::from(
         "<p class=\"soft\">Each scans its own files and sends what it found: names, sizes, dates \
          and checksums, never what is in a file. Copies on two computers are then found here.</p>",
     );
+    let button = |action: &str, of: &str, text: &str| {
+        format!(
+            "<form class=\"choice\" method=\"post\" action=\"/computers/{action}\">\
+             <input type=\"hidden\" name=\"of\" value=\"{}\"><button>{text}</button></form>",
+            escape(of)
+        )
+    };
+    for w in waiting {
+        let of = w.id.to_string();
+        let _ = write!(
+            out,
+            "<div class=\"note\"><p><b>{}</b> at {} asks to be let in.</p>\
+             <p>Its number is <b>{}</b>. Let it in only if it shows the same.</p>{}{}</div>",
+            escape(&w.name),
+            escape(&w.from),
+            escape(&w.number),
+            button("approve", &of, "Let it in"),
+            button("decline", &of, "Decline")
+        );
+    }
     if all.is_empty() {
         out.push_str("<p>No other computer sends its index here yet.</p>");
     } else {
         out.push_str(
             "<div class=\"wide\"><table><thead><tr><th>Computer</th><th class=\"n\">Files</th>\
-             <th class=\"n\">Size</th><th>Last synced</th><th>Added</th><th></th></tr></thead>\
-             <tbody>",
+             <th class=\"n\">Size</th><th>Last synced</th><th>Added</th><th>Fingerprint</th>\
+             <th></th></tr></thead><tbody>",
         );
         for c in all {
             let sent = known.iter().find(|k| k.machine_id == c.machine_id);
@@ -404,33 +433,24 @@ pub fn computers(
                 out,
                 "<tr><td>{}</td><td class=\"n\">{files}</td><td class=\"n\">{size}</td>\
                  <td class=\"t\">{last}</td><td class=\"t\">{}</td>\
-                 <td><form class=\"choice\" method=\"post\" action=\"/computers/remove\">\
-                 <input type=\"hidden\" name=\"of\" value=\"{}\"><button>Remove</button></form></td></tr>",
+                 <td class=\"t\"><code>{}</code></td><td>{}</td></tr>",
                 escape(&c.name),
                 Plain.time(c.added),
-                escape(&c.machine_id)
+                escape(&c.fingerprint()),
+                button("remove", &c.machine_id, "Clear")
             );
         }
         out.push_str(
-            "</tbody></table></div><p class=\"soft\">Removing one shuts it out and takes its files \
-             out of these pages. Nothing on the computer changes.</p>",
-        );
-    }
-    out.push_str("<h2>Add a computer</h2>");
-    if let Some((code, left)) = &code {
-        let _ = write!(
-            out,
-            "<p>Run this on it. The code works once, for another {}.</p>\
-             <pre><code>nasdedup hub pair {} --code {code}</code></pre>\
-             <pre><code>nasdedup hub sync</code></pre>",
-            lasted(*left as u64),
-            escape(address)
+            "</tbody></table></div><p class=\"soft\">Clear forgets the computer's fingerprint and \
+             deletes everything it sent. Nothing on the computer itself changes.</p>",
         );
     }
     let _ = write!(
         out,
-        "<form class=\"choice\" method=\"post\" action=\"/computers/invite\"><button>{}</button></form>",
-        if code.is_some() { "Make another code" } else { "Make a code" }
+        "<h2>Add a computer</h2><p>In the NasDedup app on it, choose Connect to hub and enter \
+         <code>{0}</code>. Or run this there:</p>\
+         <pre><code>nasdedup hub pair {0}</code></pre><p>It then turns up here.</p>",
+        escape(address)
     );
     framed(f, "computers", "Computers", &out)
 }
@@ -603,6 +623,7 @@ mod tests {
             scanning: Some("<script>1</script>".into()),
             scans: true,
             agents: true,
+            waiting: 1,
             loading: false,
         };
         let bad = "<img src=x onerror=alert(1)>\"'\u{202e}gpj.exe".to_string();

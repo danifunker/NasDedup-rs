@@ -6,8 +6,8 @@
 //!   runs on every day, looks for copies and writes a report. It is the same
 //!   scanner every computer runs, with a database of its own (`NASDEDUP_DB`), so the
 //!   hub keeps it like any other machine's.
-//! - **Everybody else's.** With `--agents`, computers that were paired send their indexes, which
-//!   go into the same database (`agents`), so copies on two machines are found.
+//! - **Everybody else's.** With `--agents`, computers that were let in on the web pages send their
+//!   indexes (`agents`). Each has a database of its own, and all are compared (`store`).
 //!
 //! With `--web` it shows the index in a browser, and starts, stops and plans its scans from
 //! there. The first visitor chooses the password, and nothing is scanned before that. The
@@ -21,6 +21,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use agents::Hub;
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use computers::Computers;
@@ -31,11 +32,13 @@ use nasdedup_agent::cli::{exit, logging, output};
 use nasdedup_controller::control::Control;
 use nasdedup_controller::{Failure, FailureKind};
 use nasdedup_core::Db;
+use store::Store;
 use web::accounts::{Accounts, Sessions};
 
 mod agents;
 mod computers;
 mod front;
+mod store;
 mod web;
 
 #[derive(Parser, Debug)]
@@ -75,10 +78,6 @@ enum Command {
 
     /// Only show the index in a browser, and scan nothing. `serve --web` does both.
     Web(WebArgs),
-
-    /// Let a computer send its index here: prints a code for `nasdedup hub pair`, good once and for
-    /// half an hour. The web pages do the same under Computers.
-    Invite,
 
     /// Sign every browser out.
     SignOut,
@@ -129,7 +128,7 @@ struct ServeArgs {
     web: Option<SocketAddr>,
 
     /// Take in the indexes of other computers at this address and port; 8425 is the one they try.
-    /// Encrypted, and only for computers that were paired with a code.
+    /// Encrypted, and only for computers that somebody let in on the web pages, so it needs --web.
     #[arg(long, value_name = "ADDRESS")]
     agents: Option<SocketAddr>,
 
@@ -169,12 +168,6 @@ struct NewPassword {
 }
 
 #[derive(serde::Serialize)]
-struct Invitation {
-    code: String,
-    seconds: i64,
-}
-
-#[derive(serde::Serialize)]
 struct Migrated {
     database: String,
     schema_version: u32,
@@ -183,30 +176,34 @@ struct Migrated {
 fn run(cli: Cli) -> Result<i32> {
     match cli.command {
         Command::Serve(args) => serve(&cli.globals, *args),
-        Command::Show { cmd } => show::run(&cli.globals, cmd),
-        Command::Compare(args) => compare::run(&cli.globals, args),
-        Command::Mark(args) => mark::run(&cli.globals, args),
+        Command::Show { cmd } => {
+            // Of all computers, if there are others.
+            let mut globals = cli.globals.clone();
+            globals.db = Some(store(&cli.globals.db_path()).shown().to_path_buf());
+            show::run(&globals, cmd)
+        }
+        Command::Compare(args) => {
+            let code = compare::run(&cli.globals, args)?;
+            store(&cli.globals.db_path()).combine()?;
+            Ok(code)
+        }
+        Command::Mark(args) => {
+            let code = mark::run(&cli.globals, args)?;
+            store(&cli.globals.db_path()).combine()?;
+            Ok(code)
+        }
         Command::Web(args) => {
             let db = std::path::absolute(cli.globals.db_path())?;
-            show_pages(args.listen, args.pages, &db, None, None)?;
+            let (listener, _, url) = page_address(args.listen, &args.pages)?;
+            let hub = Arc::new(Hub {
+                store: store(&db),
+                computers: Computers::new(db.with_file_name("computers.json")),
+                pages: None,
+            });
+            show_pages(listener, args.pages, &url, hub, None, None)?;
             loop {
                 std::thread::park();
             }
-        }
-        Command::Invite => {
-            let code = computers(&cli.globals.db_path()).invite()?.to_string();
-            let seconds = computers::CODE_LASTS;
-            match cli.globals.format {
-                OutputFormat::Json => {
-                    output::emit_envelope(&Invitation { code, seconds }, exit::SUCCESS)?
-                }
-                OutputFormat::Text => {
-                    println!("code: {code}");
-                    println!("on the computer, within {} minutes:", seconds / 60);
-                    println!("  nasdedup hub pair <this hub's address> --code {code}");
-                }
-            }
-            Ok(exit::SUCCESS)
         }
         Command::SignOut => {
             let ended = sessions(&cli.globals.db_path()).end_all()?;
@@ -257,46 +254,57 @@ fn accounts(db: &Path) -> Accounts {
     Accounts::new(db.with_file_name("accounts.json"))
 }
 
-fn computers(db: &Path) -> Computers {
-    Computers::new(db.with_file_name("computers.json"))
+/// The indexes in the data folder. The combined one is where the central index was always to be.
+fn store(own: &Path) -> Store {
+    let all = std::env::var_os("NASDEDUP_HUB_DB").map(PathBuf::from);
+    let all = all.unwrap_or_else(|| own.with_file_name("hub.db"));
+    Store::new(own.to_path_buf(), all)
 }
 
 fn sessions(db: &Path) -> Sessions {
     Sessions::new(db.with_file_name("sign-in"))
 }
 
-/// Show the pages from now on, beside whatever else this program does.
-fn show_pages(
-    listen: SocketAddr,
-    args: PageArgs,
-    db: &Path,
-    scans: Option<(Arc<Control>, nasdedup_controller::service::TimeOfDay)>,
-    agents: Option<(Arc<Computers>, u16)>,
-) -> Result<()> {
-    let nas_name = args.nas_name.or_else(|| {
+fn nas_name(args: &PageArgs) -> Option<String> {
+    args.nas_name.clone().or_else(|| {
         let given = std::fs::read_to_string(HOST_NAME).ok()?;
         network_name(&given)
-    });
+    })
+}
+
+/// Where the pages answer, the port, and the address people open.
+fn page_address(listen: SocketAddr, args: &PageArgs) -> Result<(TcpListener, u16, String)> {
     let listener = TcpListener::bind(listen).with_context(|| format!("listening on {listen}"))?;
     let at = listener.local_addr()?;
-    let host = match (&nas_name, at.ip()) {
-        (Some(name), _) => name.clone(),
+    let host = match (nas_name(args), at.ip()) {
+        (Some(name), _) => name,
         (None, ip) if ip.is_unspecified() => "localhost".into(),
         (None, _) if at.is_ipv6() => format!("[{}]", at.ip()),
         (None, ip) => ip.to_string(),
     };
-    let url = args
-        .url
-        .unwrap_or_else(|| format!("http://{host}:{}", at.port()));
-    let url = url.trim_end_matches('/').to_string();
+    let url = args.url.clone();
+    let url = url.unwrap_or_else(|| format!("http://{host}:{}", at.port()));
+    Ok((listener, at.port(), url.trim_end_matches('/').to_string()))
+}
+
+/// Show the pages from now on, beside whatever else this program does.
+fn show_pages(
+    listener: TcpListener,
+    args: PageArgs,
+    url: &str,
+    hub: Arc<Hub>,
+    scans: Option<(Arc<Control>, nasdedup_controller::service::TimeOfDay)>,
+    agents: Option<u16>,
+) -> Result<()> {
+    let db = hub.store.own().to_path_buf();
     let pages = web::Web::new(web::Options {
-        db: db.to_path_buf(),
-        accounts: accounts(db),
-        sessions: sessions(db),
+        accounts: accounts(&db),
+        sessions: sessions(&db),
         https: url.starts_with("https://"),
-        nas_name,
+        nas_name: nas_name(&args),
         version: nasdedup_agent::cli::APP_VERSION,
         scans,
+        hub,
         agents,
     });
     front::start(listener, Arc::new(pages))?;
@@ -344,30 +352,50 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         )));
     }
     let db = std::path::absolute(globals.db_path())?;
+    let pages = match args.web {
+        Some(listen) => Some(page_address(listen, &args.pages)?),
+        None => None,
+    };
+    let hub = Arc::new(Hub {
+        store: store(&db),
+        computers: Computers::new(db.with_file_name("computers.json")),
+        pages: pages
+            .as_ref()
+            .map(|(_, port, _)| (args.pages.url.clone(), *port)),
+    });
     let mut agents = None;
     if let Some(at) = args.agents {
+        if pages.is_none() {
+            return Err(exit::from_failure(Failure::new(
+                FailureKind::BadRequest,
+                "--agents needs --web: other computers are let in on the web pages",
+            )));
+        }
         let listener = TcpListener::bind(at).with_context(|| format!("listening on {at}"))?;
-        let at = listener.local_addr()?;
-        let known = Arc::new(computers(&db));
-        // Made now, so that the web pages and the first computer find it.
-        Db::open(&db)?;
-        agents::start(listener, db.clone(), Arc::clone(&known));
-        println!("other computers can connect at port {}", at.port());
-        agents = Some((known, at.port()));
+        let port = listener.local_addr()?.port();
+        agents::start(listener, Arc::clone(&hub));
+        println!("other computers can connect at port {port}");
+        agents = Some(port);
+    }
+    // What was left half done when it was last stopped.
+    if let Err(e) = hub.store.combine() {
+        log::warn!("the indexes could not be brought together: {e:#}");
     }
     let own = db.parent().map(Path::to_path_buf);
     let what = service::What {
         paths: args.scan,
         shares: args.shares,
         own_folders: own.into_iter().collect(),
+        after_round: Some(after_round(&hub)),
     };
     let mut control = None;
-    if let Some(listen) = args.web {
+    if let Some((listener, _, url)) = pages {
         let password = accounts(&db);
         let orders = Control::new(db.clone()).hold_until(move || password.any());
         let orders = Arc::new(orders);
         let scans = Some((Arc::clone(&orders), args.schedule.at));
-        show_pages(listen, args.pages, &db, scans.filter(|_| own_files), agents)?;
+        let scans = scans.filter(|_| own_files);
+        show_pages(listener, args.pages, &url, hub, scans, agents)?;
         control = Some(orders);
     }
     if !own_files {
@@ -376,6 +404,12 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         }
     }
     service::run_schedule(globals, what, args.schedule, false, control)
+}
+
+/// Bring what the hub's own scans found together with the other computers' files.
+fn after_round(hub: &Arc<Hub>) -> service::AfterRound {
+    let hub = Arc::clone(hub);
+    service::AfterRound::new(move || hub.store.combine().map_err(|e| format!("{e:#}")))
 }
 
 fn any_folder_in(folder: &Path) -> Result<bool> {

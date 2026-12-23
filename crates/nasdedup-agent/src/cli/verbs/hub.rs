@@ -11,15 +11,13 @@ use crate::cli::output::{emit_envelope, OutputFormat};
 
 #[derive(Debug, Subcommand)]
 pub enum HubCommand {
-    /// Join a hub, such as the one on your NAS. Get a code there first: "Add a computer" on its
-    /// web pages, or `nasdedup-hub invite`. From then on `hub sync` sends
-    /// this computer's index to it, and `service` does so after every round.
+    /// Join a hub, such as the one on your NAS. It holds the line while you let this computer in on
+    /// its web pages; the address to open is shown here, and a number that
+    /// has to be the same there. From then on `hub sync` sends this computer's index
+    /// to it, and `service` does so after every round.
     Pair {
         /// The hub's name or address, such as nas.local, with :PORT if it is not 8425.
         address: String,
-        /// The code. Dashes and small letters do not matter.
-        #[arg(long)]
-        code: String,
     },
     /// Send the hub what changed since the last time: names, sizes, dates, owners and
     /// checksums, never what is in a file. Then read small samples of
@@ -38,7 +36,7 @@ pub enum HubCommand {
 
 pub fn run(globals: &GlobalFlags, cmd: HubCommand) -> Result<i32> {
     let action = match cmd {
-        HubCommand::Pair { address, code } => LinkAction::Pair { address, code },
+        HubCommand::Pair { address } => LinkAction::Pair { address },
         HubCommand::Sync { no_compare } => LinkAction::Sync {
             compare: !no_compare,
         },
@@ -47,9 +45,25 @@ pub fn run(globals: &GlobalFlags, cmd: HubCommand) -> Result<i32> {
     };
     let waker = Waker::new();
     let mut controller = LinkController::new(waker.clone(), globals.db_path(), env!("APP_VERSION"));
-    let effect = drive::run_cancellable(&mut controller, &waker, action, LinkAction::Cancel);
     let json = globals.format == OutputFormat::Json;
+    let mut each = |effect| match effect {
+        LinkEffect::Approve(a) => {
+            // On the error stream, so that the answer stays JSON.
+            eprintln!("Open {} and let this computer in.", a.page);
+            eprintln!("The number there has to be {}. Waiting...", a.number);
+            None
+        }
+        last => Some(last),
+    };
+    let effect = drive::run_until(
+        &mut controller,
+        &waker,
+        action,
+        LinkAction::Cancel,
+        &mut each,
+    );
     match effect {
+        LinkEffect::Approve(_) => unreachable!("handled on the way"),
         LinkEffect::Failed(failure) => return Err(exit::from_failure(failure)),
         LinkEffect::Synced(report) if json => emit_envelope(&report, exit::SUCCESS)?,
         LinkEffect::Synced(report) => print_sync(&report),

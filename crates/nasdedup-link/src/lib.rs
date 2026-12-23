@@ -2,10 +2,12 @@
 //! MiSTerKVMS's `secure.rs`, and gone its own way since.
 //!
 //! - The hub has a permanent key pair, its [`Identity`].
-//! - **Pairing.** The hub makes a one-time [`Code`] of 100 random bits, which the user carries
-//!   to the agent. Both use it as the key of a Noise `NNpsk0` handshake, so whoever
-//!   does not know the code can neither pose as the hub nor join it, and learns nothing.
-//!   Inside, the agent is given the hub's public key and a [`DeviceKey`] of its own.
+//! - **Pairing.** The two agree on a key nobody else has (Noise `NN`), and each works out the same
+//!   six digits from it. The user sees them at both ends and approves the computer on the
+//!   hub's web pages. Somebody in between would have two connections with different
+//!   numbers; since each side commits to its share before it sees the other's, they cannot be
+//!   made to agree but by a guess, one in a million. Then the agent is
+//!   given the hub's public key and a [`DeviceKey`] of its own.
 //! - **Every later connection** is a Noise `NKpsk0` handshake with that key and the hub's public
 //!   key: each side proves itself, and each connection has fresh session keys. The
 //!   agent only says the ID of its key in the clear, which is random.
@@ -27,7 +29,7 @@ pub const PORT: u16 = 8425;
 
 const MAGIC: &[u8; 4] = b"NDDP";
 const VERSION: u8 = 1;
-const PAIRING: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
+const PAIRING: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2s";
 const PAIRED: &str = "Noise_NKpsk0_25519_ChaChaPoly_BLAKE2s";
 
 /// The largest message of the Noise protocol, and what of it is ours.
@@ -127,45 +129,6 @@ impl DeviceKey {
     }
 }
 
-/// A one-time code for pairing: 20 letters and digits, those that look alike left out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Code([u8; 20]);
-
-const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-
-impl Code {
-    pub fn generate() -> Result<Self> {
-        // 256 is a multiple of 32, so every letter is as likely.
-        let pick = |b: u8| LETTERS[b as usize % LETTERS.len()];
-        Ok(Code(random::<20>()?.map(pick)))
-    }
-
-    /// As it was typed: small letters, spaces and dashes do not matter.
-    pub fn parse(text: &str) -> Option<Self> {
-        let letters: Vec<u8> = text
-            .bytes()
-            .filter(|b| !matches!(b, b'-' | b' '))
-            .map(|b| b.to_ascii_uppercase())
-            .collect();
-        let known = letters.iter().all(|b| LETTERS.contains(b));
-        letters.try_into().ok().filter(|_| known).map(Code)
-    }
-
-    fn key(&self) -> [u8; 32] {
-        let mut sha = Sha256::new();
-        sha.update(b"nasdedup pairing 1");
-        sha.update(self.0);
-        sha.finalize().into()
-    }
-}
-
-impl std::fmt::Display for Code {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let parts: Vec<_> = self.0.chunks(4).map(String::from_utf8_lossy).collect();
-        f.write_str(&parts.join("-"))
-    }
-}
-
 fn write_piece(to: &mut impl Write, data: &[u8]) -> io::Result<()> {
     let len = u16::try_from(data.len()).map_err(io::Error::other)?;
     to.write_all(&[&len.to_be_bytes()[..], data].concat())
@@ -195,7 +158,8 @@ pub struct Channel<S> {
 }
 
 impl<S: Read + Write> Channel<S> {
-    fn open(mut stream: S, mut noise: HandshakeState, first: bool) -> Result<Self> {
+    /// The channel, and what only its two ends know of how it was made.
+    fn open(mut stream: S, mut noise: HandshakeState, first: bool) -> Result<(Self, Vec<u8>)> {
         let mut buf = vec![0; PIECE];
         for turn in 0..2 {
             if (turn == 0) == first {
@@ -207,10 +171,44 @@ impl<S: Read + Write> Channel<S> {
                 noise.read_message(&piece, &mut buf)?;
             }
         }
-        Ok(Channel {
-            stream,
-            noise: noise.into_transport_mode()?,
-        })
+        let known = noise.get_handshake_hash().to_vec();
+        let noise = noise.into_transport_mode()?;
+        Ok((Channel { stream, noise }, known))
+    }
+
+    /// The number both ends show. The first to speak commits to its share, so neither can choose
+    /// it by what the other sent.
+    fn number(&mut self, known: &[u8], first: bool) -> Result<String> {
+        let mine: [u8; 32] = random()?;
+        let hidden = |share: &[u8]| Sha256::digest(share).to_vec();
+        let (one, other) = if first {
+            self.send(&hex(&hidden(&mine)))?;
+            let theirs: String = self.receive()?;
+            self.send(&hex(&mine))?;
+            (hex(&mine), theirs)
+        } else {
+            let promised: String = self.receive()?;
+            self.send(&hex(&mine))?;
+            let theirs: String = self.receive()?;
+            let share: [u8; 32] = unhex(&theirs).context("not a share of the number")?;
+            if hex(&hidden(&share)) != promised {
+                bail!("the other side changed its share of the number");
+            }
+            (theirs, hex(&mine))
+        };
+        let mut sha = Sha256::new();
+        for part in [
+            b"nasdedup number 1",
+            known,
+            one.as_bytes(),
+            other.as_bytes(),
+        ] {
+            sha.update((part.len() as u64).to_be_bytes());
+            sha.update(part);
+        }
+        let sum = sha.finalize();
+        let number = u32::from_be_bytes([sum[0], sum[1], sum[2], sum[3]]) % 1_000_000;
+        Ok(format!("{:03} {:03}", number / 1000, number % 1000))
     }
 
     pub fn send(&mut self, message: &impl Serialize) -> Result<()> {
@@ -266,17 +264,17 @@ impl<S: Read + Write> Channel<S> {
     }
 }
 
-/// The agent's side of pairing.
-pub fn pair<S: Read + Write>(mut stream: S, code: &Code) -> Result<Channel<S>> {
+/// The agent's side of pairing: the channel, and the number to show.
+pub fn pair<S: Read + Write>(mut stream: S) -> Result<(Channel<S>, String)> {
     let opening = opening(None);
     stream.write_all(&opening)?;
     let noise = Builder::new(PAIRING.parse()?)
         .prologue(&opening)?
-        .psk(0, &code.key())?
         .build_initiator()?;
-    // A hub that has no such code hangs up, since it cannot say so in private.
-    Channel::open(stream, noise, true)
-        .context("the hub did not accept this code; it may be mistyped, used or too old")
+    let (mut channel, known) =
+        Channel::open(stream, noise, true).context("the hub does not take new computers now")?;
+    let number = channel.number(&known, true)?;
+    Ok((channel, number))
 }
 
 /// The agent's side of every later connection.
@@ -293,8 +291,9 @@ pub fn connect<S: Read + Write>(
         .psk(0, &device.key.0)?
         .remote_public_key(&hub.0)?
         .build_initiator()?;
-    Channel::open(stream, noise, true)
-        .context("the hub does not know this computer any more; pair it again")
+    let opened = Channel::open(stream, noise, true)
+        .context("the hub does not know this computer any more; pair it again")?;
+    Ok(opened.0)
 }
 
 /// Whom a connection says it is from.
@@ -333,12 +332,14 @@ impl<S: Read + Write> Knock<S> {
         })
     }
 
-    pub fn accept_pairing(self, code: &Code) -> Result<Channel<S>> {
+    /// The channel, and the number to show.
+    pub fn accept_pairing(self) -> Result<(Channel<S>, String)> {
         let noise = Builder::new(PAIRING.parse()?)
             .prologue(&self.opening)?
-            .psk(0, &code.key())?
             .build_responder()?;
-        Channel::open(self.stream, noise, false)
+        let (mut channel, known) = Channel::open(self.stream, noise, false)?;
+        let number = channel.number(&known, false)?;
+        Ok((channel, number))
     }
 
     pub fn accept(self, identity: &Identity, device: &DeviceKey) -> Result<Channel<S>> {
@@ -347,7 +348,7 @@ impl<S: Read + Write> Knock<S> {
             .psk(0, &device.key.0)?
             .local_private_key(&identity.private.0)?
             .build_responder()?;
-        Channel::open(self.stream, noise, false)
+        Ok(Channel::open(self.stream, noise, false)?.0)
     }
 }
 
@@ -444,48 +445,47 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_code_key_or_hub_gets_nowhere() {
+    fn both_ends_of_a_pairing_show_the_same_number() {
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let (here, there, _) = both();
+            let hub = std::thread::spawn(move || {
+                let knock = Knock::hear(there).unwrap();
+                assert_eq!(knock.caller, Caller::Pairing);
+                knock.accept_pairing().unwrap().1
+            });
+            let (_, number) = pair(here).unwrap();
+            assert_eq!(hub.join().unwrap(), number);
+            assert_eq!(number.len(), 7);
+            seen.push(number);
+        }
+        seen.dedup();
+        assert!(seen.len() > 1, "a new one each time");
+    }
+
+    #[test]
+    fn a_wrong_key_or_hub_gets_nowhere() {
         let (identity, key) = (
             Identity::generate().unwrap(),
             DeviceKey::generate().unwrap(),
         );
-        let answer = |there, with: Option<DeviceKey>| {
+        let answer = |there, with: DeviceKey| {
             let theirs = identity.clone();
             std::thread::spawn(move || {
                 let knock = Knock::hear(there).unwrap();
-                let met = match with {
-                    Some(key) => knock.accept(&theirs, &key),
-                    None => knock.accept_pairing(&Code::generate().unwrap()),
-                };
-                assert!(met.is_err());
+                assert!(knock.accept(&theirs, &with).is_err());
             })
         };
         let (here, there, _) = both();
-        let hub = answer(there, None);
-        assert!(pair(here, &Code::generate().unwrap()).is_err());
-        hub.join().unwrap();
-        let (here, there, _) = both();
-        let hub = answer(there, Some(DeviceKey::generate().unwrap()));
+        let hub = answer(there, DeviceKey::generate().unwrap());
         assert!(connect(here, &identity.public(), &key).is_err());
         hub.join().unwrap();
         // Another machine that poses as the hub, even with the right device key.
         let (here, there, _) = both();
-        let hub = answer(there, Some(key.clone()));
+        let hub = answer(there, key.clone());
         let other = Identity::generate().unwrap();
         assert!(connect(here, &other.public(), &key).is_err());
         hub.join().unwrap();
-    }
-
-    #[test]
-    fn a_code_can_be_typed_carelessly() {
-        let code = Code::generate().unwrap();
-        let shown = code.to_string();
-        assert_eq!(shown.len(), 24);
-        let typed = format!(" {} ", shown.to_lowercase().replace('-', " "));
-        assert_eq!(Code::parse(&typed), Some(code));
-        for bad in ["", "ABCD", "0000-0000-0000-0000-0000"] {
-            assert_eq!(Code::parse(bad), None);
-        }
     }
 
     #[test]

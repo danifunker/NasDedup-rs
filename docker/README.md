@@ -43,18 +43,11 @@ Nothing on them changes your files. They speak plain HTTP, so what crosses your 
 
 Each computer scans its own files and sends the hub what it found: names, sizes, dates and checksums, never what is in a file. Copies on two computers are then found, also when the NAS has none.
 
-1. On the web pages, open **Computers** and press **Make a code**. (Or run `nasdedup-hub invite` in the container.)
-2. On the computer, scan a folder, pair, and send:
+1. In the NasDedup app on the computer, scan a folder, press **Connect to hub** on the Volumes page and enter the name of your NAS, such as `nas.local`. On the command line: `nasdedup hub pair nas.local`.
+2. It shows a link to the hub's **Computers** page and a number. Open the page, check that it shows the same number, and press **Let it in**. The computer waits for 15 minutes.
+3. The app then sends its index, and after each scan what changed. On the command line that is `nasdedup hub sync`; `nasdedup service` does it after every round.
 
-   ```
-   nasdedup scan --path C:\Users\you\Pictures
-   nasdedup hub pair nas.local --code XXXX-XXXX-XXXX-XXXX-XXXX
-   nasdedup hub sync
-   ```
-
-3. From then on `nasdedup hub sync` sends only what changed. `nasdedup service` does it after every round.
-
-The connection is encrypted and uses port 8425. **Remove** on the same page shuts a computer out and takes its files out of the pages. Network drives are not sent: the NAS lists its own files.
+The connection is encrypted and uses port 8425. **Clear** on the same page forgets a computer and deletes everything it sent; nothing on the computer changes. Network drives are not sent: the NAS lists its own files. Each computer has its own database in the data folder (`computers/`).
 
 ## Update it
 

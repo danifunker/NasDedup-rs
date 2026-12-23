@@ -259,6 +259,8 @@ impl Sender<'_> {
             self.add(Part::Folder(folder), weight)?;
         }
         if begun {
+            let flags = flags(&self.db.conn, id)?;
+            self.add(Part::Flags(id.into(), flags), 0)?;
             // Last, so that a volume that was cut off is begun again.
             self.remember.push(Remember::Volume(id.into(), now));
             self.add(Part::VolumeDone(id.into()), 0)?;
@@ -395,7 +397,7 @@ fn volume_state(conn: &Connection, id: &str) -> Result<Option<VolumeState>> {
     let mut state = conn.query_row(
         "SELECT v.identified, v.label, v.filesystem, v.mount_point, v.capacity, v.free,
                 v.detected_id, v.last_seen_at, s.root_path, s.started_at, s.ended_at, s.status,
-                s.stats, s.error_count, r.version, r.body
+                s.stats, s.error_count, r.version, r.body, v.permanent
          FROM volumes v JOIN scans s ON s.scan_id = ?2 JOIN rules r ON r.rules_id = s.rules_id
          WHERE v.volume_id = ?1",
         params![id, scan],
@@ -420,6 +422,8 @@ fn volume_state(conn: &Connection, id: &str) -> Result<Option<VolumeState>> {
                 rules_version: r.get(14)?,
                 rules: r.get(15)?,
                 space: None,
+                permanent: r.get(16)?,
+                marks: Vec::new(),
             })
         },
     )?;
@@ -430,6 +434,11 @@ fn volume_state(conn: &Connection, id: &str) -> Result<Option<VolumeState>> {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
     })?;
     state.errors = rows.collect::<rusqlite::Result<_>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT path, is_reference FROM reference_marks WHERE volume_id = ?1 ORDER BY path",
+    )?;
+    let rows = stmt.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    state.marks = rows.collect::<rusqlite::Result<_>>()?;
     // Of the volume's last scan as a whole, which may be an earlier one.
     let space: Option<(i64, SpaceState)> = conn
         .query_row(
@@ -463,6 +472,21 @@ fn volume_state(conn: &Connection, id: &str) -> Result<Option<VolumeState>> {
         state.space = Some(space);
     }
     Ok(Some(state))
+}
+
+/// Why folders stand out, as the volume's last completed scan found.
+fn flags(conn: &Connection, volume: &str) -> Result<Vec<(String, String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.path, e.name, f.reason, f.detail FROM expansion_flags f
+         JOIN entries e ON e.entry_id = f.entry_id JOIN dirs d ON d.dir_id = e.dir_id
+         WHERE e.volume_id = ?1 AND e.deleted_in_scan IS NULL AND f.scan_id = (
+             SELECT MAX(scan_id) FROM scans WHERE volume_id = ?1 AND completed = 1)
+         ORDER BY d.path, e.name, f.reason",
+    )?;
+    let rows = stmt.query_map(params![volume], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn listing(conn: &Connection, hash: &[u8]) -> Result<ListingState> {

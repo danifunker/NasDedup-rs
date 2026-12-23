@@ -52,7 +52,7 @@ const ID_LIST: i32 = 101;
 const ID_COMMANDS: i32 = 200;
 
 /// Every command, in tab order.
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 15] = [
     Command::ScanFolder,
     Command::Stop,
     Command::ScanVolume,
@@ -62,6 +62,9 @@ const COMMANDS: [Command; 12] = [
     Command::ShowProblems,
     Command::FindCopies,
     Command::ConfirmCopies,
+    Command::ConnectHub,
+    Command::SyncHub,
+    Command::LeaveHub,
     Command::Refresh,
     Command::Quick,
     Command::FullSpeed,
@@ -439,6 +442,24 @@ impl State {
                     ),
                 },
                 AppEffect::Alert { title, text } => dialogs::alert(window, &title, &text),
+                AppEffect::AskText {
+                    title,
+                    text,
+                    given,
+                    ok,
+                } => {
+                    let line = dialogs::ask_text(window, title, &text, &given, ok);
+                    if gone() {
+                        return;
+                    }
+                    self.act(AppAction::TextGiven(line));
+                }
+                AppEffect::OpenPage(address) => {
+                    if !dialogs::open_page(window, &address) {
+                        let text = format!("Open it in your browser: {address}");
+                        dialogs::alert(window, "The page could not be opened", &text);
+                    }
+                }
                 AppEffect::Ask {
                     title,
                     text,

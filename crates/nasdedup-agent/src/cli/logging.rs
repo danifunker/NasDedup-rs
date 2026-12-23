@@ -7,7 +7,7 @@ use clap::Args;
 
 use super::output::OutputFormat;
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct GlobalFlags {
     /// Output format for the verb's result.
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]

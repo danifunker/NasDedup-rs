@@ -13,7 +13,7 @@
 //! - One controller serves everybody. It is read again when a page is asked for
 //!   and what it has is old; a page shows what is there meanwhile.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,7 @@ pub mod accounts;
 pub mod http;
 mod page;
 
-use crate::computers::Computers;
+use crate::agents::Hub;
 use accounts::{Accounts, Sessions, SignIn};
 use http::{Answer, Ask};
 
@@ -43,7 +43,6 @@ const COOKIE: &str = "nasdedup";
 const PATHS_COOKIE: &str = "nasdedup-paths";
 
 pub struct Options {
-    pub db: PathBuf,
     pub accounts: Accounts,
     pub sessions: Sessions,
     /// People reach it over HTTPS, so their browsers may send the cookie no other way.
@@ -53,12 +52,16 @@ pub struct Options {
     pub version: &'static str,
     /// The scans of this same program, and the time the command line gave for them.
     pub scans: Option<(Arc<Control>, TimeOfDay)>,
-    /// The other computers that may send their index, and the port they do it at.
-    pub agents: Option<(Arc<Computers>, u16)>,
+    /// The indexes, and the computers that send theirs.
+    pub hub: Arc<Hub>,
+    /// The port they do it at, if this program takes them in.
+    pub agents: Option<u16>,
 }
 
 struct Console {
     app: AppController,
+    /// The index it reads: another one once there are other computers.
+    db: PathBuf,
     /// When the last read was asked for, and how long it took once it ended.
     asked: Instant,
     took: Option<Duration>,
@@ -81,7 +84,12 @@ impl Console {
 
     /// Read again what is old: at once when a round has ended since, else after a while. An
     /// index that takes long to read is read less often.
-    fn freshen(&mut self, rounds: u64) {
+    fn freshen(&mut self, rounds: u64, db: &Path, version: &str) {
+        if self.db != db {
+            self.db = db.to_path_buf();
+            self.app = AppController::viewer(Arc::new(NoNotify), self.db.clone(), version);
+            (self.asked, self.took) = (Instant::now(), None);
+        }
         self.tick();
         let news = rounds != self.rounds;
         let old = |took: Duration| news || self.asked.elapsed() > FRESH.max(took * 5);
@@ -140,11 +148,12 @@ fn message(status: u16, text: &str) -> Answer {
 
 impl Web {
     pub fn new(options: Options) -> Self {
-        let db = options.db.clone();
-        let app = AppController::viewer(Arc::new(NoNotify), db, options.version);
+        let db = options.hub.store.shown().to_path_buf();
+        let app = AppController::viewer(Arc::new(NoNotify), db.clone(), options.version);
         Web {
             console: Mutex::new(Console {
                 app,
+                db,
                 asked: Instant::now(),
                 took: None,
                 trouble: None,
@@ -300,25 +309,32 @@ impl Web {
         Answer::go_to("/scan")
     }
 
-    /// Let a computer in, or shut one out.
+    /// Let a computer in, or clear one out.
     fn computers(&self, ask: &Ask, path: &str) -> Answer {
-        let Some((computers, _)) = &self.options.agents else {
+        if self.options.agents.is_none() {
             return message(404, "This program takes in no other computers.");
-        };
-        let done = match path {
-            "/computers/invite" => computers.invite().map(drop),
-            "/computers/remove" => {
-                let id = page::query_value(&ask.body, "of").unwrap_or_default();
-                let forget = || nasdedup_controller::link::forget(&self.options.db, &id);
-                computers.remove(&id).and_then(|there| match there {
-                    true => forget().map_err(|f| anyhow::anyhow!(f.message)),
-                    false => Ok(()),
-                })
+        }
+        let hub = &self.options.hub;
+        let of = page::query_value(&ask.body, "of").unwrap_or_default();
+        let decide = |yes| {
+            let there = of.parse().is_ok_and(|id| hub.computers.decide(id, yes));
+            match there {
+                true => Answer::go_to("/computers"),
+                false => message(404, "That computer is not waiting any more."),
             }
-            _ => return message(404, "There is no such page."),
         };
-        if let Err(e) = done {
-            log::error!("changing the computers failed: {e:#}");
+        match path {
+            "/computers/approve" => return decide(true),
+            "/computers/decline" => return decide(false),
+            "/computers/remove" => {}
+            _ => return message(404, "There is no such page."),
+        }
+        let cleared = hub.computers.remove(&of).and_then(|there| match there {
+            true => hub.store.clear(&of),
+            false => Ok(()),
+        });
+        if let Err(e) = cleared {
+            log::error!("clearing a computer out failed: {e:#}");
             return message(500, "That did not work. The log says why.");
         }
         lock(&self.console).app.refresh();
@@ -328,7 +344,8 @@ impl Web {
     fn show(&self, ask: &Ask, path: &str, query: &str) -> Answer {
         let mut console = lock(&self.console);
         let scans = self.options.scans.as_ref();
-        console.freshen(scans.map_or(0, |(c, _)| c.ended()));
+        let rounds = scans.map_or(0, |(c, _)| c.ended());
+        console.freshen(rounds, self.options.hub.store.shown(), self.options.version);
         let patience = Instant::now() + FIRST_READ;
         while console.app.loading() && Instant::now() < patience {
             // Others get their turn meanwhile.
@@ -354,6 +371,7 @@ impl Web {
             loading: console.app.loading(),
             scans: self.options.scans.is_some(),
             agents: self.options.agents.is_some(),
+            waiting: self.options.hub.computers.waiting().len(),
         };
         if path == "/" {
             return Answer::page(200, page::overview(&frame, &console.app.overview()));
@@ -362,20 +380,23 @@ impl Web {
             drop(console);
             return Answer::page(200, page::scan(&frame, control, *given));
         }
-        if let (Some((computers, port)), true) = (&self.options.agents, path == "/computers") {
+        if let (Some(port), true) = (self.options.agents, path == "/computers") {
             let known = console.app.computers().to_vec();
             drop(console);
-            let state = computers.all().and_then(|all| Ok((all, computers.code()?)));
-            return match state {
-                Ok((all, code)) => {
-                    let reached = ask.header("Host").map_or("nas", host_name);
-                    let name = self.options.nas_name.as_deref().unwrap_or(reached);
-                    let address = match *port {
-                        nasdedup_link::PORT => name.to_string(),
-                        port => format!("{name}:{port}"),
-                    };
-                    let code = code.map(|(code, left)| (code.to_string(), left));
-                    Answer::page(200, page::computers(&frame, &all, &known, code, &address))
+            let computers = &self.options.hub.computers;
+            let reached = ask.header("Host").map_or("nas", host_name);
+            let name = self.options.nas_name.as_deref().unwrap_or(reached);
+            let address = match port {
+                nasdedup_link::PORT => name.to_string(),
+                port => format!("{name}:{port}"),
+            };
+            return match computers.all() {
+                Ok(all) => {
+                    let waiting = computers.waiting();
+                    Answer::page(
+                        200,
+                        page::computers(&frame, &all, &known, &waiting, &address),
+                    )
                 }
                 Err(e) => {
                     log::error!("the computers could not be read: {e:#}");

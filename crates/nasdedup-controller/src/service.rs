@@ -95,6 +95,24 @@ impl TimeOfDay {
     }
 }
 
+type Hook = dyn Fn() -> Result<(), String> + Send + Sync;
+
+/// What the program around the service does with what a round found.
+#[derive(Clone)]
+pub struct AfterRound(Arc<Hook>);
+
+impl AfterRound {
+    pub fn new(what: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        AfterRound(Arc::new(what))
+    }
+}
+
+impl std::fmt::Debug for AfterRound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AfterRound")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ServiceRequest {
     /// One per folder; all into the same database.
@@ -113,6 +131,8 @@ pub struct ServiceRequest {
     pub report: Option<PathBuf>,
     /// Through which another shell gives orders and looks on.
     pub control: Option<Arc<Control>>,
+    /// Done at the end of each round, before the report.
+    pub after_round: Option<AfterRound>,
 }
 
 #[derive(Debug)]
@@ -552,6 +572,11 @@ impl<'a> Service<'a> {
         }
         self.siblings(changed);
         self.sync();
+        if let Some(AfterRound(after)) = &self.req.after_round {
+            if let Err(why) = after() {
+                self.trouble(format!("the other computers were not taken in: {why}"));
+            }
+        }
         if self.stopped() {
             return Ok(false);
         }
@@ -828,6 +853,7 @@ mod tests {
             compare: Some(CompareOptions::default()),
             report: Some(tmp.join("data/report")),
             control: None,
+            after_round: None,
         }
     }
 

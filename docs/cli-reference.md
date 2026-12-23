@@ -78,12 +78,11 @@ Join the hub on your NAS, and send it this computer's index, so that copies on t
 
 ### `nasdedup hub pair`
 
-Join a hub, such as the one on your NAS. Get a code there first: "Add a computer" on its web pages, or `nasdedup-hub invite`. From then on `hub sync` sends this computer's index to it, and `service` does so after every round
+Join a hub, such as the one on your NAS. It holds the line while you let this computer in on its web pages; the address to open is shown here, and a number that has to be the same there. From then on `hub sync` sends this computer's index to it, and `service` does so after every round
 
 | Argument | Description |
 | --- | --- |
 | `<ADDRESS>` | The hub's name or address, such as nas.local, with :PORT if it is not 8425 Required. |
-| `--code <CODE>` | The code. Dashes and small letters do not matter Required. |
 
 ### `nasdedup hub sync`
 

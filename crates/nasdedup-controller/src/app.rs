@@ -17,6 +17,7 @@ use std::sync::Arc;
 use nasdedup_core::platform;
 
 use crate::compare::{CompareAction, CompareController, CompareEffect};
+use crate::link::{LinkAction, LinkController, LinkEffect};
 use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
 use crate::show::{ShowAction, ShowController, ShowEffect};
@@ -136,6 +137,10 @@ pub enum Command {
     FindCopies,
     /// Read the likely copies in full.
     ConfirmCopies,
+    /// Join the hub on a NAS, which compares all computers.
+    ConnectHub,
+    SyncHub,
+    LeaveHub,
     /// A tick box: scan names, sizes and dates only.
     Quick,
     /// A tick box: scan without giving way to other programs.
@@ -156,6 +161,9 @@ impl Command {
             Command::Refresh => "refresh",
             Command::FindCopies => "find-copies",
             Command::ConfirmCopies => "confirm-copies",
+            Command::ConnectHub => "connect-hub",
+            Command::SyncHub => "sync-hub",
+            Command::LeaveHub => "leave-hub",
             Command::Quick => "quick",
             Command::FullSpeed => "full-speed",
         }
@@ -226,6 +234,8 @@ pub enum AppAction {
     Activate,
     /// The answer to [`AppEffect::PickFolder`].
     FolderPicked(Option<PathBuf>),
+    /// The answer to [`AppEffect::AskText`].
+    TextGiven(Option<String>),
     /// The answer to [`AppEffect::Ask`]: the place of the button, `None` when it was dismissed.
     Answer(Option<usize>),
     /// The user wants the window closed.
@@ -240,6 +250,17 @@ pub enum AppEffect {
     PickFolder {
         title: &'static str,
     },
+    /// Ask for a line of text; answer with [`AppAction::TextGiven`].
+    AskText {
+        title: &'static str,
+        text: String,
+        /// What is in the field to begin with.
+        given: String,
+        /// The button that takes it.
+        ok: &'static str,
+    },
+    /// Open a web page in the user's browser. Always `http://` or `https://`.
+    OpenPage(String),
     /// Tell the user something went wrong.
     Alert {
         title: String,
@@ -278,6 +299,9 @@ enum Question {
     /// A full scan of a folder on another machine.
     NetworkScan(PathBuf),
     ConfirmCopies,
+    /// The page where this computer is let in.
+    LetIn(String),
+    LeaveHub,
     Close,
 }
 
@@ -291,6 +315,11 @@ pub struct AppController {
     compare: CompareController,
     show: ShowController,
     marks: VolumesController,
+    link: LinkController,
+    /// The hub this computer has.
+    hub: Option<String>,
+    /// Pairing or a sync is under way.
+    linking: bool,
     page: Page,
     data: Data,
     /// The scan to list the problems of; the newest one with any until the user picks.
@@ -326,7 +355,10 @@ impl AppController {
             scan: ScanController::new(Arc::clone(&notify)),
             compare: CompareController::new(Arc::clone(&notify)),
             show: ShowController::new(Arc::clone(&notify), db.clone(), version),
-            marks: VolumesController::new(notify, db.clone(), version),
+            marks: VolumesController::new(Arc::clone(&notify), db.clone(), version),
+            link: LinkController::new(notify, db.clone(), version),
+            hub: None,
+            linking: false,
             db,
             version: version.to_string(),
             page: Page::Volumes,
@@ -342,6 +374,9 @@ impl AppController {
             last_result: String::new(),
             closing: false,
         };
+        if !viewer {
+            app.link.apply(LinkAction::Status);
+        }
         app.reload();
         app
     }
@@ -493,7 +528,7 @@ impl AppController {
 
     /// Whether a scan or a comparison runs. Only one does at a time.
     pub fn working(&self) -> bool {
-        self.scan.progress().is_some() || self.compare.progress().is_some()
+        self.scan.progress().is_some() || self.compare.progress().is_some() || self.linking
     }
 
     fn status(&self) -> String {
@@ -514,6 +549,15 @@ impl AppController {
                 counted(p.counts.files + p.counts.rollup_files, "file"),
                 format_size(p.counts.hashed_bytes)
             );
+        }
+        if let Some(a) = self.link.approval() {
+            return format!(
+                "Let this computer in at {} - its number is {}",
+                a.page, a.number
+            );
+        }
+        if self.linking {
+            return "Talking to the hub...".into();
         }
         if self.loading > 0 {
             return "Reading the index...".into();
@@ -603,6 +647,12 @@ impl AppController {
                     _ => "Use as reference",
                 };
                 out.push(button(Command::ToggleReference, label, v.is_some()));
+                if self.hub.is_some() {
+                    out.push(button(Command::SyncHub, "Sync with hub", idle));
+                    out.push(button(Command::LeaveHub, "Leave hub...", idle));
+                } else {
+                    out.push(button(Command::ConnectHub, "Connect to hub...", idle));
+                }
             }
             Page::Scans => {
                 let s = self.selected_scan();
@@ -1243,6 +1293,13 @@ impl AppController {
             (Some(Question::NetworkScan(path)), Some(0)) => self.start_scan(path, true),
             (Some(Question::NetworkScan(path)), Some(1)) => self.start_scan(path, false),
             (Some(Question::ConfirmCopies), Some(0)) => self.start_compare(true),
+            (Some(Question::LetIn(page)), Some(0)) => vec![AppEffect::OpenPage(page)],
+            // The second choice goes on waiting.
+            (Some(Question::LetIn(_)), None | Some(2)) => {
+                self.stop();
+                vec![AppEffect::Redraw]
+            }
+            (Some(Question::LeaveHub), Some(0)) => self.talk(LinkAction::Leave),
             (Some(Question::Close), Some(0)) => {
                 if !self.working() {
                     return vec![AppEffect::Quit];
@@ -1258,6 +1315,79 @@ impl AppController {
     fn stop(&mut self) {
         self.scan.apply(ScanAction::Cancel);
         self.compare.apply(CompareAction::Cancel);
+        self.link.apply(LinkAction::Cancel);
+    }
+
+    /// Have something done with the hub.
+    fn talk(&mut self, action: LinkAction) -> Vec<AppEffect> {
+        self.linking = true;
+        let effects = self.link.apply(action);
+        self.link_effects(effects)
+    }
+
+    /// Send the hub what changed, if there is one.
+    fn sync(&mut self) -> Vec<AppEffect> {
+        match self.hub.is_some() && !self.working() && !self.closing {
+            true => self.talk(LinkAction::Sync { compare: true }),
+            false => Vec::new(),
+        }
+    }
+
+    fn link_effects(&mut self, effects: Vec<LinkEffect>) -> Vec<AppEffect> {
+        let mut out = Vec::new();
+        for effect in effects {
+            match effect {
+                LinkEffect::Approve(a) => {
+                    let text = format!(
+                        "Open the hub's page and let this computer in there. It shows a number, \
+                         which has to be the same as here:\n\n{}\n\n{}",
+                        a.number, a.page
+                    );
+                    let choices = vec!["Open the page", "I will open it myself", "Cancel"];
+                    let title = "Let this computer in";
+                    out.extend(self.ask_user(Question::LetIn(a.page), title, text, choices, 0));
+                    out.push(AppEffect::Redraw);
+                    continue;
+                }
+                LinkEffect::Status(s) => {
+                    self.hub = s.address;
+                    out.push(AppEffect::Redraw);
+                    continue;
+                }
+                LinkEffect::Paired(s) => {
+                    self.linking = false;
+                    self.last_result = "This computer was let in".into();
+                    self.hub = s.address;
+                    out.extend(self.sync());
+                }
+                LinkEffect::Left(_) => {
+                    (self.linking, self.hub) = (false, None);
+                    self.last_result = "The hub is forgotten".into();
+                }
+                LinkEffect::Synced(r) => {
+                    self.linking = false;
+                    self.last_result =
+                        format!("Sent the hub {} that changed", counted(r.folders, "folder"));
+                    if let Some((volume, why)) = r.refused.first() {
+                        let name = self.volume_name(volume);
+                        self.last_result = format!("The hub did not take {name}: {why}");
+                    }
+                    self.reload();
+                }
+                LinkEffect::Failed(f) => {
+                    self.linking = false;
+                    out.push(AppEffect::Alert {
+                        title: "The hub".into(),
+                        text: f.message,
+                    });
+                }
+            }
+            if self.closing && !self.working() {
+                return vec![AppEffect::Quit];
+            }
+            out.push(AppEffect::Redraw);
+        }
+        out
     }
 
     fn start_scan(&mut self, path: PathBuf, quick: bool) -> Vec<AppEffect> {
@@ -1338,6 +1468,26 @@ impl AppController {
                 return self.ask_user(Question::ConfirmCopies, title, text, choices, 1);
             }
             Command::Quick => self.quick = !self.quick,
+            Command::ConnectHub => {
+                return vec![AppEffect::AskText {
+                    title: "Connect to hub",
+                    text: "The name or address of the NAS that runs the hub, such as nas.local. \
+                           Add :PORT if it is not 8425."
+                        .into(),
+                    given: String::new(),
+                    ok: "Connect",
+                }]
+            }
+            Command::SyncHub => return self.sync(),
+            Command::LeaveHub => {
+                let hub = self.hub.clone().unwrap_or_default();
+                let text = format!(
+                    "This computer sends nothing to {hub} any more. What it sent stays there until \
+                     it is cleared on the hub's Computers page."
+                );
+                let choices = vec!["Leave", "Cancel"];
+                return self.ask_user(Question::LeaveHub, "Leave the hub?", text, choices, 1);
+            }
             Command::ShowProblems => {
                 self.problems_of = self.selected_scan().map(|s| s.scan_id);
                 self.page = Page::Problems;
@@ -1351,12 +1501,14 @@ impl AppController {
 
     fn scan_effects(&mut self, effects: Vec<ScanEffect>) -> Vec<AppEffect> {
         let mut out = Vec::new();
+        let mut scanned = false;
         for effect in effects {
             match effect {
                 ScanEffect::Finished(report) => {
                     self.last_result = summary(&report);
                     self.problems_of = None;
                     self.reload();
+                    scanned = true;
                 }
                 ScanEffect::Failed(f) => out.push(AppEffect::Alert {
                     title: "The scan could not be done".into(),
@@ -1367,6 +1519,9 @@ impl AppController {
             if self.closing && !self.working() {
                 return vec![AppEffect::Quit];
             }
+        }
+        if scanned {
+            out.extend(self.sync());
         }
         out.push(AppEffect::Redraw);
         out
@@ -1451,6 +1606,12 @@ impl Controller for AppController {
             AppAction::FolderPicked(None) => return Vec::new(),
             AppAction::FolderPicked(Some(path)) => return self.scan_or_ask(path),
             AppAction::Answer(button) => return self.answer(button),
+            AppAction::TextGiven(Some(address)) if !address.trim().is_empty() => {
+                if !self.working() {
+                    return self.talk(LinkAction::Pair { address });
+                }
+            }
+            AppAction::TextGiven(_) => {}
             AppAction::Close if !self.working() => return vec![AppEffect::Quit],
             AppAction::Close if self.closing => return Vec::new(),
             AppAction::Close => {
@@ -1494,6 +1655,8 @@ impl Controller for AppController {
         out.extend(self.scan_effects(finished));
         let finished = self.compare.tick();
         out.extend(self.compare_effects(finished));
+        let finished = self.link.tick();
+        out.extend(self.link_effects(finished));
         out
     }
 }
@@ -1816,6 +1979,32 @@ mod tests {
                 assert_eq!(row.cells.len(), view.table.columns.len(), "{page:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_hub_is_asked_for_by_name_and_the_page_to_open_is_shown() {
+        let mut fx = Fixture::new();
+        fx.settle();
+        let asked = fx.app.apply(AppAction::Command(Command::ConnectHub));
+        assert!(matches!(asked[..], [AppEffect::AskText { .. }]));
+        assert!(fx.app.apply(AppAction::TextGiven(None)).is_empty() || !fx.app.working());
+        let told = LinkEffect::Approve(crate::link::Approval {
+            page: "http://nas:8420/computers".into(),
+            number: "123 456".into(),
+        });
+        fx.app.linking = true;
+        let shown = fx.app.link_effects(vec![told]);
+        let AppEffect::Ask { text, .. } = &shown[0] else {
+            panic!("{shown:?}");
+        };
+        assert!(text.contains("123 456") && text.contains("http://nas:8420/computers"));
+        let open = fx.app.apply(AppAction::Answer(Some(0)));
+        let page = AppEffect::OpenPage("http://nas:8420/computers".into());
+        assert_eq!(open, [page]);
+        assert!(fx.app.working(), "it goes on waiting");
+        let done = LinkEffect::Left(crate::link::LinkStatus { address: None });
+        fx.app.link_effects(vec![done]);
+        assert!(!fx.app.working());
     }
 
     #[test]
