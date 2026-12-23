@@ -30,6 +30,7 @@ pub mod scan;
 pub mod siblings;
 pub mod space;
 mod store;
+pub mod sync;
 mod tree;
 pub mod volumes;
 

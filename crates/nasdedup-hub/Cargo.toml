@@ -16,6 +16,7 @@ workspace = true
 
 [dependencies]
 nasdedup-core.workspace = true
+nasdedup-link.workspace = true
 nasdedup-controller.workspace = true
 nasdedup-agent = { path = "../nasdedup-agent", version = "0.1.0" }
 anyhow.workspace = true

@@ -1,0 +1,24 @@
+[package]
+name = "nasdedup-link"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The encrypted connection between a NasDedup agent and its hub, and pairing"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+getrandom = "0.4"
+# Noise, in pure Rust.
+snow = "0.10"
+zstd = "0.14"
+
+[dev-dependencies]
+tempfile.workspace = true

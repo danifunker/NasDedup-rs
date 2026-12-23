@@ -54,6 +54,10 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | --- | --- | --- |
 | NTFS and FAT drives on macOS | macOS reports a UUID it derives itself, so such a drive has another ID on a Mac than on Windows or Linux | 2 |
 | Created dates | On Linux they need `statx` (kernel 4.11), so a Synology with kernel 4.4 gives none and siblings cannot say when an archive was unpacked there. Not checked on the NAS | 7 |
+| Moved drives | A drive scanned on two machines stays with the first; the other is told so and leaves it out, until the first computer is removed on the hub | 5 |
+| Large folders of other machines | Why a folder stands out is not sent, so that page has only the hub's own | 5 |
+| Likely copies on two computers | Only a full read makes them certain, and the hub cannot ask an agent for one yet. A scan without `--quick` reads everything anyway | 6 |
+| Pairing in the Windows app | Only on the command line so far (`nasdedup hub pair`) | 7 |
 | Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |
 | Files the system holds open | `pagefile.sys` and the like cannot be opened, so they are a problem in the scan's list and an item in its space report | 2 |
 | Building fills a small disk | `target` takes several GB for all targets. C: on the development PC filled up once; `cargo clean` frees it | - |

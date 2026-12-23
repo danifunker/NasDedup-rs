@@ -57,6 +57,8 @@ pub struct VolumeStatus {
     pub reference: bool,
     /// Folders on it with a mark of their own.
     pub marked_folders: Vec<MarkedFolder>,
+    /// The computer that sent it, when it is not this one.
+    pub computer: Option<String>,
 }
 
 /// Everything known about a volume at the moment it is scanned or marked.
@@ -135,8 +137,11 @@ pub fn list(db: &Db) -> Result<Vec<VolumeStatus>> {
 pub fn list_against(db: &Db, mounted: &[VolumeInfo]) -> Result<Vec<VolumeStatus>> {
     let mut stmt = db.conn.prepare(
         "SELECT volume_id, label, filesystem, mount_point, capacity, free, permanent,
-                last_seen_at, last_scan_id, detected_id
-         FROM volumes ORDER BY volume_id",
+                last_seen_at, last_scan_id, detected_id,
+                (SELECT m.hostname FROM machines m WHERE m.machine_id = v.last_machine_id
+                     AND m.machine_id <> COALESCE(
+                         (SELECT value FROM meta WHERE key = 'machine_id'), ''))
+         FROM volumes v ORDER BY volume_id",
     )?;
     let rows = stmt.query_map([], |r| {
         let detected: Option<String> = r.get(9)?;
@@ -154,6 +159,7 @@ pub fn list_against(db: &Db, mounted: &[VolumeInfo]) -> Result<Vec<VolumeStatus>
                 last_scan_id: r.get(8)?,
                 reference: false,
                 marked_folders: Vec::new(),
+                computer: r.get(10)?,
             },
             detected,
         ))

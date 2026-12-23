@@ -85,6 +85,28 @@ pub(crate) fn on_nas(volume: Option<&VolumeStatus>, path: &str) -> Option<String
     Some(format!("{top}/{in_share}"))
 }
 
+/// The whole path of a file on another computer, as that computer writes it. Of a Linux one it is
+/// not known: a volume may be mounted there in parts.
+pub(crate) fn elsewhere(volume: &VolumeStatus, path: &str) -> Option<String> {
+    let mount = volume.mount_point.as_deref()?;
+    let is_drive = mount.as_bytes().get(1) == Some(&b':');
+    if is_drive {
+        let whole = format!("{}/{path}", mount.trim_end_matches('/'));
+        return Some(whole.replace('/', r"\"));
+    }
+    // A Mac's own disk, and those beside it.
+    let mac = volume.filesystem.as_deref() == Some("apfs") || mount.starts_with("/Volumes/");
+    mac.then(|| format!("{}/{path}", mount.trim_end_matches('/')))
+}
+
+/// A mount point of another computer, as that one writes it.
+pub(crate) fn drive(mount: &str) -> String {
+    match mount.as_bytes().get(1) {
+        Some(b':') => mount.replace('/', r"\"),
+        _ => mount.to_string(),
+    }
+}
+
 /// [`on_nas`], written as `naming` says.
 pub(crate) fn named(
     naming: &PathNaming,
@@ -157,6 +179,7 @@ mod tests {
             last_scan_id: None,
             reference: false,
             marked_folders: Vec::new(),
+            computer: None,
         };
         for (mount, path, shown) in [
             (

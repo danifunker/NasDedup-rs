@@ -67,7 +67,7 @@ fn scanning_is_optional_and_a_hub_without_it_says_what_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let out = hub(tmp.path()).arg("serve").output().unwrap();
     assert_eq!(out.status.code(), Some(2));
-    assert!(text(&out).contains("not built yet"));
+    assert!(text(&out).contains("--agents"));
     let empty = tmp.path().join("shares");
     fs::create_dir(&empty).unwrap();
     let out = hub(tmp.path())

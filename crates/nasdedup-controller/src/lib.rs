@@ -24,6 +24,7 @@ pub mod control;
 mod failure;
 pub mod helper;
 pub mod job;
+pub mod link;
 mod paths;
 mod report;
 pub mod scan;
@@ -50,6 +51,7 @@ pub use nasdedup_core::reference::{
 };
 pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
+pub use nasdedup_core::sync::SenderRow;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
 
 /// The shape every controller shares.

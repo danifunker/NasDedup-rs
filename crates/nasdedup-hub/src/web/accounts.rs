@@ -9,7 +9,6 @@
 //!   its secret, so the files open nothing by themselves.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -17,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{anyhow, bail, Context, Result};
 use argon2::Argon2;
+use nasdedup_link::write_private;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -135,27 +135,6 @@ impl Accounts {
         let text = serde_json::to_vec_pretty(&listed)?;
         write_private(&self.path, &text).with_context(|| format!("writing {}", self.path.display()))
     }
-}
-
-/// Written whole and then put in place, and for this account of the system only.
-pub fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
-    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(folder)?;
-    }
-    let new = path.with_extension("new");
-    match std::fs::remove_file(&new) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&new)?;
-    file.write_all(text)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&new, path)
 }
 
 #[derive(Clone, Serialize, Deserialize)]

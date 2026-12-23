@@ -1,0 +1,381 @@
+//! This computer and its hub: pairing with it, and sending it what changed.
+//!
+//! What is remembered of the hub, this computer's key among it, is in `hub.json` beside the
+//! database, for this user only.
+
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context};
+use nasdedup_core::compare::{compare, CompareOptions};
+use nasdedup_core::sync::{self, Hello, Reply, Say, Sent, Welcome};
+use nasdedup_core::{db, platform, Db, ScanMonitor};
+use nasdedup_link::{connect, pair, write_private, Channel, Code, DeviceKey, Secret, PORT};
+use serde::{Deserialize, Serialize};
+
+use crate::job::{Job, JobCtx, Notify};
+use crate::{lock, Controller, Failure, FailureKind};
+
+/// How long the hub may take to answer: it may be storing a large batch, or be asleep.
+const PATIENCE: Duration = Duration::from_secs(300);
+const REACH: Duration = Duration::from_secs(20);
+
+/// What the agent keeps about its hub.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Hub {
+    address: String,
+    public: Secret,
+    key: DeviceKey,
+}
+
+/// What an agent says of itself inside the pairing connection, and what it is given.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub machine_id: String,
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum PairAnswer {
+    Paired { public: Secret, key: DeviceKey },
+    Refused(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Join the hub at an address, with a code it issued.
+    Pair {
+        address: String,
+        code: String,
+    },
+    /// Send what changed, and sample the files the hub asks about.
+    Sync {
+        compare: bool,
+    },
+    /// Which hub this computer has.
+    Status,
+    /// Forget the hub. It keeps what it has until it is told to forget too.
+    Leave,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkStatus {
+    /// `None` when this computer has no hub.
+    pub address: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SyncReport {
+    pub address: String,
+    pub folders: u64,
+    pub entries: u64,
+    pub listings: u64,
+    /// Volumes the hub has from another computer, and which.
+    pub refused: Vec<(String, String)>,
+    /// Everything was sent, since the hub has a new index.
+    pub anew: bool,
+    /// Files that were sampled or read since the hub has some of the same size.
+    pub sampled: u64,
+}
+
+#[derive(Debug)]
+pub enum LinkEffect {
+    Paired(LinkStatus),
+    Synced(SyncReport),
+    Status(LinkStatus),
+    Left(LinkStatus),
+    Failed(Failure),
+}
+
+pub struct LinkController {
+    notify: Arc<dyn Notify>,
+    db: PathBuf,
+    version: String,
+    jobs: Vec<Job<(), LinkEffect>>,
+}
+
+impl LinkController {
+    pub fn new(notify: Arc<dyn Notify>, db: PathBuf, version: &str) -> Self {
+        LinkController {
+            notify,
+            db,
+            version: version.to_string(),
+            jobs: Vec::new(),
+        }
+    }
+}
+
+impl Controller for LinkController {
+    type Action = LinkAction;
+    type Effect = LinkEffect;
+
+    fn apply(&mut self, action: LinkAction) -> Vec<LinkEffect> {
+        if action == LinkAction::Cancel {
+            self.jobs.iter().for_each(Job::cancel);
+            return Vec::new();
+        }
+        let (db, version) = (self.db.clone(), self.version.clone());
+        self.jobs
+            .push(Job::start("link", Arc::clone(&self.notify), move |ctx| {
+                act(&db, &version, action, ctx)
+            }));
+        Vec::new()
+    }
+
+    fn tick(&mut self) -> Vec<LinkEffect> {
+        let mut effects = Vec::new();
+        self.jobs.retain(|job| match job.take_outcome() {
+            None => true,
+            Some(outcome) => {
+                effects.push(outcome.unwrap_or_else(LinkEffect::Failed));
+                false
+            }
+        });
+        effects
+    }
+}
+
+fn act(
+    db: &Path,
+    version: &str,
+    action: LinkAction,
+    ctx: &JobCtx<(), LinkEffect>,
+) -> Result<LinkEffect, Failure> {
+    let status = |hub: Option<Hub>| LinkStatus {
+        address: hub.map(|h| h.address),
+    };
+    Ok(match action {
+        LinkAction::Pair { address, code } => {
+            LinkEffect::Paired(status(Some(join(db, version, &address, &code)?)))
+        }
+        LinkAction::Sync { compare } => {
+            let _alone = lock(db)?;
+            LinkEffect::Synced(sync_now(db, version, compare, &|| ctx.cancelled())?)
+        }
+        LinkAction::Status | LinkAction::Cancel => LinkEffect::Status(status(hub_of(db)?)),
+        LinkAction::Leave => {
+            // The agent's own file, not one of the user's.
+            #[allow(clippy::disallowed_methods)]
+            match std::fs::remove_file(file(db)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Failure::from_io(&e, "forgetting the hub"))
+                }
+                _ => {}
+            }
+            if db.exists() {
+                sync::reset(&Db::open(db)?)?;
+            }
+            LinkEffect::Left(status(None))
+        }
+    })
+}
+
+fn file(db: &Path) -> PathBuf {
+    db.with_file_name("hub.json")
+}
+
+fn hub_of(db: &Path) -> Result<Option<Hub>, Failure> {
+    let path = file(db);
+    // The agent's own file, not one of the user's.
+    #[allow(clippy::disallowed_methods)]
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Failure::from_io(&e, &path.display().to_string())),
+    };
+    let hub = serde_json::from_slice(&text);
+    Ok(Some(hub.with_context(|| {
+        format!("{} is damaged; pair again", path.display())
+    })?))
+}
+
+/// On the hub: take the files of a computer that was shut out from the reports.
+pub fn forget(db: &Path, machine_id: &str) -> Result<(), Failure> {
+    Ok(sync::forget(&mut Db::open(db)?, machine_id)?)
+}
+
+/// Whether this computer has a hub to send its index to.
+pub fn has_hub(db: &Path) -> bool {
+    file(db).exists()
+}
+
+/// `nas.local` and `nas.local:8425` alike.
+fn with_port(address: &str) -> String {
+    let address = address.trim();
+    let has_port = match address.rsplit_once(':') {
+        // More than one colon is an IPv6 address, which has its port after a bracket.
+        Some((host, port)) => {
+            port.bytes().all(|b| b.is_ascii_digit())
+                && !port.is_empty()
+                && (!host.contains(':') || host.ends_with(']'))
+        }
+        None => false,
+    };
+    match has_port {
+        true => address.to_string(),
+        false if address.contains(':') && !address.starts_with('[') => {
+            format!("[{address}]:{PORT}")
+        }
+        false => format!("{address}:{PORT}"),
+    }
+}
+
+fn reach(address: &str) -> anyhow::Result<TcpStream> {
+    let places = address.to_socket_addrs();
+    let places = places.with_context(|| format!("there is no computer named {address}"))?;
+    let mut last = None;
+    for place in places {
+        match TcpStream::connect_timeout(&place, REACH) {
+            Ok(stream) => {
+                stream.set_read_timeout(Some(PATIENCE))?;
+                stream.set_write_timeout(Some(PATIENCE))?;
+                stream.set_nodelay(true)?;
+                return Ok(stream);
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    match last {
+        Some(e) => Err(e).with_context(|| format!("the hub at {address} cannot be reached")),
+        None => bail!("there is no computer named {address}"),
+    }
+}
+
+fn join(db: &Path, version: &str, address: &str, code: &str) -> Result<Hub, Failure> {
+    let bad = |text: String| Failure::new(FailureKind::BadRequest, text);
+    let code = Code::parse(code)
+        .ok_or_else(|| bad("that is not a code; it has 20 letters and digits".into()))?;
+    let address = with_port(address);
+    let index = Db::open(db)?;
+    let request = PairRequest {
+        machine_id: index.machine_id(version)?,
+        hostname: platform::hostname(),
+    };
+    let mut channel = pair(reach(&address)?, &code)?;
+    channel.send(&request)?;
+    let (public, key) = match channel.receive()? {
+        PairAnswer::Paired { public, key } => (public, key),
+        PairAnswer::Refused(why) => return Err(bad(format!("the hub refused: {why}"))),
+    };
+    let hub = Hub {
+        address,
+        public,
+        key,
+    };
+    let text = serde_json::to_vec_pretty(&hub).context("writing down the hub")?;
+    write_private(&file(db), &text).map_err(|e| Failure::from_io(&e, "writing down the hub"))?;
+    // Whatever another hub had is not what this one has.
+    sync::reset(&index)?;
+    Ok(hub)
+}
+
+/// Send what changed. The caller holds the database's lock.
+pub(crate) fn sync_now(
+    path: &Path,
+    version: &str,
+    and_compare: bool,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Result<SyncReport, Failure> {
+    let hub = hub_of(path)?.ok_or_else(|| {
+        let text = "this computer has no hub; pair it with one first (nasdedup hub pair)";
+        Failure::new(FailureKind::BadRequest, text.to_string())
+    })?;
+    let mut db = Db::open(path)?;
+    let (first, sizes) = once(&mut db, &hub, version, stopped)?;
+    let mut report = SyncReport {
+        address: hub.address.clone(),
+        folders: first.folders,
+        entries: first.entries,
+        listings: first.listings,
+        refused: first.refused,
+        anew: first.anew,
+        sampled: 0,
+    };
+    if and_compare && !sizes.is_empty() && !stopped() {
+        let options = CompareOptions {
+            low_priority: true,
+            ..CompareOptions::default()
+        };
+        let done = compare(&mut db, &options, &Until(stopped))?;
+        report.sampled = done.sampled + done.hashed;
+        if report.sampled > 0 && !stopped() {
+            let (more, _) = once(&mut db, &hub, version, stopped)?;
+            report.folders += more.folders;
+            report.entries += more.entries;
+        }
+    }
+    Ok(report)
+}
+
+struct Until<'a>(&'a (dyn Fn() -> bool + Sync));
+
+impl ScanMonitor for Until<'_> {
+    fn cancelled(&self) -> bool {
+        (self.0)()
+    }
+}
+
+/// One connection: everything that changed, and the sizes the hub asks about.
+fn once(
+    db: &mut Db,
+    hub: &Hub,
+    version: &str,
+    stopped: &dyn Fn() -> bool,
+) -> anyhow::Result<(Sent, Vec<u64>)> {
+    let mut channel = connect(reach(&hub.address)?, &hub.public, &hub.key)?;
+    channel.send(&Hello {
+        protocol: sync::PROTOCOL,
+        schema: db::SCHEMA_VERSION,
+        machine_id: db.machine_id(version)?,
+        hostname: platform::hostname(),
+        os: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        version: version.into(),
+    })?;
+    let (index, received) = match channel.receive()? {
+        Welcome::Ready { index, received } => (index, received),
+        Welcome::Refused(why) => bail!("the hub refused: {why}"),
+    };
+    let mut deliver = |batch| match ask(&mut channel, &Say::Batch(batch))? {
+        Reply::Done(done) => Ok(done),
+        Reply::Failed(why) => bail!("the hub could not store it: {why}"),
+        Reply::Wanted(_) => bail!("the hub answered something else"),
+    };
+    let sent = sync::send(db, &index, received, &mut deliver, stopped)?;
+    match ask(&mut channel, &Say::Finished)? {
+        Reply::Wanted(sizes) => {
+            sync::want(db, &sizes)?;
+            Ok((sent, sizes))
+        }
+        Reply::Failed(why) => bail!("the hub failed: {why}"),
+        Reply::Done(_) => bail!("the hub answered something else"),
+    }
+}
+
+fn ask(channel: &mut Channel<TcpStream>, say: &Say) -> anyhow::Result<Reply> {
+    channel.send(say)?;
+    channel.receive().context("the hub hung up")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_has_the_hubs_port_unless_it_names_one() {
+        let cases = [
+            ("nas.local", "nas.local:8425"),
+            (" nas:9000 ", "nas:9000"),
+            ("10.0.0.2", "10.0.0.2:8425"),
+            ("fe80::1", "[fe80::1]:8425"),
+            ("[fe80::1]", "[fe80::1]:8425"),
+            ("[fe80::1]:9", "[fe80::1]:9"),
+        ];
+        for (given, expected) in cases {
+            assert_eq!(with_port(given), expected);
+        }
+    }
+}

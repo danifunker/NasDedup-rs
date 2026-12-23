@@ -37,6 +37,7 @@ use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
 use crate::control::Control;
 use crate::job::{Job, JobCtx, Notify};
+use crate::link::{has_hub, sync_now};
 use crate::report;
 use crate::scan::{news, refresh, rules_of, scan_folder, shares, ScanRequest};
 use crate::table::format_size;
@@ -550,6 +551,7 @@ impl<'a> Service<'a> {
             }
         }
         self.siblings(changed);
+        self.sync();
         if self.stopped() {
             return Ok(false);
         }
@@ -563,13 +565,37 @@ impl<'a> Service<'a> {
     }
 
     fn siblings(&mut self, changed: bool) {
-        let dbs = self.req.scans.iter().chain(&self.req.shares).map(|s| &s.db);
-        let Some(db) = dbs.clone().next().filter(|db| db.exists()).cloned() else {
+        if !self.req.db.exists() {
             return;
-        };
+        }
         self.step("looking for siblings".into());
-        if let Err(f) = refresh(&db, changed, &|| self.stopped()) {
+        if let Err(f) = refresh(&self.req.db, changed, &|| self.stopped()) {
             self.trouble(format!("the siblings were not worked out: {}", f.message));
+        }
+    }
+
+    /// Send the hub what changed, if this computer has one.
+    fn sync(&mut self) {
+        if !has_hub(&self.req.db) || self.stopped() {
+            return;
+        }
+        self.step("sending the hub what changed".into());
+        let first = self.req.scans.iter().chain(&self.req.shares).next();
+        let version = first.map_or(String::new(), |s| s.agent_version.clone());
+        let ctx = self.ctx;
+        let samples = self.req.compare.is_some();
+        match sync_now(&self.req.db, &version, samples, &|| ctx.cancelled()) {
+            Ok(r) => {
+                self.say(format!(
+                    "sent the hub {} folders and what is in {} archives; {} files sampled for it",
+                    r.folders, r.listings, r.sampled
+                ));
+                for (volume, why) in r.refused {
+                    self.say(format!("volume {volume} was not sent: {why}"));
+                }
+            }
+            // It may be switched off; the next round sends the rest.
+            Err(f) => self.trouble(format!("the hub was not reached: {}", f.message)),
         }
     }
 

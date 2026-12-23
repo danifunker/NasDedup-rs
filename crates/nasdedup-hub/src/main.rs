@@ -5,9 +5,9 @@
 //! - **Its own files.** With `--shares` or `--scan`, `serve` scans the disks of the machine it
 //!   runs on every day, looks for copies and writes a report. It is the same
 //!   scanner every computer runs, with a database of its own (`NASDEDUP_DB`), so the
-//!   hub will take it in like any other machine's.
-//! - **Everybody else's.** Receiving the other computers' indexes: milestone 5 (docs/PLAN.md).
-//!   Not built yet; until then `serve` needs something to scan.
+//!   hub keeps it like any other machine's.
+//! - **Everybody else's.** With `--agents`, computers that were paired send their indexes, which
+//!   go into the same database (`agents`), so copies on two machines are found.
 //!
 //! With `--web` it shows the index in a browser, and starts, stops and plans its scans from
 //! there. The first visitor chooses the password, and nothing is scanned before that. The
@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use computers::Computers;
 use nasdedup_agent::cli::logging::GlobalFlags;
 use nasdedup_agent::cli::output::OutputFormat;
 use nasdedup_agent::cli::verbs::{compare, mark, service, show};
@@ -32,6 +33,8 @@ use nasdedup_controller::{Failure, FailureKind};
 use nasdedup_core::Db;
 use web::accounts::{Accounts, Sessions};
 
+mod agents;
+mod computers;
 mod front;
 mod web;
 
@@ -39,7 +42,7 @@ mod web;
 #[command(
     name = "nasdedup-hub",
     version = nasdedup_agent::cli::APP_VERSION,
-    about = "NasDedup hub: scans the NAS it runs on and shows the index in a browser; later the central index",
+    about = "NasDedup hub: scans the NAS it runs on, takes in the indexes of other computers and shows them in a browser",
     disable_help_subcommand = true,
     arg_required_else_help = true
 )]
@@ -54,9 +57,9 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Run the hub. With --shares or --scan it scans this machine's own files
-    /// every day and writes a report. Reads only. Receiving other computers'
-    /// indexes is not built yet.
-    Serve(ServeArgs),
+    /// every day and writes a report. With --agents it takes in the indexes of
+    /// other computers. Reads only.
+    Serve(Box<ServeArgs>),
 
     /// Read the index of this machine's own files: copies, past scans, errors.
     Show {
@@ -72,6 +75,10 @@ enum Command {
 
     /// Only show the index in a browser, and scan nothing. `serve --web` does both.
     Web(WebArgs),
+
+    /// Let a computer send its index here: prints a code for `nasdedup hub pair`, good once and for
+    /// half an hour. The web pages do the same under Computers.
+    Invite,
 
     /// Sign every browser out.
     SignOut,
@@ -121,6 +128,11 @@ struct ServeArgs {
     #[arg(long, value_name = "ADDRESS")]
     web: Option<SocketAddr>,
 
+    /// Take in the indexes of other computers at this address and port; 8425 is the one they try.
+    /// Encrypted, and only for computers that were paired with a code.
+    #[arg(long, value_name = "ADDRESS")]
+    agents: Option<SocketAddr>,
+
     #[command(flatten)]
     pages: PageArgs,
 }
@@ -157,6 +169,12 @@ struct NewPassword {
 }
 
 #[derive(serde::Serialize)]
+struct Invitation {
+    code: String,
+    seconds: i64,
+}
+
+#[derive(serde::Serialize)]
 struct Migrated {
     database: String,
     schema_version: u32,
@@ -164,16 +182,31 @@ struct Migrated {
 
 fn run(cli: Cli) -> Result<i32> {
     match cli.command {
-        Command::Serve(args) => serve(&cli.globals, args),
+        Command::Serve(args) => serve(&cli.globals, *args),
         Command::Show { cmd } => show::run(&cli.globals, cmd),
         Command::Compare(args) => compare::run(&cli.globals, args),
         Command::Mark(args) => mark::run(&cli.globals, args),
         Command::Web(args) => {
             let db = std::path::absolute(cli.globals.db_path())?;
-            show_pages(args.listen, args.pages, &db, None)?;
+            show_pages(args.listen, args.pages, &db, None, None)?;
             loop {
                 std::thread::park();
             }
+        }
+        Command::Invite => {
+            let code = computers(&cli.globals.db_path()).invite()?.to_string();
+            let seconds = computers::CODE_LASTS;
+            match cli.globals.format {
+                OutputFormat::Json => {
+                    output::emit_envelope(&Invitation { code, seconds }, exit::SUCCESS)?
+                }
+                OutputFormat::Text => {
+                    println!("code: {code}");
+                    println!("on the computer, within {} minutes:", seconds / 60);
+                    println!("  nasdedup hub pair <this hub's address> --code {code}");
+                }
+            }
+            Ok(exit::SUCCESS)
         }
         Command::SignOut => {
             let ended = sessions(&cli.globals.db_path()).end_all()?;
@@ -224,6 +257,10 @@ fn accounts(db: &Path) -> Accounts {
     Accounts::new(db.with_file_name("accounts.json"))
 }
 
+fn computers(db: &Path) -> Computers {
+    Computers::new(db.with_file_name("computers.json"))
+}
+
 fn sessions(db: &Path) -> Sessions {
     Sessions::new(db.with_file_name("sign-in"))
 }
@@ -234,6 +271,7 @@ fn show_pages(
     args: PageArgs,
     db: &Path,
     scans: Option<(Arc<Control>, nasdedup_controller::service::TimeOfDay)>,
+    agents: Option<(Arc<Computers>, u16)>,
 ) -> Result<()> {
     let nas_name = args.nas_name.or_else(|| {
         let given = std::fs::read_to_string(HOST_NAME).ok()?;
@@ -259,6 +297,7 @@ fn show_pages(
         nas_name,
         version: nasdedup_agent::cli::APP_VERSION,
         scans,
+        agents,
     });
     front::start(listener, Arc::new(pages))?;
     println!("the web pages are at {url}");
@@ -286,9 +325,10 @@ fn reset_password(globals: &GlobalFlags, stdin: bool) -> Result<i32> {
 }
 
 fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
-    let mut nothing = (args.shares.is_empty() && args.scan.is_empty()).then(|| {
-        "receiving other computers' indexes is not built yet, so there is nothing to \
-         do; name this machine's own files with --shares or --scan"
+    let own_files = !args.shares.is_empty() || !args.scan.is_empty();
+    let mut nothing = (!own_files && args.agents.is_none()).then(|| {
+        "there is nothing to do; name this machine's own files with --shares or --scan, or take \
+         in other computers with --agents"
             .to_string()
     });
     for folder in &args.shares {
@@ -304,6 +344,17 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         )));
     }
     let db = std::path::absolute(globals.db_path())?;
+    let mut agents = None;
+    if let Some(at) = args.agents {
+        let listener = TcpListener::bind(at).with_context(|| format!("listening on {at}"))?;
+        let at = listener.local_addr()?;
+        let known = Arc::new(computers(&db));
+        // Made now, so that the web pages and the first computer find it.
+        Db::open(&db)?;
+        agents::start(listener, db.clone(), Arc::clone(&known));
+        println!("other computers can connect at port {}", at.port());
+        agents = Some((known, at.port()));
+    }
     let own = db.parent().map(Path::to_path_buf);
     let what = service::What {
         paths: args.scan,
@@ -316,8 +367,13 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         let orders = Control::new(db.clone()).hold_until(move || password.any());
         let orders = Arc::new(orders);
         let scans = Some((Arc::clone(&orders), args.schedule.at));
-        show_pages(listen, args.pages, &db, scans)?;
+        show_pages(listen, args.pages, &db, scans.filter(|_| own_files), agents)?;
         control = Some(orders);
+    }
+    if !own_files {
+        loop {
+            std::thread::park();
+        }
     }
     service::run_schedule(globals, what, args.schedule, false, control)
 }

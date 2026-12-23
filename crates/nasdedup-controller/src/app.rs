@@ -26,8 +26,8 @@ use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
     DuplicateReport, ErrorRow, ExtractedRow, FlagRow, ItemKind, Mark, Notify, PathNaming,
     PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow,
-    SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify, VolumeFigures,
-    VolumeState, VolumeStatus,
+    SenderRow, SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify,
+    VolumeFigures, VolumeState, VolumeStatus,
 };
 
 /// How many past scans the app lists.
@@ -267,6 +267,7 @@ struct Data {
     reference: ReferenceReport,
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
+    computers: Vec<SenderRow>,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -396,6 +397,11 @@ impl AppController {
     /// Read the index again.
     pub fn refresh(&mut self) {
         self.reload();
+    }
+
+    /// The other computers whose files are in the index.
+    pub fn computers(&self) -> &[SenderRow] {
+        &self.data.computers
     }
 
     /// The folder being scanned now, by whichever program.
@@ -643,26 +649,43 @@ impl AppController {
 
     /// A stored path as the user knows it.
     fn path(&self, volume: &str, path: &str) -> String {
-        paths::named(&self.naming, self.volume(volume), path).unwrap_or_else(|| native(path))
+        let v = self.volume(volume);
+        let there = v.filter(|v| v.computer.is_some());
+        there
+            .and_then(|v| paths::elsewhere(v, path))
+            .or_else(|| paths::named(&self.naming, v, path))
+            .unwrap_or_else(|| native(path))
     }
 
     /// The same, and which volume it is on where the path does not say so itself.
     fn place(&self, volume: &str, path: &str) -> String {
-        paths::named(&self.naming, self.volume(volume), path)
+        let v = self.volume(volume);
+        if let Some((v, computer)) = v.and_then(|v| Some((v, v.computer.as_ref()?))) {
+            if let Some(whole) = paths::elsewhere(v, path) {
+                return format!("{whole} on {computer}");
+            }
+        }
+        paths::named(&self.naming, v, path)
             .unwrap_or_else(|| format!("{} ({})", native(path), self.volume_name(volume)))
     }
 
-    /// What to call a volume in a table: its label, else where it is, else its ID.
+    /// What to call a volume in a table: its label, else where it is, else its ID, and the
+    /// computer it is on if that is another one.
     fn volume_name(&self, id: &str) -> String {
-        let v = self.volume(id);
-        v.and_then(|v| {
-            v.label.clone().or_else(|| {
-                let mount = v.mount_point.as_deref()?;
-                // Not the one share that was scanned last.
-                Some(native(paths::nas_volume(mount).unwrap_or(mount)))
-            })
-        })
-        .unwrap_or_else(|| id.to_string())
+        let Some(v) = self.volume(id) else {
+            return id.to_string();
+        };
+        let mount = v.mount_point.as_deref();
+        let name = v.label.clone().or_else(|| match &v.computer {
+            Some(_) => mount.map(paths::drive),
+            // Not the one share that was scanned last.
+            None => mount.map(|m| native(paths::nas_volume(m).unwrap_or(m))),
+        });
+        let name = name.unwrap_or_else(|| id.to_string());
+        match &v.computer {
+            Some(computer) => format!("{name} on {computer}"),
+            None => name,
+        }
     }
 
     fn table(&self) -> Table {
@@ -1112,6 +1135,7 @@ impl AppController {
         self.ask(ShowAction::Usage);
         self.ask(ShowAction::Flags);
         self.ask(ShowAction::Extracted);
+        self.ask(ShowAction::Computers);
         self.ask(ShowAction::Siblings {
             limit: DUPLICATES_SHOWN,
         });
@@ -1363,6 +1387,7 @@ impl AppController {
             ShowEffect::Reference(report) => self.data.reference = report,
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
             ShowEffect::Siblings(report) => self.data.siblings = report,
+            ShowEffect::Computers(rows) => self.data.computers = rows,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
             ShowEffect::Rules(_)

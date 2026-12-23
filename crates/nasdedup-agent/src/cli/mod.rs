@@ -61,6 +61,13 @@ pub enum Command {
     /// a background service runs. Reads only.
     Service(verbs::service::ServiceArgs),
 
+    /// Join the hub on your NAS, and send it this computer's index, so that copies on two computers
+    /// are found.
+    Hub {
+        #[command(subcommand)]
+        cmd: verbs::hub::HubCommand,
+    },
+
     /// Read the agent's database: past scans, the paths a scan could not read,
     /// the volumes it knows, and the scan rules in force.
     Show {
@@ -76,6 +83,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Compare(args) => verbs::compare::run(&cli.globals, args),
         Command::Mark(args) => verbs::mark::run(&cli.globals, args),
         Command::Service(args) => verbs::service::run(&cli.globals, args),
+        Command::Hub { cmd } => verbs::hub::run(&cli.globals, cmd),
         Command::Show { cmd } => verbs::show::run(&cli.globals, cmd),
     }
 }

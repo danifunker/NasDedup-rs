@@ -160,18 +160,20 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Brief acceptance checks**
 
-- [ ] Agent keeps scanning with the hub down, then syncs; a repeated sync batch changes nothing.
+- [x] Agent keeps scanning with the hub down, then syncs; a repeated sync batch changes nothing. *(`sync::what_changed_is_sent_and_sending_again_changes_nothing`)*
 
 **Milestone checks**
 
-- [ ] `nasdedup-hub serve`: axum, central SQLite in WAL mode with one writer task; the hub's copy of each key carries the agent ID.
-- [ ] Sync batches keyed by agent ID, scan ID and sequence number, zstd-compressed JSON or MessagePack, inside the secure channel; the hub acknowledges the highest sequence stored; a schema mismatch is refused.
-- [ ] **Pairing (D2):** the hub has a permanent identity that agents remember; an agent pairs inside the encrypted key-free handshake, is approved with a code issued on the hub, and is issued its own key. The key is stored with owner-only permissions and never printed.
-- [ ] Later connections prove the agent's key; a connection without a known key gets nothing but the pairing exchange. An agent can be revoked on the hub, and paired again.
+- [x] `nasdedup-hub serve --agents`: takes agents on threads of its own (no axum: a handful of computers), into the same SQLite database the hub's own scans fill, so every report covers all machines. Each batch is one transaction. *(`hub/src/agents.rs`, `core/src/sync/`)*
+- [x] Sync batches are numbered per agent, zstd-compressed JSON inside the secure channel, and confirmed one by one; a schema mismatch is refused. *(Changed from the brief: a folder's present state is sent and not its history, so there is no scan ID in the key and sending twice is harmless. The hub makes its own history from what differs)*
+- [x] **Pairing (D2):** the hub has a permanent identity that agents remember; an agent pairs with a one-time code issued on the hub, which is the key of the handshake itself, and is issued its own key. The key is stored with owner-only permissions and never printed. *(`nasdedup-link`; `hub/tests/computers.rs`)*
+- [x] Later connections prove the agent's key; a connection without a known key gets nothing but the pairing exchange. An agent can be revoked on the hub, and paired again. *(`a_wrong_code_key_or_hub_gets_nowhere`, `a_computer_is_paired_sends_its_index_and_is_shut_out_again`)*
 - [ ] The hub's signing key exists and its public half is given to the agent at pairing (used from phase 3).
-- [ ] No connection carries index data in the clear; a test captures a sync and finds no path or hash in it.
+- [x] No connection carries index data in the clear; a test captures a sync and finds no path or hash in it. *(`a_paired_agent_talks_to_its_hub_and_nobody_can_listen`)*
 - [ ] **Roles (D3):** every node runs the agent; `nasdedup-hub` is optional on any node. An agent is configured with one hub address, and works with none.
-- [ ] Hub and agent run together on one development machine against localhost, with no container.
+- [x] Hub and agent run together on one development machine against localhost, with no container. *(`hub/tests/computers.rs`, and by hand on Windows with NASTest)*
+- [x] Copies are found between any two machines, also when the hub has none: it asks both for samples of files of one size. *(`copies_on_two_machines_are_found`, `copies_on_two_computers_are_found_when_the_hub_has_none`)*
+- [ ] A real PC syncs with the hub on the NAS; then a Mac, and a Linux PC.
 - [ ] A second NAS joins as an agent only, from the same image with the hub switched off.
 - [ ] The agent on a hub node scans its shares mounted read-only, excluding the hub's data folder.
 - [x] The hub scans the machine it runs on, as an option: `nasdedup-hub serve --shares DIR` scans every folder in it, listed anew each time and without those given to `--exclude`, compares and writes a report every day; one round at a time, however long it takes; missed and cut-off rounds are made up for. It uses the agent's code and a database of its own, which the hub takes in like any other machine's once it can. Other computers use `nasdedup service`. *(`controller/src/service.rs`, `hub/tests/serve.rs`. The command in `docker/compose.yml` ran on Ubuntu 24.04 with a read-only system, read-only shares, no network and two capabilities. Not run in Docker or on the NAS)*

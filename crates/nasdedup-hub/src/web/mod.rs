@@ -27,6 +27,7 @@ pub mod accounts;
 pub mod http;
 mod page;
 
+use crate::computers::Computers;
 use accounts::{Accounts, Sessions, SignIn};
 use http::{Answer, Ask};
 
@@ -52,6 +53,8 @@ pub struct Options {
     pub version: &'static str,
     /// The scans of this same program, and the time the command line gave for them.
     pub scans: Option<(Arc<Control>, TimeOfDay)>,
+    /// The other computers that may send their index, and the port they do it at.
+    pub agents: Option<(Arc<Computers>, u16)>,
 }
 
 struct Console {
@@ -192,6 +195,7 @@ impl Web {
             }
             (true, "/paths", true) => choose_paths(ask),
             (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
+            (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
             (true, _, _) => message(404, "There is no such page."),
             // Before anything else, whoever comes first chooses the password.
             (false, "/setup", _) if !accounts.any() => Answer::page(200, page::set_up(None)),
@@ -296,6 +300,31 @@ impl Web {
         Answer::go_to("/scan")
     }
 
+    /// Let a computer in, or shut one out.
+    fn computers(&self, ask: &Ask, path: &str) -> Answer {
+        let Some((computers, _)) = &self.options.agents else {
+            return message(404, "This program takes in no other computers.");
+        };
+        let done = match path {
+            "/computers/invite" => computers.invite().map(drop),
+            "/computers/remove" => {
+                let id = page::query_value(&ask.body, "of").unwrap_or_default();
+                let forget = || nasdedup_controller::link::forget(&self.options.db, &id);
+                computers.remove(&id).and_then(|there| match there {
+                    true => forget().map_err(|f| anyhow::anyhow!(f.message)),
+                    false => Ok(()),
+                })
+            }
+            _ => return message(404, "There is no such page."),
+        };
+        if let Err(e) = done {
+            log::error!("changing the computers failed: {e:#}");
+            return message(500, "That did not work. The log says why.");
+        }
+        lock(&self.console).app.refresh();
+        Answer::go_to("/computers")
+    }
+
     fn show(&self, ask: &Ask, path: &str, query: &str) -> Answer {
         let mut console = lock(&self.console);
         let scans = self.options.scans.as_ref();
@@ -324,6 +353,7 @@ impl Web {
             scanning: doing.or_else(|| console.app.scanning().map(|f| format!("scanning {f}"))),
             loading: console.app.loading(),
             scans: self.options.scans.is_some(),
+            agents: self.options.agents.is_some(),
         };
         if path == "/" {
             return Answer::page(200, page::overview(&frame, &console.app.overview()));
@@ -331,6 +361,30 @@ impl Web {
         if let (Some((control, given)), true) = (&self.options.scans, path == "/scan") {
             drop(console);
             return Answer::page(200, page::scan(&frame, control, *given));
+        }
+        if let (Some((computers, port)), true) = (&self.options.agents, path == "/computers") {
+            let known = console.app.computers().to_vec();
+            drop(console);
+            let state = computers.all().and_then(|all| Ok((all, computers.code()?)));
+            return match state {
+                Ok((all, code)) => {
+                    let reached = ask.header("Host").map_or("nas", host_name);
+                    let name = self.options.nas_name.as_deref().unwrap_or(reached);
+                    let address = match *port {
+                        nasdedup_link::PORT => name.to_string(),
+                        port => format!("{name}:{port}"),
+                    };
+                    let code = code.map(|(code, left)| (code.to_string(), left));
+                    Answer::page(200, page::computers(&frame, &all, &known, code, &address))
+                }
+                Err(e) => {
+                    log::error!("the computers could not be read: {e:#}");
+                    message(
+                        500,
+                        "The list of computers could not be read. The log says why.",
+                    )
+                }
+            };
         }
         if path == "/duplicates/places" {
             let key = page::query_value(query, "of").unwrap_or_default();

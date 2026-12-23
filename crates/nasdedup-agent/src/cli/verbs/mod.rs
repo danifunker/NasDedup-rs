@@ -3,6 +3,7 @@
 //! below it.
 
 pub mod compare;
+pub mod hub;
 pub mod mark;
 pub mod scan;
 pub mod service;

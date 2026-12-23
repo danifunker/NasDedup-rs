@@ -25,6 +25,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (6, include_str!("../migrations/0006_dates.sql")),
     (7, include_str!("../migrations/0007_results.sql")),
+    (8, include_str!("../migrations/0008_sync.sql")),
 ];
 
 /// The schema version this binary reads and writes.
@@ -76,7 +77,11 @@ impl Db {
             .pragma_update(Some("temp"), "cache_size", -(128 << 10))?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
+        // The hub takes in other machines while it scans its own files. A transaction that began by
+        // reading could then fail at its first write; one that asks to write at once waits.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        conn.busy_timeout(Duration::from_secs(60))?;
         let mut db = Db { conn };
         db.migrate()?;
         Ok(db)

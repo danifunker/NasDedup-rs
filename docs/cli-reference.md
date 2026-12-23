@@ -72,6 +72,35 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--full-speed` | Compete with other programs for the CPU and the disk |
 | `--once` | Do one round now and end |
 
+## `nasdedup hub`
+
+Join the hub on your NAS, and send it this computer's index, so that copies on two computers are found
+
+### `nasdedup hub pair`
+
+Join a hub, such as the one on your NAS. Get a code there first: "Add a computer" on its web pages, or `nasdedup-hub invite`. From then on `hub sync` sends this computer's index to it, and `service` does so after every round
+
+| Argument | Description |
+| --- | --- |
+| `<ADDRESS>` | The hub's name or address, such as nas.local, with :PORT if it is not 8425 Required. |
+| `--code <CODE>` | The code. Dashes and small letters do not matter Required. |
+
+### `nasdedup hub sync`
+
+Send the hub what changed since the last time: names, sizes, dates, owners and checksums, never what is in a file. Then read small samples of the files the hub has some of the same size of, so that copies on two computers are found. Network drives are left out; the computer they are on sends its own
+
+| Argument | Description |
+| --- | --- |
+| `--no-compare` | Read no samples |
+
+### `nasdedup hub status`
+
+Say which hub this computer has
+
+### `nasdedup hub leave`
+
+Forget the hub. What it has of this computer stays there until it is removed there too
+
 ## `nasdedup show`
 
 Read the agent's database: past scans, the paths a scan could not read, the volumes it knows, and the scan rules in force
@@ -141,6 +170,10 @@ List the archives, disk images and folders that hold mostly the same files as an
 | Argument | Description |
 | --- | --- |
 | `--limit <N>` | Show at most this many, up to 1000 |
+
+### `nasdedup show computers`
+
+On a hub: list the computers that send their index here, and when they last did
 
 ### `nasdedup show contents`
 

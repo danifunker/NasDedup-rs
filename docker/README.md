@@ -39,6 +39,23 @@ Paths can be shown as you would type them on the NAS itself, on Windows, a Mac o
 
 Nothing on them changes your files. They speak plain HTTP, so what crosses your network can be read there: do not forward the port to the internet. Away from home, use a VPN. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add its address to the command: `--url=https://nas.example`.
 
+## Your other computers
+
+Each computer scans its own files and sends the hub what it found: names, sizes, dates and checksums, never what is in a file. Copies on two computers are then found, also when the NAS has none.
+
+1. On the web pages, open **Computers** and press **Make a code**. (Or run `nasdedup-hub invite` in the container.)
+2. On the computer, scan a folder, pair, and send:
+
+   ```
+   nasdedup scan --path C:\Users\you\Pictures
+   nasdedup hub pair nas.local --code XXXX-XXXX-XXXX-XXXX-XXXX
+   nasdedup hub sync
+   ```
+
+3. From then on `nasdedup hub sync` sends only what changed. `nasdedup service` does it after every round.
+
+The connection is encrypted and uses port 8425. **Remove** on the same page shuts a computer out and takes its files out of the pages. Network drives are not sent: the NAS lists its own files.
+
 ## Update it
 
 Every change on the main branch that passes the tests becomes a new `latest` image. In Portainer: the stack, **Editor**, **Update the stack**, with **Re-pull image** on. Or on the NAS:

@@ -1,4 +1,4 @@
-//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|siblings|contents|rules|version}` - read-only views of the agent's database.
+//! `nasdedup show {scans|errors|volumes|space|usage|flags|duplicates|reference|extracted|siblings|computers|contents|rules|version}` - read-only views of the agent's database.
 
 use std::path::PathBuf;
 
@@ -7,8 +7,8 @@ use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SiblingReport,
-    Side, SpaceReport, Standing, UsageRow, VolumeStatus,
+    ExtractedRow, FlagRow, ItemKind, ReferenceQuery, ReferenceReport, Role, ScanRow, SenderRow,
+    SiblingReport, Side, SpaceReport, Standing, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -83,6 +83,8 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// On a hub: list the computers that send their index here, and when they last did.
+    Computers,
     /// List what is inside an archive, inner archives included. Without FILE,
     /// list every archive that has been opened, those listed only in part first.
     Contents {
@@ -112,6 +114,7 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         }
         ShowCommand::Extracted => ShowAction::Extracted,
         ShowCommand::Siblings { limit } => ShowAction::Siblings { limit },
+        ShowCommand::Computers => ShowAction::Computers,
         ShowCommand::Contents { file: None } => ShowAction::Containers,
         ShowCommand::Contents { file: Some(file) } => ShowAction::Contents { file },
         ShowCommand::Rules => ShowAction::Rules,
@@ -142,6 +145,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Extracted(rows) => print_extracted(&rows),
         ShowEffect::Siblings(r) if json => emit_envelope(&r, exit::SUCCESS)?,
         ShowEffect::Siblings(r) => print_siblings(&r),
+        ShowEffect::Computers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
+        ShowEffect::Computers(rows) => print_computers(&rows),
         ShowEffect::Containers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Containers(rows) => print_containers(&rows),
         ShowEffect::Contents(c) if json => emit_envelope(&c, exit::SUCCESS)?,
@@ -520,6 +525,22 @@ fn print_siblings(report: &SiblingReport) {
     let shown = report.rows.len() as u64;
     if report.total > shown {
         println!("{} more are not shown", report.total - shown);
+    }
+}
+
+fn print_computers(rows: &[SenderRow]) {
+    if rows.is_empty() {
+        println!("No other computer sends its index here.");
+    }
+    for c in rows {
+        println!(
+            "{:<24} {:<8} {} files, {}, last synced {}",
+            c.hostname,
+            c.os,
+            c.files,
+            format_size(c.bytes),
+            local_time_at(c.last_sync)
+        );
     }
 }
 

@@ -66,6 +66,10 @@ grep -q "homes/dani/film.mkv" <<< "$found"
 if grep -E "Time Machine|@docker|@eaDir" <<< "$found"; then exit 1; fi
 sudo test -s /volume1/docker/nasdedup-hub/data/report/report.html
 
+say "other computers can be let in"
+grep -q "other computers can connect at port 8425" <<< "$log"
+docker exec $name nasdedup-hub invite | grep -qE "^code: ([A-Z2-9]{4}-){4}[A-Z2-9]{4}$"
+
 say "it cannot write to the shares, and changed nothing"
 if docker exec $name touch /volume1/Media/x; then exit 1; fi
 [ "$before" = "$(state)" ]

@@ -23,10 +23,14 @@ services:
       # is scanned before that. When a reverse proxy with a certificate is in front of
       # them, add its address: - --url=https://nas.example
       - --web=0.0.0.0:8421
+      # Take in the indexes of your other computers. Encrypted, and only for those you let in on
+      # the Computers page. Without this line there is no such page.
+      - --agents=0.0.0.0:8426
 
     ports:
       # Plain HTTP: fine at home or through a VPN, but never forward this port to the internet.
       - "8421:8421"
+      - "8426:8426"
 
     volumes:
       # Only this folder; the container sees nothing else of the NAS.

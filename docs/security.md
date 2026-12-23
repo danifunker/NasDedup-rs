@@ -71,7 +71,10 @@ Cost: one process boundary per container file, and the handle-passing code is pe
 ## Between machines (milestone 5)
 
 - Agents connect out to the hub. The hub never connects to an agent and holds no credential for any machine.
-- Pairing: an agent pairs inside an encrypted Noise handshake and is accepted only with a code issued on the hub. It gets its own key; a lost machine is revoked alone.
+- **Pairing.** The hub issues a code of 100 random bits, good once and for half an hour. It is the key of the handshake (Noise `NNpsk0`), so without it nobody can pose as the hub, join it, or learn anything by listening. The agent gets the hub's public key and a key of its own; a lost machine is revoked alone.
+- **Later connections** (Noise `NKpsk0`) prove both sides and have fresh session keys. The agent's key is in `hub.json` beside its database, the hub's private key and those of the agents in `computers.json`, each for its own account only (on Windows, the user's own folder).
+- A paired computer can only change what the index has of its own volumes. A volume belongs to the first machine that sent it.
+- The hub takes these connections itself and not in the part that is shut in: before the handshake is done, a stranger reaches some hundred lines of safe Rust and the `snow` crate. At most 16 at once, each with 15 seconds to prove itself.
 - An agent sends metadata and hashes. File contents never leave the machine that holds them.
 - A compromised hub can read the index. It cannot read file contents, and it cannot delete anything without the signing key and a plan the agent validates against its own disk.
 

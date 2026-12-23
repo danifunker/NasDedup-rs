@@ -1,0 +1,321 @@
+//! One machine's index in another's (docs/PLAN.md milestone 5), without a network between them.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
+
+use nasdedup_core::compare::{compare, CompareOptions};
+use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
+use nasdedup_core::sync::{
+    abandon, forget, send, senders, take, want, wanted, welcome, Batch, Hello, Sent, Welcome,
+    PROTOCOL,
+};
+use nasdedup_core::{db, run_scan, Db, Rules, ScanMonitor, ScanOptions};
+
+struct Never;
+impl ScanMonitor for Never {}
+
+/// A computer with files and an index of them.
+struct Machine {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    db: Db,
+    volume: String,
+}
+
+impl Machine {
+    fn new(name: &str) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = nasdedup_core::platform::canonical(tmp.path())
+            .unwrap()
+            .join(name);
+        fs::create_dir(&root).unwrap();
+        Machine {
+            _tmp: tmp,
+            root,
+            db: Db::open_in_memory().unwrap(),
+            volume: format!("test:{name}"),
+        }
+    }
+
+    fn write(&self, name: &str, data: &[u8]) {
+        let path = self.root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    fn scan(&mut self, level: u8) {
+        let mut opts = ScanOptions::new(&self.root, Rules::uniform(level));
+        opts.volume_id = Some(self.volume.clone());
+        assert!(run_scan(&mut self.db, &opts).unwrap().completed);
+    }
+
+    fn compare(&mut self) -> u64 {
+        let done = compare(&mut self.db, &CompareOptions::default(), &Never).unwrap();
+        done.sampled + done.hashed
+    }
+
+    fn hello(&self) -> Hello {
+        Hello {
+            protocol: PROTOCOL,
+            schema: db::SCHEMA_VERSION,
+            machine_id: self.db.machine_id("test").unwrap(),
+            hostname: self.volume.clone(),
+            os: "test".into(),
+            arch: "test".into(),
+            version: "0".into(),
+        }
+    }
+
+    /// Sync into `hub`, and remember the batches in `carried`.
+    fn sync(&mut self, hub: &mut Db, carried: &RefCell<Vec<Batch>>) -> Sent {
+        let hello = self.hello();
+        let Welcome::Ready { index, received } = welcome(hub, &hello).unwrap() else {
+            panic!("refused");
+        };
+        let hub = RefCell::new(hub);
+        let mut deliver = |batch: Batch| {
+            let done = take(&mut hub.borrow_mut(), &hello.machine_id, &batch);
+            carried.borrow_mut().push(batch);
+            done
+        };
+        send(&mut self.db, &index, received, &mut deliver, &|| false).unwrap()
+    }
+}
+
+/// Everything in a table, as text.
+fn dump(db: &Db, sql: &str) -> Vec<String> {
+    let mut stmt = db.conn.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    let rows = stmt.query_map([], |r| {
+        let cell = |i| format!("{:?}", r.get_ref(i).unwrap());
+        Ok((0..columns).map(cell).collect::<Vec<_>>().join("|"))
+    });
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+const LIVE: &str = "SELECT d.path, e.name, e.kind, e.size, e.content_hash, e.mtime_ns, e.incomplete
+     FROM entries e JOIN dirs d ON d.dir_id = e.dir_id
+     WHERE e.deleted_in_scan IS NULL AND e.volume_id LIKE 'test:pc' ORDER BY 1, 2";
+const ALL: &str = "SELECT * FROM entries ORDER BY entry_id";
+
+fn none() -> RefCell<Vec<Batch>> {
+    RefCell::new(Vec::new())
+}
+
+// Acceptance: "Agent keeps scanning with the hub down, then syncs; a repeated sync batch changes
+// nothing."
+#[test]
+fn what_changed_is_sent_and_sending_again_changes_nothing() {
+    let (mut pc, mut hub) = (Machine::new("pc"), Db::open_in_memory().unwrap());
+    pc.write("a.txt", b"alpha");
+    pc.write("sub/b.txt", b"beta");
+    pc.write("sub/deep/c.txt", b"gamma");
+    pc.write("gone/d.txt", b"delta");
+    pc.scan(2);
+    let carried = none();
+    let first = pc.sync(&mut hub, &carried);
+    assert!(first.folders >= 4 && !first.anew, "{first:?}");
+    assert_eq!(dump(&hub, LIVE), dump(&pc.db, LIVE));
+
+    let before = dump(&hub, ALL);
+    assert_eq!(pc.sync(&mut hub, &none()), Sent::default());
+    // The last batch once more, as after an answer that got lost.
+    let id = pc.hello().machine_id;
+    let last = carried.borrow().last().unwrap().clone();
+    take(&mut hub, &id, &last).unwrap();
+    assert_eq!(dump(&hub, ALL), before);
+
+    // Two scans while the hub was away, and one sync.
+    pc.write("a.txt", b"alpha changed");
+    pc.scan(2);
+    fs::remove_dir_all(pc.root.join("gone")).unwrap();
+    pc.write("sub/new.txt", b"new");
+    pc.scan(2);
+    let second = pc.sync(&mut hub, &none());
+    assert!(second.folders < first.folders + 1, "{second:?}");
+    assert_eq!(dump(&hub, LIVE), dump(&pc.db, LIVE));
+    let ended = "SELECT name, end_reason FROM entries WHERE deleted_in_scan IS NOT NULL ORDER BY 1";
+    let ended = dump(&hub, ended).join(" ");
+    for what in ["a.txt", "changed", "d.txt", "deleted"] {
+        let bytes = format!("{:?}", what.as_bytes());
+        assert!(ended.contains(&bytes), "{what}: {ended}");
+    }
+}
+
+// Copies on the PC and on the hub's own disk are found, with no more than names and sizes first.
+#[test]
+fn copies_on_two_machines_are_found() {
+    let (mut pc, mut nas) = (Machine::new("pc"), Machine::new("nas"));
+    let film: Vec<u8> = (0..900_000u32)
+        .map(|n| (n.wrapping_mul(n) >> 7) as u8)
+        .collect();
+    let mut other = film.clone();
+    other[450_000] ^= 1;
+    pc.write("films/holiday.mkv", &film);
+    pc.write("films/other.mkv", &other[..800_000]);
+    nas.write("Media/Holiday 2019.mkv", &film);
+    nas.write("Media/unlike.mkv", &vec![1; 800_000]);
+    // The PC read everything, the NAS only names and sizes.
+    pc.scan(2);
+    nas.scan(1);
+    let id = pc.hello().machine_id;
+    pc.sync(&mut nas.db, &none());
+    let sizes = wanted(&nas.db, &id).unwrap();
+    assert_eq!(sizes, [900_000, 800_000]);
+    want(&mut pc.db, &sizes).unwrap();
+    assert_eq!(pc.compare(), 2);
+    assert_eq!(pc.sync(&mut nas.db, &none()).folders, 1);
+    assert!(wanted(&nas.db, &id).unwrap().is_empty());
+    // The hub samples its own, and cannot reach the PC's.
+    nas.compare();
+    let query = DuplicateQuery {
+        limit: 10,
+        reference_only: false,
+    };
+    let found = duplicates(&nas.db, &query).unwrap();
+    assert_eq!(found.items.len(), 1, "{found:?}");
+    let places: Vec<&str> = found.items[0].paths.iter().map(|p| &*p.volume_id).collect();
+    assert_eq!(places.len(), 2);
+    assert!(places.contains(&"test:pc") && places.contains(&"test:nas"));
+    assert!(!found.items[0].confirmed);
+}
+
+#[test]
+fn a_new_hub_gets_everything_and_a_cut_off_sync_is_made_up_for() {
+    let (mut pc, mut hub) = (Machine::new("pc"), Db::open_in_memory().unwrap());
+    for n in 0..30 {
+        pc.write(&format!("d{n}/a.txt"), format!("{n}").as_bytes());
+    }
+    pc.scan(2);
+    let hello = pc.hello();
+    let Welcome::Ready { index, received } = welcome(&hub, &hello).unwrap() else {
+        panic!("refused");
+    };
+    // The volume is begun, and then the line is cut.
+    let mut first = true;
+    let mut deliver = |batch: Batch| {
+        anyhow::ensure!(std::mem::take(&mut first), "cut off");
+        take(&mut hub, &hello.machine_id, &batch)
+    };
+    assert!(send(&mut pc.db, &index, received, &mut deliver, &|| false).is_err());
+    abandon(&hub, &hello.machine_id).unwrap();
+    pc.sync(&mut hub, &none());
+    assert_eq!(dump(&hub, LIVE), dump(&pc.db, LIVE));
+    let open = "SELECT 1 FROM entries e JOIN scans s ON s.scan_id = e.last_scan
+                WHERE e.deleted_in_scan IS NULL AND s.completed = 0";
+    assert!(dump(&hub, open).is_empty());
+
+    let mut other = Db::open_in_memory().unwrap();
+    assert!(pc.sync(&mut other, &none()).anew);
+    assert_eq!(dump(&other, LIVE), dump(&pc.db, LIVE));
+}
+
+#[test]
+fn a_volume_belongs_to_one_machine_and_can_be_let_go() {
+    let (mut pc, mut mac) = (Machine::new("pc"), Machine::new("mac"));
+    let mut hub = Db::open_in_memory().unwrap();
+    mac.volume = pc.volume.clone();
+    pc.write("a.txt", b"alpha");
+    mac.write("b.txt", b"beta");
+    pc.scan(2);
+    mac.scan(2);
+    pc.sync(&mut hub, &none());
+    let before = dump(&hub, LIVE);
+    let sent = mac.sync(&mut hub, &none());
+    assert_eq!(sent.refused.len(), 1);
+    assert_eq!(dump(&hub, LIVE), before);
+    // One that sends folders of a volume it did not begin is broken, or worse.
+    let id = mac.hello().machine_id;
+    let folder = nasdedup_core::sync::FolderState {
+        volume_id: pc.volume.clone(),
+        path: String::new(),
+        sync_provider: None,
+        entries: Vec::new(),
+    };
+    let number = senders(&hub)
+        .unwrap()
+        .iter()
+        .filter(|s| s.machine_id == id)
+        .count() as u64;
+    for number in number..number + 3 {
+        let parts = vec![nasdedup_core::sync::Part::Folder(folder.clone())];
+        let _ = take(&mut hub, &id, &Batch { number, parts });
+    }
+    assert_eq!(dump(&hub, LIVE), before);
+
+    let first = pc.hello().machine_id;
+    forget(&mut hub, &first).unwrap();
+    assert!(dump(&hub, LIVE).is_empty());
+    assert_eq!(
+        senders(&hub)
+            .unwrap()
+            .iter()
+            .filter(|s| s.machine_id == first)
+            .count(),
+        0
+    );
+    pc.sync(&mut hub, &none());
+    assert_eq!(dump(&hub, LIVE), before);
+}
+
+#[test]
+fn another_version_and_the_hub_itself_are_refused_and_shares_stay_home() {
+    let (mut pc, mut hub) = (Machine::new("pc"), Db::open_in_memory().unwrap());
+    let mut hello = pc.hello();
+    hello.schema += 1;
+    assert!(matches!(
+        welcome(&hub, &hello).unwrap(),
+        Welcome::Refused(_)
+    ));
+    let own = pc.hello();
+    assert!(matches!(
+        welcome(&pc.db, &own).unwrap(),
+        Welcome::Refused(_)
+    ));
+    pc.volume = "share:nas/media".into();
+    pc.write("a.txt", b"alpha");
+    pc.scan(2);
+    pc.sync(&mut hub, &none());
+    assert!(dump(&hub, ALL).is_empty());
+}
+
+// The hub need not have a copy itself: two computers that both send their index are compared.
+#[test]
+fn copies_on_two_computers_are_found_when_the_hub_has_none() {
+    let (mut pc, mut mac) = (Machine::new("pc"), Machine::new("mac"));
+    let mut hub = Db::open_in_memory().unwrap();
+    let film: Vec<u8> = (0..700_000u32).map(|n| (n % 251) as u8).collect();
+    let photo = vec![3; 300_000];
+    pc.write("both read.jpg", &photo);
+    mac.write("Pictures/read too.jpg", &photo);
+    pc.scan(2);
+    mac.scan(2);
+    // And one of which either has only the name and size.
+    pc.write("film.mkv", &film);
+    mac.write("Movies/film.mkv", &film);
+    pc.scan(1);
+    mac.scan(1);
+    // As a schedule on each would do it, whoever comes first.
+    for _ in 0..2 {
+        for m in [&mut pc, &mut mac] {
+            m.sync(&mut hub, &none());
+            let sizes = wanted(&hub, &m.hello().machine_id).unwrap();
+            want(&mut m.db, &sizes).unwrap();
+            m.compare();
+            m.sync(&mut hub, &none());
+        }
+    }
+    let query = DuplicateQuery {
+        limit: 10,
+        reference_only: false,
+    };
+    let found = duplicates(&hub, &query).unwrap();
+    let mut seen: Vec<_> = found
+        .items
+        .iter()
+        .map(|i| (i.paths[0].path.ends_with("mkv"), i.confirmed, i.paths.len()))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [(false, true, 2), (true, false, 2)], "{found:?}");
+}

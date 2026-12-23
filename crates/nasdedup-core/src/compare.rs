@@ -113,12 +113,13 @@ pub fn compare(
         counts: Counts::default(),
     };
     // Files of a size where not all are hashed yet. Those that are take part too: their samples
-    // are what the others are compared with. A small hashed file needs none.
+    // are what the others are compared with. A small hashed file needs none. The hub asks for more
+    // sizes, those it has on other machines.
     let jobs = jobs(
         db,
-        "e.size IN (SELECT size FROM entries
+        "(e.size IN (SELECT size FROM wanted_sizes) OR e.size IN (SELECT size FROM entries
              WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL
-             GROUP BY size HAVING COUNT(*) > 1 AND COUNT(content_hash) < COUNT(*))
+             GROUP BY size HAVING COUNT(*) > 1 AND COUNT(content_hash) < COUNT(*)))
            AND (e.size > ?2 OR e.content_hash IS NULL)
            AND NOT EXISTS (SELECT 1 FROM samples s WHERE s.entry_id = e.entry_id)",
         opts.min_size.max(1),

@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nasdedup_core::{db, duplicates, query, reference, siblings, volumes, Db, Rules};
+use nasdedup_core::{db, duplicates, query, reference, siblings, sync, volumes, Db, Rules};
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
-    Failure, FailureKind, FlagRow, ReferenceQuery, ReferenceReport, ScanRow, SiblingReport,
-    SpaceReport, UsageRow, VolumeStatus,
+    Failure, FailureKind, FlagRow, ReferenceQuery, ReferenceReport, ScanRow, SenderRow,
+    SiblingReport, SpaceReport, UsageRow, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub enum ShowAction {
     Siblings {
         limit: usize,
     },
+    /// The computers that send their index here.
+    Computers,
     /// Every archive that has been opened.
     Containers,
     /// What is inside one archive.
@@ -68,6 +70,7 @@ pub enum ShowEffect {
     Reference(ReferenceReport),
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
+    Computers(Vec<SenderRow>),
     Containers(Vec<ContainerRow>),
     Contents(Contents),
     Rules(RulesInfo),
@@ -174,6 +177,9 @@ impl Controller for ShowController {
             }
             ShowAction::Siblings { limit } => {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
+            }
+            ShowAction::Computers => {
+                self.query(|db| Ok(ShowEffect::Computers(sync::senders(db)?)));
             }
             ShowAction::Containers => {
                 self.query(|db| Ok(ShowEffect::Containers(query::containers(db)?)));

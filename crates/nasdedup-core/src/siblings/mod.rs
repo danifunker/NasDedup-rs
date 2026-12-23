@@ -35,7 +35,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
@@ -154,6 +154,9 @@ const KEPT: usize = 1000;
 /// The name of the result in the index.
 const NAME: &str = "siblings";
 
+/// In `meta` while the result is older than the index.
+const OUTDATED: &str = "siblings_outdated";
+
 /// What the last scan's [`refresh`] found; worked out now if there was none yet.
 pub fn siblings(db: &Db, limit: usize) -> Result<SiblingReport> {
     let mut report = match stored(db)? {
@@ -177,15 +180,28 @@ fn stored(db: &Db) -> Result<Option<SiblingReport>> {
     Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
 }
 
+/// Another machine's files came in, so the next [`refresh`] has something to do whatever a scan says.
+pub(crate) fn outdated(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT (key) DO NOTHING",
+        params![OUTDATED],
+    )?;
+    Ok(())
+}
+
 /// Work the siblings out anew and keep them. For whoever has the right to fill the database, when
 /// a scan has ended. `changed` is whether it found anything new. Stopped, it keeps the old ones.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
-    if !changed && stored(db)?.is_some() {
+    let outdated = db.meta(OUTDATED)?.is_some();
+    if !changed && !outdated && stored(db)?.is_some() {
         return Ok(());
     }
+    // Before the work, so that what comes in meanwhile is not forgotten.
+    let done = "DELETE FROM meta WHERE key = ?1";
+    db.conn.execute(done, params![OUTDATED])?;
     let report = work_out(db, stopped)?;
     if stopped() {
-        return Ok(());
+        return outdated_again(db);
     }
     db.conn.execute(
         "INSERT INTO results (name, made_at, body) VALUES (?1, ?2, ?3)
@@ -193,6 +209,10 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
         params![NAME, report.made_at, serde_json::to_string(&report)?],
     )?;
     Ok(())
+}
+
+fn outdated_again(db: &Db) -> Result<()> {
+    outdated(&db.conn)
 }
 
 fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<SiblingReport> {
