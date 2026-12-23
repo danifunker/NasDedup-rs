@@ -136,6 +136,8 @@ mod tests {
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&script)
                 .args(more)
+                // As when it is started from another PowerShell, which hides some commands.
+                .env("PSModulePath", "")
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();

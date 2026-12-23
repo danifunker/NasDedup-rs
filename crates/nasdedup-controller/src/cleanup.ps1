@@ -39,6 +39,14 @@ public static class NasDedupBin {
 
 function Move-ToBin($path) { [NasDedupBin]::Take($path) }
 
+# Not Get-FileHash: a PowerShell started from another version may not find it.
+function Get-Sha256($path) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+  try { [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '') }
+  finally { $file.Dispose(); $sha.Dispose() }
+}
+
 # Why a file has to stay, or nothing.
 function Get-Obstacle($f) {
   if (-not (Test-Path -LiteralPath $f.Path -PathType Leaf)) { return 'it is not there any more' }
@@ -57,8 +65,8 @@ function Get-Obstacle($f) {
     return "the copy that stays has another date: $($f.Stays)"
   }
   if ((Get-Item -LiteralPath $f.Path -Force).Length -ne $f.Size) { return 'it has changed' }
-  if ((Get-FileHash -LiteralPath $f.Path -Algorithm SHA256).Hash -ne $f.Sha256) { return 'it has changed' }
-  if ($f.StaysHere -and (Get-FileHash -LiteralPath $f.Stays -Algorithm SHA256).Hash -ne $f.Sha256) {
+  if ((Get-Sha256 $f.Path) -ne $f.Sha256) { return 'it has changed' }
+  if ($f.StaysHere -and (Get-Sha256 $f.Stays) -ne $f.Sha256) {
     return "the copy that stays has changed: $($f.Stays)"
   }
 }
