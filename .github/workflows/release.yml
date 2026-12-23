@@ -333,10 +333,17 @@ jobs:
         run: |
           gunzip -c hub-image.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker tag nasdedup-hub:ci "$IMAGE:$VERSION"
-          docker push "$IMAGE:$VERSION"
+          # The registry now and then loses a layer on the way ("unknown blob"); again helps.
+          push() {
+            docker tag nasdedup-hub:ci "$1"
+            for wait in 10 30 60 0; do
+              docker push "$1" && return
+              sleep "$wait"
+            done
+            return 1
+          }
+          push "$IMAGE:$VERSION"
           # An older run that ends late must not take "latest" back.
           if [ "$(gh api repos/${{ github.repository }}/commits/main --jq .sha)" = "${{ github.sha }}" ]; then
-            docker tag nasdedup-hub:ci "$IMAGE:latest"
-            docker push "$IMAGE:latest"
+            push "$IMAGE:latest"
           fi
