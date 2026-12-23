@@ -1,10 +1,10 @@
 # The NasDedup hub on a Synology NAS (Container Manager). For now it does one of its two
-# jobs: it looks at the shares below every night and writes a report. Taking in
+# jobs: it looks at every share of the NAS each night and writes a report. Taking in
 # the other computers and the console come later, in this same container. How
 # to set it up: README.md in this folder.
 #
-# It cannot change your files: every share is mounted read-only, which the
-# kernel enforces, and only the data folder can be written to.
+# It cannot change your files: the volume is mounted read-only, which the kernel
+# enforces, and only the data folder can be written to.
 services:
   hub:
     image: ubuntu:24.04
@@ -20,9 +20,19 @@ services:
       - nasdedup-hub
     command:
       - serve
-      # Scan this NAS itself: every share under "volumes" below. Without this line the hub
-      # leaves the NAS's own files alone.
-      - --shares=/shares
+      # Scan this NAS itself: every share on the volume, new ones too. What Synology keeps for
+      # itself (@docker, @eaDir, recycle bins, snapshots) is always left out.
+      # Without this line the hub leaves the NAS's own files alone.
+      - --shares=/volume1
+
+      # What to leave out. One line for each, and write it as you see it in File Station:
+      #   - --exclude=/volume1/downloads       # this share, or a folder in it
+      #   - --exclude=node_modules             # every folder with this name, anywhere
+      #   - --exclude=homes/*/cache            # this folder in everybody's home
+      # Take a line away to have it scanned.
+      - "--exclude=/volume1/Time Machine"
+      - --exclude=/volume1/ActiveBackupforBusiness
+
       # Every day at this time. The first round starts at once and runs until it is
       # finished, however long that is; no second one starts meanwhile.
       - --at=02:00
@@ -42,22 +52,11 @@ services:
       SQLITE_TMPDIR: /data
 
     volumes:
-      # The shares to look at. Keep "read_only: true". For another share, copy one of
-      # these blocks. If a share is on another volume, change
-      # /volume1. A path that does not exist stops the start; nothing is created.
+      # The volume to look at. Keep "read_only: true". For a second volume, copy this block
+      # with /volume2, and add a line --shares=/volume2 above.
       - type: bind
-        source: /volume1/ConsoleGames
-        target: /shares/ConsoleGames
-        read_only: true
-        bind: { create_host_path: false }
-      - type: bind
-        source: /volume1/Media
-        target: /shares/Media
-        read_only: true
-        bind: { create_host_path: false }
-      - type: bind
-        source: /volume1/Software
-        target: /shares/Software
+        source: /volume1
+        target: /volume1
         read_only: true
         bind: { create_host_path: false }
       # This project's own folder: the program, and what it writes.

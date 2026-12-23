@@ -288,11 +288,13 @@ fn mounts() -> Vec<Mount> {
 fn identify(path: &Path) -> Option<Identity> {
     let mounts = mounts();
     let mount = mountinfo::mount_of(&mounts, path)?;
+    let dev = |p: &Path| fs::symlink_metadata(p).ok().map(|m| m.dev());
+    let (mount_root, prefix) = mountinfo::part_of(mount, path, dev);
     Some(Identity {
         volume_id: mount_id(mount),
         filesystem: Some(mount.fstype.clone()),
-        mount_root: mount.mount_point.clone(),
-        prefix: mount.root.trim_matches('/').to_string(),
+        mount_root,
+        prefix,
     })
 }
 

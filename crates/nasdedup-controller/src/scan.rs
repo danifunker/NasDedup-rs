@@ -6,8 +6,8 @@ use std::sync::Arc;
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
 use nasdedup_core::{
-    platform, run_scan_monitored, scan::end_deleted_root, volumes, Db, Rules, ScanMonitor,
-    ScanOptions, ScanReport, Verify,
+    platform, run_scan_monitored, scan, volumes, Db, Rules, ScanMonitor, ScanOptions, ScanReport,
+    Verify,
 };
 
 use crate::job::{Job, JobCtx, Notify};
@@ -28,6 +28,10 @@ pub struct ScanRequest {
     pub path: PathBuf,
     pub db: PathBuf,
     pub rules: RulesChoice,
+    /// Folders and files to leave out besides those, as `Rules::with_excludes` takes them.
+    pub exclude: Vec<String>,
+    /// Folders this program writes to; never scanned, by whatever name they are found.
+    pub own_folders: Vec<PathBuf>,
     pub verify: Verify,
     /// Hashing threads; 0 for the default.
     pub threads: usize,
@@ -131,6 +135,13 @@ impl ScanMonitor for Monitor<'_> {
     }
 }
 
+/// The rules a request asks for, or why they cannot be used.
+pub(crate) fn rules_of(req: &ScanRequest) -> Result<Rules, Failure> {
+    let rules: Rules = load_rules(&req.rules)?;
+    let bad = |e| Failure::new(FailureKind::BadRequest, format!("{e:#}"));
+    rules.with_excludes(&req.exclude).map_err(bad)
+}
+
 fn load_rules(choice: &RulesChoice) -> Result<Rules, Failure> {
     match choice {
         RulesChoice::Builtin => Ok(Rules::builtin()),
@@ -184,7 +195,7 @@ fn scan_missing(req: &ScanRequest, rules: Rules) -> Result<Option<ScanReport>, F
         ));
     }
     let opts = options(req, req.path.clone(), rules);
-    Ok(end_deleted_root(&mut db, &opts)?)
+    Ok(scan::end_deleted_root(&mut db, &opts)?)
 }
 
 // This program, started again as its own confined helper.
@@ -212,7 +223,9 @@ fn also_known_as(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
         return Vec::new();
     };
     let other = |file: &PathBuf| {
-        let there = platform::volume_info(file.parent()?).ok()?;
+        // A folder may itself be what is mounted.
+        let at = if file.is_dir() { file } else { file.parent()? };
+        let there = platform::volume_info(at).ok()?;
         here.name_here(&there, file)
     };
     files.iter().filter_map(other).collect()
@@ -232,10 +245,62 @@ fn options(req: &ScanRequest, root: PathBuf, rules: Rules) -> ScanOptions {
     opts.helper = helper();
     let scratch = scratch_dir(&req.db);
     opts.skip_paths.extend(scratch.clone());
+    opts.skip_paths.extend(own_folders(req));
     opts.scratch_dir = scratch;
     let others = also_known_as(&opts.root, &opts.skip_paths);
     opts.skip_paths.extend(others);
     opts
+}
+
+fn own_folders(req: &ScanRequest) -> Vec<PathBuf> {
+    let own = req.own_folders.iter();
+    own.filter_map(|f| platform::canonical(f).ok()).collect()
+}
+
+/// The folders directly inside `req.path`, to be scanned each on its own, and what became of those
+/// that were recorded there and no longer are to be: gone, or left out now.
+pub(crate) fn shares(req: &ScanRequest) -> Result<(Vec<PathBuf>, Vec<ScanReport>), Failure> {
+    let rules = rules_of(req)?;
+    let what = format!("listing {}", req.path.display());
+    let failed = |e: std::io::Error| Failure::from_io(&e, &what);
+    let root = platform::canonical(&req.path).map_err(failed)?;
+    let mut own = own_folders(req);
+    own.extend(also_known_as(&root, &own));
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(&root).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        // Links are never followed; `@` and `#` are how a Synology names what is its own.
+        let system = entry.file_name().to_string_lossy().starts_with(['@', '#']);
+        let path = entry.path();
+        if entry.file_type().map_err(failed)?.is_dir()
+            && !system
+            && !own.contains(&path)
+            && !rules.is_excluded(&platform::slashed(&path))
+        {
+            found.push(path);
+        }
+    }
+    found.sort();
+    let mut ended = Vec::new();
+    if req.db.exists() {
+        let mut db = Db::open(&req.db)?;
+        let volume = options(req, root.clone(), rules.clone());
+        for name in scan::known_folders_in(&db, &volume)? {
+            let path = root.join(platform::name_from_text(&name));
+            if found.contains(&path) {
+                continue;
+            }
+            let there = path.symlink_metadata().is_ok();
+            let opts = options(req, path, rules.clone());
+            let end = if there {
+                scan::end_excluded_root
+            } else {
+                scan::end_deleted_root
+            };
+            ended.extend(end(&mut db, &opts)?);
+        }
+    }
+    Ok((found, ended))
 }
 
 /// Scan one folder. The caller holds the database's lock.
@@ -243,7 +308,7 @@ pub(crate) fn scan_folder(
     req: &ScanRequest,
     monitor: &dyn ScanMonitor,
 ) -> Result<ScanReport, Failure> {
-    let rules = load_rules(&req.rules)?;
+    let rules = rules_of(req)?;
 
     // Fail on a bad root before touching the database: a refused scan creates none.
     let what = format!("scan root {}", req.path.display());
@@ -283,6 +348,8 @@ mod tests {
             path: tmp.join("tree"),
             db: tmp.join("agent.db"),
             rules: RulesChoice::Level(2),
+            exclude: Vec::new(),
+            own_folders: Vec::new(),
             verify: Verify::None,
             threads: 1,
             full_speed: false,

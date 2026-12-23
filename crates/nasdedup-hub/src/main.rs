@@ -73,10 +73,12 @@ enum Command {
 
 #[derive(Args, Debug)]
 struct ServeArgs {
-    /// Scan every folder directly inside this one: in the container, the shares it
-    /// was given.
+    /// Scan every folder directly inside this one, such as the shares of a NAS's volume.
+    /// It is listed again every day, so new ones are found. Folders whose name
+    /// begins with @ or # (a Synology's own) are left out, and so is the folder of
+    /// the database. See --exclude for others. Give it once for each volume.
     #[arg(long, value_name = "DIR")]
-    shares: Option<PathBuf>,
+    shares: Vec<PathBuf>,
 
     /// Scan this folder. Give it once for each.
     #[arg(long, value_name = "DIR")]
@@ -117,39 +119,48 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
-    let mut paths = args.scan;
-    if let Some(folder) = &args.shares {
-        paths.extend(folders_in(folder)?);
+    let mut nothing = (args.shares.is_empty() && args.scan.is_empty()).then(|| {
+        "receiving other computers' indexes is not built yet, so there is nothing to \
+         do; name this machine's own files with --shares or --scan"
+            .to_string()
+    });
+    for folder in &args.shares {
+        // Later rounds may find it empty; at the start that is a mistake in the setup.
+        if !any_folder_in(folder)? {
+            nothing = Some(format!("there is no folder in {}", folder.display()));
+        }
     }
-    if paths.is_empty() {
-        let why = match &args.shares {
-            Some(folder) => format!("there is no folder in {}", folder.display()),
-            None => "receiving other computers' indexes is not built yet, so there is nothing to \
-                     do; name this machine's own files with --shares or --scan"
-                .to_string(),
-        };
+    if let Some(why) = nothing {
         return Err(exit::from_failure(Failure::new(
             FailureKind::BadRequest,
             why,
         )));
     }
-    service::run_schedule(globals, paths, args.schedule, false)
+    let db = std::path::absolute(globals.db_path())?;
+    let own = db.parent().map(Path::to_path_buf);
+    let what = service::What {
+        paths: args.scan,
+        shares: args.shares,
+        own_folders: own.into_iter().collect(),
+    };
+    service::run_schedule(globals, what, args.schedule, false)
 }
 
-/// The folders directly inside one, by name. Links are never followed.
-fn folders_in(folder: &Path) -> Result<Vec<PathBuf>> {
+fn any_folder_in(folder: &Path) -> Result<bool> {
     let list = || format!("listing {}", folder.display());
-    let mut out = Vec::new();
     let entries =
         std::fs::read_dir(folder).map_err(|e| exit::from_failure(Failure::from_io(&e, &list())))?;
     for entry in entries {
-        let entry = entry.with_context(list)?;
-        if entry.file_type().with_context(list)?.is_dir() {
-            out.push(entry.path());
+        if entry
+            .with_context(list)?
+            .file_type()
+            .with_context(list)?
+            .is_dir()
+        {
+            return Ok(true);
         }
     }
-    out.sort();
-    Ok(out)
+    Ok(false)
 }
 
 fn main() {

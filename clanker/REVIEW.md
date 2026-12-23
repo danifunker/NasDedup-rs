@@ -69,7 +69,7 @@ Not fixed, because the damage is small, the fix is large, or it cannot be tried 
 
 | What | Where | Standing |
 | --- | --- | --- |
-| Btrfs numbers files per subvolume. Copies of one content with the same number and date in two shares count as one file, so waste is reported too low | `core/duplicates.rs:478` | Suspected |
+| Btrfs numbers files per subvolume. Fixed for shares of one volume (`files_of_two_shares_with_the_same_id_are_two_files`). Still open over the network, where two shares have volume IDs of their own: copies with the same number and date in both count as one file | `core/duplicates.rs`, `one_per_file` | Suspected |
 | The reference report does not notice that a file outside the set and its "copy" inside it are one file, reached through two shares | `core/reference.rs:355` | Confirmed from the code |
 | If two files hold the same inner archive and the scan is cut off in the wrong moment, the inner one may never be listed. The same when only the inner format's handler gets a new version | `core/contents.rs:398` | Suspected; the second confirmed from the code |
 | A hostile cabinet can keep a helper busy for hours. It can do nothing else. There is no limit on the time for one file | `handlers/archive_cab.rs:53` | Confirmed from the code |

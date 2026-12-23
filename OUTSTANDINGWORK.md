@@ -150,7 +150,9 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - No CSV export, and no filter by folder or size.
 - **The hub's container** (`docker/`, `nasdedup-hub serve`). Open:
   - The hub only scans its own machine. Receiving, the central index and the console are milestones 5 and 7; the network is off until then.
-  - Never run in Docker, in Container Manager, or on a NAS. Unknown there: the kernel's age, Docker's own system call filter on top of ours, Btrfs volume IDs, and how paths look when shares are Btrfs subvolumes.
+  - Never run in Docker, in Container Manager, or on a NAS. Unknown there: the kernel's age, Docker's own system call filter on top of ours, and how DSM shows the volume in a container. CI scans a Btrfs volume laid out like one (`core/tests/btrfs.rs`).
+  - A bind mount is read-only only at its top before Linux 5.12: what is mounted inside `/volume1` (an open encrypted share) may be writable in the container.
+  - A subvolume inside a share is listed and not entered.
   - No check that the program is alive beyond the container's own restart.
   - The report is not sent anywhere; it is a file in the data folder.
   - The Windows service and the systemd unit (milestone 8) can use the same command and do not exist yet.

@@ -167,6 +167,8 @@ pub struct Rules {
     default_level: u8,
     levels: Vec<(GlobMatcher, u8)>,
     exclude: GlobSet,
+    /// From [`Self::with_excludes`].
+    also_excluded: GlobSet,
     tags: Vec<TagDef>,
     tag_globs: GlobSet,
     contents: GlobSet,
@@ -218,13 +220,13 @@ impl Rules {
         for t in &file.tags {
             tag_globs.add(glob(&t.glob)?);
         }
-        let digest = Sha256::digest(text.as_bytes());
         Ok(Rules {
             text: text.to_string(),
-            version: crate::hash::hex(&digest[..8]),
+            version: version_of(text),
             default_level: file.default_level,
             levels,
             exclude: exclude.build()?,
+            also_excluded: GlobSet::empty(),
             tags: file.tags,
             tag_globs: tag_globs.build()?,
             contents: contents.build()?,
@@ -232,6 +234,50 @@ impl Rules {
             limits: file.limits,
             expansion: file.expansion,
         })
+    }
+
+    /// The same rules, leaving out more. Unlike globs in the file, these are written by hand on a
+    /// command line: a bare name or partial path matches anywhere, a full path only itself, and
+    /// of the special characters only `*` and `?` (within one name) and `**` mean anything.
+    pub fn with_excludes(mut self, more: &[String]) -> Result<Self> {
+        if more.is_empty() {
+            return Ok(self);
+        }
+        let mut added = GlobSetBuilder::new();
+        self.text.push_str("\n# Left out as well (--exclude):\n");
+        for given in more {
+            let path = given.trim().trim_end_matches('/');
+            if path.is_empty() {
+                bail!("cannot leave out {given:?}: it names no folder");
+            }
+            let path = if cfg!(windows) {
+                path.replace('\\', "/")
+            } else {
+                path.to_string()
+            };
+            let mut pattern = String::new();
+            if !path.starts_with('/') && !std::path::Path::new(&path).is_absolute() {
+                pattern.push_str("**/");
+            }
+            for c in path.chars() {
+                match c {
+                    '[' | ']' | '{' | '}' => pattern.extend(['[', c, ']']),
+                    '\\' => pattern.push_str("[\\]"),
+                    c => pattern.push(c),
+                }
+            }
+            let glob = GlobBuilder::new(&pattern)
+                .literal_separator(true)
+                .backslash_escape(false)
+                .case_insensitive(cfg!(any(windows, target_os = "macos")))
+                .build()
+                .with_context(|| format!("cannot leave out {given:?}"))?;
+            added.add(glob);
+            self.text.push_str(&format!("# {path:?}\n"));
+        }
+        self.also_excluded = added.build()?;
+        self.version = version_of(&self.text);
+        Ok(self)
     }
 
     /// A rules set with one level for everything and no excludes; for tests and `--level`.
@@ -289,8 +335,12 @@ impl Rules {
     }
 
     pub fn is_excluded(&self, path: &str) -> bool {
-        self.exclude.is_match(path)
+        self.exclude.is_match(path) || self.also_excluded.is_match(path)
     }
+}
+
+fn version_of(text: &str) -> String {
+    crate::hash::hex(&Sha256::digest(text.as_bytes())[..8])
 }
 
 fn glob(pattern: &str) -> Result<Glob> {
@@ -316,6 +366,46 @@ mod tests {
         assert_eq!(r.level_for("C:/Windows", None), 0);
         assert_eq!(r.level_for("D:/$Recycle.Bin", None), 0);
         assert_eq!(r.expansion(), Expansion::default());
+    }
+
+    // The exclude list of the hub: names as a person writes them, not globs.
+    #[test]
+    fn folders_can_be_left_out_by_name_or_by_path() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let given = list(&[
+            "/volume1/Time Machine/",
+            "cache",
+            "homes/*/tmp",
+            "[Old] {x}",
+            "*.bak",
+        ]);
+        let r = Rules::builtin().with_excludes(&given).unwrap();
+        for out in [
+            "/volume1/Time Machine",
+            "/volume1/Media/cache",
+            "/volume1/homes/dani/tmp",
+            "/volume1/Games/[Old] {x}",
+            "/volume1/a/b.bak",
+            "/volume1/Media/@eaDir",
+        ] {
+            assert!(r.is_excluded(out), "{out}");
+        }
+        for kept in [
+            "/volume1/Time Machine 2",
+            "/volume2/Time Machine",
+            "/volume1/caches",
+            "/volume1/homes/dani/x/tmp",
+            "/volume1/Games/O x",
+        ] {
+            assert!(!r.is_excluded(kept), "{kept}");
+        }
+        assert_ne!(r.version(), Rules::builtin().version());
+        assert!(r.text().contains("Time Machine"));
+        assert!(
+            Rules::from_toml(r.text()).is_ok(),
+            "what is stored still parses"
+        );
+        assert!(Rules::builtin().with_excludes(&list(&["/"])).is_err());
     }
 
     #[test]

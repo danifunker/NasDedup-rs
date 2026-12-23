@@ -79,6 +79,8 @@ pub fn run(globals: &GlobalFlags, args: ScanArgs) -> Result<i32> {
             (None, Some(level)) => RulesChoice::Level(level),
             (None, None) => RulesChoice::Builtin,
         },
+        exclude: Vec::new(),
+        own_folders: Vec::new(),
         verify: match (args.verify, args.verify_sample) {
             (false, _) => Verify::None,
             (true, None) | (true, Some(100)) => Verify::All,

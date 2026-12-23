@@ -75,6 +75,13 @@ pub struct ScheduleArgs {
     #[arg(long, value_name = "FILE")]
     pub rules: Option<PathBuf>,
 
+    /// Leave this folder or file out, besides what the rules leave out. Give it once
+    /// for each. A name or part of a path (cache, homes/*/tmp) is left out wherever
+    /// it is, a full path only there. `*` and `?` stand for any characters of
+    /// one name. What was recorded of it leaves the reports; no file is touched.
+    #[arg(long, value_name = "NAME|PATH")]
+    pub exclude: Vec<String>,
+
     /// Compete with other programs for the CPU and the disk.
     #[arg(long)]
     pub full_speed: bool,
@@ -89,12 +96,26 @@ struct Outcome {
 }
 
 pub fn run(globals: &GlobalFlags, args: ServiceArgs) -> Result<i32> {
-    run_schedule(globals, args.paths, args.schedule, args.once)
+    let what = What {
+        paths: args.paths,
+        ..What::default()
+    };
+    run_schedule(globals, what, args.schedule, args.once)
+}
+
+/// The folders to scan, whichever way they were named.
+#[derive(Debug, Default)]
+pub struct What {
+    pub paths: Vec<PathBuf>,
+    /// Scan every folder directly inside these.
+    pub shares: Vec<PathBuf>,
+    /// Folders this program writes to.
+    pub own_folders: Vec<PathBuf>,
 }
 
 pub fn run_schedule(
     globals: &GlobalFlags,
-    paths: Vec<PathBuf>,
+    what: What,
     args: ScheduleArgs,
     once: bool,
 ) -> Result<i32> {
@@ -106,6 +127,8 @@ pub fn run_schedule(
             .rules
             .clone()
             .map_or(RulesChoice::Builtin, RulesChoice::File),
+        exclude: args.exclude.clone(),
+        own_folders: what.own_folders.clone(),
         verify: Verify::None,
         threads: 0,
         full_speed: args.full_speed,
@@ -114,7 +137,8 @@ pub fn run_schedule(
         agent_version: env!("APP_VERSION").to_string(),
     };
     let request = ServiceRequest {
-        scans: paths.into_iter().map(scan).collect(),
+        scans: what.paths.iter().cloned().map(scan).collect(),
+        shares: what.shares.iter().cloned().map(scan).collect(),
         db: db.clone(),
         at: args.at,
         until: args.until,

@@ -17,7 +17,9 @@
 //!   same disk (`tree.rs` says what that is for network shares). A copy on another
 //!   may be the backup, so what those hold is a figure of its own.
 //! - **One file seen twice** is one copy: hard links, and a file that is reached
-//!   through two shares of one server. A folder's hard-linked files count as freeing
+//!   through two shares of one server. On one volume a file without further links has one
+//!   path, so two of them are two files even with one ID: every Btrfs subvolume (each
+//!   share of a Synology) numbers its files from the start. A folder's hard-linked files count as freeing
 //!   nothing, since a link elsewhere may keep them.
 //! - **Tagged** paths ("intentional-duplicate" in the rules) are listed by reason
 //!   and are never part of a group.
@@ -154,6 +156,8 @@ struct Sum {
     /// Which files these are on their disk, however they are reached.
     by_file: Sha256,
     has_ids: bool,
+    /// Some file has no further links, so on one volume it is in one folder only.
+    has_unlinked: bool,
     hash_sum: [u8; 32],
     sample_sum: [u8; 32],
     file_sum: [u8; 32],
@@ -280,6 +284,7 @@ impl<'q> Work<'q> {
             sum.files += 1;
             sum.bytes += r.get::<_, i64>(3)? as u64;
             if r.get::<_, i64>(6)? < 2 {
+                sum.has_unlinked = true;
                 sum.allocated += r.get::<_, i64>(4)? as u64;
             }
         }
@@ -312,6 +317,7 @@ impl<'q> Work<'q> {
             above.hashed &= sum.hashed;
             above.known &= sum.known;
             above.has_ids &= sum.has_ids;
+            above.has_unlinked |= sum.has_unlinked;
             above.files += sum.files;
             above.bytes += sum.bytes;
             above.allocated += sum.allocated;
@@ -367,13 +373,18 @@ impl<'q> Work<'q> {
         });
         for (sure, group) in groups {
             let (bytes, files) = (self.sums[group[0]].bytes, self.sums[group[0]].files);
-            let mut seen = HashSet::new();
+            let mut seen: HashMap<_, Vec<usize>> = HashMap::new();
             let mut copies = Vec::new();
             for i in group {
                 let sum = &self.sums[i];
                 // The same files, reached through two shares of one server.
-                if sum.has_ids && !seen.insert((self.tree.place(i), sum.file_sum)) {
-                    continue;
+                if sum.has_ids {
+                    let volumes = seen.entry((self.tree.place(i), sum.file_sum)).or_default();
+                    let volume = self.tree.folders[i].volume;
+                    if !volumes.is_empty() && !(sum.has_unlinked && volumes.contains(&volume)) {
+                        continue;
+                    }
+                    volumes.push(volume);
                 }
                 copies.push(Copy {
                     folder: i,
@@ -479,8 +490,14 @@ impl<'q> Work<'q> {
         let mut out: Vec<Copy> = Vec::new();
         // The disk, the file's ID and its time.
         type OneFile = (usize, String, Option<i64>);
-        // Where it is in `out`, how often it was seen, and how many links it has.
-        let mut known: HashMap<OneFile, (usize, i64, i64)> = HashMap::new();
+        struct Seen {
+            /// Where it is in `out`.
+            at: usize,
+            times: i64,
+            links: i64,
+            volumes: Vec<usize>,
+        }
+        let mut known: HashMap<OneFile, Vec<Seen>> = HashMap::new();
         for f in group {
             let Some(id) = f.file_id else {
                 let certain = f.links < 2;
@@ -488,15 +505,24 @@ impl<'q> Work<'q> {
                 continue;
             };
             let place = self.tree.place(f.copy.folder);
-            let new = (out.len(), 0, f.links);
-            let seen = known.entry((place, id, f.mtime_ns)).or_insert(new);
-            seen.1 += 1;
-            if seen.1 == 1 {
-                out.push(f.copy);
+            let volume = self.tree.folders[f.copy.folder].volume;
+            let files = known.entry((place, id, f.mtime_ns)).or_default();
+            let same = |s: &&mut Seen| f.links > 1 || !s.volumes.contains(&volume);
+            if let Some(seen) = files.iter_mut().find(same) {
+                seen.times += 1;
+                seen.volumes.push(volume);
+                continue;
             }
+            files.push(Seen {
+                at: out.len(),
+                times: 1,
+                links: f.links,
+                volumes: vec![volume],
+            });
+            out.push(f.copy);
         }
-        for (at, seen, links) in known.into_values() {
-            out[at].certain = links < 2 || seen >= links;
+        for seen in known.into_values().flatten() {
+            out[seen.at].certain = seen.links < 2 || seen.times >= seen.links;
         }
         out
     }

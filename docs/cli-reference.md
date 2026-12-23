@@ -68,6 +68,7 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--min-size <MIB>` | Leave files smaller than this many MiB out of the comparison |
 | `--report <DIR>` | Write report.html and duplicates.csv into this folder after each round. It cannot be inside a folder that is scanned |
 | `--rules <FILE>` | Rules file, as for `scan` |
+| `--exclude <NAME|PATH>` | Leave this folder or file out, besides what the rules leave out. Give it once for each. A name or part of a path (cache, homes/*/tmp) is left out wherever it is, a full path only there. `*` and `?` stand for any characters of one name. What was recorded of it leaves the reports; no file is touched |
 | `--full-speed` | Compete with other programs for the CPU and the disk |
 | `--once` | Do one round now and end |
 

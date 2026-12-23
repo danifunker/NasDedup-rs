@@ -1002,6 +1002,8 @@ impl AppController {
             path,
             db: self.db.clone(),
             rules: RulesChoice::Builtin,
+            exclude: Vec::new(),
+            own_folders: Vec::new(),
             verify: Verify::None,
             threads: 0,
             full_speed: self.full_speed,

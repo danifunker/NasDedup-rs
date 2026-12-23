@@ -13,6 +13,9 @@
 //! - **Until.** Only confirming copies can be given an end time, since it reads whole files.
 //!   After that time it begins no further file, finishes those it is reading, and goes on
 //!   in the next round. A round that gets there later in the day leaves it out.
+//! - **Shares.** Instead of folders it can be given the one they are all in, such as a NAS's
+//!   volume. That is listed again in every round, so a new share is scanned without
+//!   being named, and one that is gone or left out from now on leaves the index.
 //! - **Trouble.** What fails is said, in the log and the report, and the rest goes on. A round
 //!   that fails waits for the next day; neither it nor a database that cannot be
 //!   written ends the service, which would only be started again and again.
@@ -31,7 +34,7 @@ use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
 use crate::job::{Job, JobCtx, Notify};
 use crate::report;
-use crate::scan::{scan_folder, ScanRequest};
+use crate::scan::{rules_of, scan_folder, shares, ScanRequest};
 use crate::table::format_size;
 use crate::{lock, Controller, Counts, Failure, FailureKind};
 
@@ -85,6 +88,8 @@ impl TimeOfDay {
 pub struct ServiceRequest {
     /// One per folder; all into the same database.
     pub scans: Vec<ScanRequest>,
+    /// Their paths are no folders to scan but what those are in: every folder there is scanned.
+    pub shares: Vec<ScanRequest>,
     pub db: PathBuf,
     pub at: TimeOfDay,
     /// When to begin no further file that is read in full; the next round goes on.
@@ -237,6 +242,10 @@ fn wall_now() -> i64 {
 
 impl<'a> Service<'a> {
     fn new(req: &'a ServiceRequest, ctx: &'a Ctx) -> Result<Self, Failure> {
+        let every = || req.scans.iter().chain(&req.shares);
+        for scan in every() {
+            rules_of(scan)?;
+        }
         // Nothing may ever be written into a folder that is scanned.
         if let Some(report) = &req.report {
             let folder = std::path::absolute(report).unwrap_or_else(|_| report.clone());
@@ -250,7 +259,10 @@ impl<'a> Service<'a> {
                     ),
                 ));
             }
-            if let Some(s) = req.scans.iter().find(|s| is_inside(&folder, &s.path)) {
+            let scanned = |s: &&ScanRequest| {
+                is_inside(&folder, &s.path) && !s.own_folders.iter().any(|o| is_inside(&folder, o))
+            };
+            if let Some(s) = every().find(scanned) {
                 return Err(Failure::new(
                     FailureKind::BadRequest,
                     format!(
@@ -380,7 +392,32 @@ impl<'a> Service<'a> {
     /// All folders, then the comparison, then the report. False when it was told to stop.
     fn round(&mut self) -> Result<bool, Failure> {
         let first_line = locked(&self.said).len();
-        for scan in &self.req.scans {
+        let mut scans = self.req.scans.clone();
+        for all in &self.req.shares {
+            match shares(all) {
+                Ok((found, ended)) => {
+                    if found.is_empty() {
+                        let folder = all.path.display();
+                        self.trouble(format!("there is no folder to scan in {folder}"));
+                    }
+                    let one = |path| ScanRequest {
+                        path,
+                        ..all.clone()
+                    };
+                    scans.extend(found.into_iter().map(one));
+                    for r in ended {
+                        self.say(format!(
+                            "{}: {}; {} entries ended",
+                            r.root,
+                            r.notes.join("; "),
+                            r.counts.deleted
+                        ));
+                    }
+                }
+                Err(f) => self.trouble(format!("the shares were not scanned: {}", f.message)),
+            }
+        }
+        for scan in &scans {
             if self.ctx.cancelled() {
                 return Ok(false);
             }
@@ -641,6 +678,8 @@ mod tests {
             path: tmp.join(name),
             db: db.clone(),
             rules: RulesChoice::Builtin,
+            exclude: Vec::new(),
+            own_folders: Vec::new(),
             verify: Verify::None,
             threads: 0,
             full_speed: false,
@@ -655,6 +694,7 @@ mod tests {
         }
         ServiceRequest {
             scans: vec![scan("Media"), scan("gone"), scan("Games")],
+            shares: Vec::new(),
             db: db.clone(),
             at: "02:30".parse().unwrap(),
             until: None,
@@ -712,6 +752,66 @@ mod tests {
         let csv = std::fs::read_to_string(report.join("duplicates.csv")).unwrap();
         assert_eq!(csv.lines().count(), 3);
         assert!(!report.join("report.html.new").exists());
+    }
+
+    // A whole volume, listed anew every night; the program's own folder is on it, as on a NAS.
+    #[test]
+    fn a_volume_is_scanned_share_by_share() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = platform::canonical(tmp.path()).unwrap();
+        let mut req = request(&root);
+        let mut all = req.scans.remove(0);
+        req.scans.clear();
+        all.path = root.clone();
+        all.own_folders = vec![root.join("data")];
+        std::fs::create_dir_all(root.join("@docker/layer")).unwrap();
+        std::fs::create_dir_all(root.join("data/mine")).unwrap();
+        req.shares = vec![all];
+        let live = |name: &str| -> i64 {
+            let sql = "SELECT COUNT(*) FROM entries WHERE name = ?1 AND deleted_in_scan IS NULL";
+            let db = Db::open(&req.db).unwrap();
+            db.conn.query_row(sql, [name], |r| r.get(0)).unwrap()
+        };
+        let clean = |req: &ServiceRequest| {
+            let (said, end) = run(req.clone(), "");
+            let fine = matches!(end, Some(ServiceEffect::Ended { problems: 0, .. }));
+            assert!(fine, "{said:?} {end:?}");
+            said
+        };
+        clean(&req);
+        assert_eq!(live("same.iso"), 2);
+        assert_eq!((live("layer"), live("mine"), live("report")), (0, 0, 0));
+        assert!(root.join("data/report/report.html").exists());
+
+        // A new share is found without being named, and one that is gone leaves the index.
+        std::fs::rename(root.join("Games"), root.join("Fresh")).unwrap();
+        std::fs::write(root.join("Fresh/more.txt"), "x").unwrap();
+        let said = clean(&req);
+        assert!(
+            said.iter().any(|l| l.contains("the folder is gone")),
+            "{said:?}"
+        );
+        assert_eq!(
+            (live("Games"), live("more.txt"), live("same.iso")),
+            (0, 1, 2)
+        );
+
+        // So does one that is left out from now on. The files stay where they are.
+        let mut without = req.clone();
+        without.shares[0].exclude = vec!["Fresh".into()];
+        let said = clean(&without);
+        assert!(
+            said.iter().any(|l| l.contains("is left out now")),
+            "{said:?}"
+        );
+        assert_eq!((live("more.txt"), live("same.iso")), (0, 1));
+        assert!(root.join("Fresh/more.txt").exists());
+
+        // The report may be in a scanned folder only where the program's own folder is.
+        let mut wrong = req.clone();
+        wrong.report = Some(root.join("Media/report"));
+        assert!(matches!(run(wrong, "").1, Some(ServiceEffect::Failed(_))));
+        assert!(!root.join("Media/report").exists());
     }
 
     #[test]

@@ -530,18 +530,46 @@ fn is_gone(path: &Path) -> Option<PathBuf> {
 /// Rescan a folder that has been deleted: end its row and everything under it, as a scan
 /// of its parent would. `None` when it is not known to be gone or was never in the index.
 pub fn end_deleted_root(db: &mut Db, opts: &ScanOptions) -> Result<Option<ScanReport>> {
-    let started = Instant::now();
     let root = std::path::absolute(&opts.root)?;
     let Some(root) = is_gone(&root) else {
         return Ok(None);
     };
-    let Some(above) = root.ancestors().find(|p| p.is_dir()) else {
+    let note = "the folder is gone; everything recorded under it is marked deleted";
+    end_root(db, opts, &root, "deleted", note)
+}
+
+/// End what is recorded of a folder that is there but no longer to be scanned, as a scan of its
+/// parent would. `None` when nothing is recorded of it.
+pub fn end_excluded_root(db: &mut Db, opts: &ScanOptions) -> Result<Option<ScanReport>> {
+    let root = std::path::absolute(&opts.root)?;
+    let note = "the folder is left out now; nothing in it was changed";
+    end_root(db, opts, &root, "excluded", note)
+}
+
+/// The names of the folders recorded directly inside `opts.root`, whether they are still there or not.
+pub fn known_folders_in(db: &Db, opts: &ScanOptions) -> Result<Vec<String>> {
+    let folder = platform::canonical(&opts.root)?;
+    let vol = platform::volume_info(&folder)?;
+    let (volume_id, _) = volume_id_for(opts, &vol, &db.machine_id(&opts.agent_version)?);
+    store::live_folders_in(&db.conn, &volume_id, &vol.relative(&folder))
+}
+
+fn end_root(
+    db: &mut Db,
+    opts: &ScanOptions,
+    root: &Path,
+    reason: &str,
+    note: &str,
+) -> Result<Option<ScanReport>> {
+    let started = Instant::now();
+    let above = root.ancestors().skip(1).find(|p| p.is_dir());
+    let Some(above) = above else {
         return Ok(None);
     };
     let vol = platform::volume_info(above)?;
     let machine_id = db.machine_id(&opts.agent_version)?;
     let (volume_id, volume_identified) = volume_id_for(opts, &vol, &machine_id);
-    let rel_root = vol.relative(&root);
+    let rel_root = vol.relative(root);
     let (parent, name) = rel_root.rsplit_once('/').unwrap_or(("", &rel_root));
     let conn = &mut db.conn;
     let Some(row) = store::live_entry_at(conn, &volume_id, parent, name)? else {
@@ -562,7 +590,7 @@ pub fn end_deleted_root(db: &mut Db, opts: &ScanOptions) -> Result<Option<ScanRe
     )?;
     let tx = conn.transaction()?;
     let counts = Counts {
-        deleted: end_row(&tx, &volume_id, scan_id, &row, &rel_root, "deleted")?,
+        deleted: end_row(&tx, &volume_id, scan_id, &row, &rel_root, reason)?,
         ..Counts::default()
     };
     close_scan(&tx, scan_id, "completed", true, &counts)?;
@@ -573,14 +601,14 @@ pub fn end_deleted_root(db: &mut Db, opts: &ScanOptions) -> Result<Option<ScanRe
         volume_id,
         volume_identified,
         mount_root: platform::slashed(&vol.mount_root),
-        root: platform::slashed(&root),
+        root: platform::slashed(root),
         rules_version: opts.rules.version().to_string(),
         status: "completed".into(),
         completed: true,
         counts,
         errors: Vec::new(),
         errors_truncated: false,
-        notes: vec!["the folder is gone; everything recorded under it is marked deleted".into()],
+        notes: vec![note.into()],
         sync_roots: Vec::new(),
         elapsed_ms: started.elapsed().as_millis() as u64,
     }))

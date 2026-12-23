@@ -174,7 +174,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [ ] Hub and agent run together on one development machine against localhost, with no container.
 - [ ] A second NAS joins as an agent only, from the same image with the hub switched off.
 - [ ] The agent on a hub node scans its shares mounted read-only, excluding the hub's data folder.
-- [x] The hub scans the machine it runs on, as an option: `nasdedup-hub serve --shares DIR` scans, compares and writes a report every day; one round at a time, however long it takes; missed and cut-off rounds are made up for. It uses the agent's code and a database of its own, which the hub takes in like any other machine's once it can. Other computers use `nasdedup service`. *(`controller/src/service.rs`, `hub/tests/serve.rs`. The command in `docker/compose.yml` ran on Ubuntu 24.04 with a read-only system, read-only shares, no network and two capabilities. Not run in Docker or on the NAS)*
+- [x] The hub scans the machine it runs on, as an option: `nasdedup-hub serve --shares DIR` scans every folder in it, listed anew each time and without those given to `--exclude`, compares and writes a report every day; one round at a time, however long it takes; missed and cut-off rounds are made up for. It uses the agent's code and a database of its own, which the hub takes in like any other machine's once it can. Other computers use `nasdedup service`. *(`controller/src/service.rs`, `hub/tests/serve.rs`. The command in `docker/compose.yml` ran on Ubuntu 24.04 with a read-only system, read-only shares, no network and two capabilities. Not run in Docker or on the NAS)*
 - [ ] `docker/compose.yml` runs in Container Manager on the DS920+.
 
 ## Milestone 6 - analysis: duplicates and similarity

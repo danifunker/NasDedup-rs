@@ -237,6 +237,22 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked --release --no-fail-fast --target ${{ matrix.target }}
 
+      # A volume as a Synology lays it out: the shares are subvolumes below one mount.
+      - name: Test on a Btrfs volume
+        if: ${{ matrix.target == 'x86_64-unknown-linux-gnu' }}
+        run: |
+          command -v mkfs.btrfs || { sudo apt-get update; sudo apt-get install -y btrfs-progs; }
+          truncate -s 1G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir -p /mnt/top /volume1
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/top
+          sudo btrfs subvolume create /mnt/top/@syno
+          sudo btrfs subvolume create /mnt/top/@syno/Media
+          sudo btrfs subvolume create /mnt/top/@syno/Games
+          sudo mount --bind /mnt/top/@syno /volume1
+          sudo chown -R "$USER" /volume1/Media /volume1/Games
+          NASDEDUP_BTRFS=/volume1 cargo test --locked --release --target ${{ matrix.target }} -p nasdedup-core --test btrfs -- --ignored
+
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
 
@@ -280,4 +296,4 @@ jobs:
           docker run --rm nasdedup-hub:ci --version
           docker run --rm nasdedup-hub:ci show version
           docker run --rm nasdedup-hub:ci migrate --hub-db /tmp/hub.db
-          docker run --rm --entrypoint sh nasdedup-hub:ci -c 'mkdir -p /shares/a && cp /etc/hostname /shares/a/ && (timeout -s TERM 20 nasdedup-hub serve --quick --shares /shares; nasdedup-hub show scans)'
+          docker run --rm --entrypoint sh nasdedup-hub:ci -c 'mkdir -p /shares/a /shares/@own && cp /etc/hostname /shares/a/ && (timeout -s TERM 20 nasdedup-hub serve --quick --shares /shares; nasdedup-hub show scans)'

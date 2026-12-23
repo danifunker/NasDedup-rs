@@ -335,3 +335,21 @@ fn a_share_inside_another_share_makes_no_duplicates() {
     run_scan(&mut fx.db, &opts).unwrap();
     assert_eq!(fx.report().items[0].copies, 2);
 }
+
+// Shares of a Btrfs volume number their files each from the start: a tree copied from one to the
+// other can have the very same IDs and dates, and still is a copy.
+#[test]
+fn files_of_two_shares_with_the_same_id_are_two_files() {
+    let mut fx = Fixture::new();
+    for share in ["vol/Media", "vol/Backup"] {
+        fx.write(&format!("{share}/a.iso"), &[1; 1000]);
+        fx.write(&format!("{share}/b.iso"), &[2; 1000]);
+    }
+    fx.write("vol/Games/a.iso", &[1; 1000]);
+    fx.scan("vol");
+    let sql = "UPDATE entries SET mtime_ns = 5, file_id = name WHERE kind = 'file'";
+    fx.db.conn.execute(sql, []).unwrap();
+    let r = fx.report();
+    assert_eq!(r.items[0].copies, 2, "the folders: {:?}", r.items);
+    assert_eq!(r.high, 3000, "and the file in the third share");
+}

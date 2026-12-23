@@ -176,6 +176,18 @@ pub fn live_entry_at(
     }
 }
 
+/// The names of the live folders directly inside one directory.
+pub fn live_folders_in(conn: &Connection, volume_id: &str, dir: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT e.name FROM entries e JOIN dirs d ON d.dir_id = e.dir_id
+         WHERE d.volume_id = ?1 AND d.path = ?2 AND e.kind = 'dir' AND e.name <> ''
+           AND e.deleted_in_scan IS NULL AND e.parent_entry IS NULL
+         ORDER BY e.name",
+    )?;
+    let names = stmt.query_map(params![volume_id, dir], |r| r.get(0))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
 /// A file with this ID, size and mtime that is live or was ended by this very scan.
 pub fn find_by_file_id(
     conn: &Connection,
