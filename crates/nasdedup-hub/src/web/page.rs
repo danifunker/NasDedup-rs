@@ -1,0 +1,341 @@
+//! The console's pages as HTML. Every piece of text goes through [`escape`]: names come from
+//! the scanned disks and may hold anything.
+
+use std::fmt::Write;
+
+use nasdedup_controller::app::{Page, View};
+use nasdedup_controller::local_time_at;
+use nasdedup_controller::table::{Cell, Locale};
+
+pub const STYLE: &str = include_str!("style.css");
+
+/// What is around every page.
+pub struct Frame<'a> {
+    pub user: &'a str,
+    pub version: &'a str,
+    pub trouble: Option<String>,
+    pub scanning: Option<String>,
+    pub loading: bool,
+}
+
+struct Plain;
+
+impl Locale for Plain {
+    fn count(&self, n: u64) -> String {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, d) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(',');
+            }
+            out.push(d);
+        }
+        out
+    }
+
+    fn time(&self, unix: i64) -> String {
+        local_time_at(unix).to_string()
+    }
+}
+
+/// A page's name in its address.
+pub fn name(page: Page) -> &'static str {
+    match page {
+        Page::Volumes => "volumes",
+        Page::Space => "space",
+        Page::Usage => "usage",
+        Page::Folders => "folders",
+        Page::Duplicates => "duplicates",
+        Page::Reference => "reference",
+        Page::Extracted => "unpacked",
+        Page::Scans => "scans",
+        Page::Problems => "problems",
+    }
+}
+
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            // Marks that turn the direction of writing could make a name read as another.
+            '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// For a value in an address.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn decode(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut rest = text.as_bytes();
+    while let Some((&b, after)) = rest.split_first() {
+        rest = after;
+        let pair = after.get(..2).and_then(|p| std::str::from_utf8(p).ok());
+        let byte = pair.and_then(|p| u8::from_str_radix(p, 16).ok());
+        match (b, byte) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                rest = &after[2..];
+            }
+            (b'+', _) => out.push(b' '),
+            _ => out.push(b),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One value of an address's query, or of a form.
+pub fn query_value(query: &str, name: &str) -> Option<String> {
+    let mut pairs = query.split('&').filter_map(|p| p.split_once('='));
+    pairs.find(|(n, _)| *n == name).map(|(_, v)| decode(v))
+}
+
+fn document(title: &str, head: &str, body: &str) -> String {
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{head}\
+         <title>{} - NasDedup</title><link rel=\"stylesheet\" href=\"/style.css\"></head>\
+         <body>{body}</body></html>\n",
+        escape(title)
+    )
+}
+
+/// A page with nothing but a sentence.
+pub fn message(text: &str) -> String {
+    let body = format!(
+        "<main class=\"small\"><h1>NasDedup</h1><p>{}</p><p><a href=\"/\">To the start</a></p></main>",
+        escape(text)
+    );
+    document("NasDedup", "", &body)
+}
+
+pub fn sign_in(any_account: bool, trouble: Option<&str>) -> String {
+    let mut body = String::from("<main class=\"small\"><h1>NasDedup</h1>");
+    if !any_account {
+        body.push_str(
+            "<p>There is no account yet. Make one in a terminal in this container \
+             (in Portainer: the container, Console):</p>\
+             <pre>nasdedup-hub reset-password</pre>\
+             <p>It prints the password for <b>admin</b>. Then sign in here.</p>",
+        );
+    }
+    if let Some(why) = trouble {
+        let _ = write!(
+            body,
+            "<p class=\"trouble\" role=\"alert\">{}</p>",
+            escape(why)
+        );
+    }
+    body.push_str(
+        "<form method=\"post\" action=\"/login\">\
+         <label>Name<input name=\"user\" value=\"admin\" autocomplete=\"username\" required></label>\
+         <label>Password<input name=\"password\" type=\"password\" \
+         autocomplete=\"current-password\" required autofocus></label>\
+         <button>Sign in</button></form></main>",
+    );
+    document("Sign in", "", &body)
+}
+
+fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
+    let link = |place: &str, text: &str| {
+        let now = if place == here {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        format!("<a href=\"/{place}\"{now}>{text}</a>")
+    };
+    let mut nav = link("", "Overview");
+    for page in Page::ALL {
+        nav.push_str(&link(name(page), page.title()));
+    }
+    let mut notes = String::new();
+    if let Some(folder) = &f.scanning {
+        let _ = write!(
+            notes,
+            "<p class=\"note\">Scanning {} now. The figures are of the scans before it.</p>",
+            escape(folder)
+        );
+    }
+    if f.loading {
+        notes.push_str("<p class=\"note\">Reading the index. This page loads again by itself.</p>");
+    }
+    if let Some(why) = &f.trouble {
+        let _ = write!(
+            notes,
+            "<p class=\"trouble\" role=\"alert\">{}</p>",
+            escape(why)
+        );
+    }
+    // Only while something changes: a table one is reading should stay put.
+    let head = match (f.loading, f.scanning.is_some()) {
+        (true, _) => "<meta http-equiv=\"refresh\" content=\"3\">",
+        (false, true) => "<meta http-equiv=\"refresh\" content=\"30\">",
+        (false, false) => "",
+    };
+    let body = format!(
+        "<header><b>NasDedup</b><nav>{nav}</nav><form method=\"post\" action=\"/logout\">\
+         <button>Sign out {}</button></form></header>\
+         <main><h1>{}</h1>{notes}{content}</main><footer>NasDedup {}. Shows the index and \
+         changes nothing.</footer>",
+        escape(f.user),
+        escape(title),
+        escape(f.version)
+    );
+    document(title, head, &body)
+}
+
+pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
+    let mut out = String::from("<dl class=\"figures\">");
+    for (what, value) in figures {
+        let _ = write!(
+            out,
+            "<div><dt>{}</dt><dd>{}</dd></div>",
+            escape(what),
+            escape(value)
+        );
+    }
+    out.push_str(
+        "</dl><p class=\"soft\">One copy stays on every volume in these figures. Certain means \
+         both were read in full; likely means the same size and the same samples.</p>\
+         <p><a href=\"/duplicates\">See the duplicates</a></p>",
+    );
+    framed(f, "", "Overview", &out)
+}
+
+pub fn places(f: &Frame<'_>, places: &[(String, &'static str)]) -> String {
+    let mut out = String::from("<p><a href=\"/duplicates\">Back to all duplicates</a></p>");
+    if places.is_empty() {
+        out.push_str("<p>This is not in the index any more.</p>");
+        return framed(f, "duplicates", "Copies", &out);
+    }
+    out.push_str("<div class=\"wide\"><table><tr><th>Where</th><th>In the figures</th></tr>");
+    for (at, role) in places {
+        let _ = write!(
+            out,
+            "<tr><td class=\"path\">{}</td><td>{role}</td></tr>",
+            escape(at)
+        );
+    }
+    out.push_str(
+        "</table></div><p class=\"soft\">Any of them may be the one that stays. Look into a \
+         folder before removing it: files the rules exclude are not in the index.</p>",
+    );
+    framed(f, "duplicates", "Copies", &out)
+}
+
+pub fn table(f: &Frame<'_>, view: &View) -> String {
+    let here = name(view.page);
+    let mut out = format!("<p class=\"soft\">{}</p>", escape(view.about));
+    if !view.status.is_empty() {
+        let _ = write!(out, "<p>{}</p>", escape(&view.status));
+    }
+    if view.table.rows.is_empty() {
+        let _ = write!(out, "<p>{}</p>", escape(view.empty));
+        return framed(f, here, view.page.title(), &out);
+    }
+    out.push_str("<div class=\"wide\"><table><thead><tr>");
+    for (i, c) in view.table.columns.iter().enumerate() {
+        let class = if c.right { " class=\"n\"" } else { "" };
+        // The space report is read as a whole.
+        if view.page == Page::Space {
+            let _ = write!(out, "<th{class}>{}</th>", escape(c.title));
+            continue;
+        }
+        let (down, mark, state) = match view.sort {
+            Some(s) if s.column == i && s.descending => (false, " &#9660;", "descending"),
+            Some(s) if s.column == i => (true, " &#9650;", "ascending"),
+            // Numbers are asked for largest first, names from A.
+            _ => (c.right, "", "none"),
+        };
+        let down = if down { "&amp;down=1" } else { "" };
+        let _ = write!(
+            out,
+            "<th{class} aria-sort=\"{state}\"><a href=\"/{here}?sort={i}{down}\">{}{mark}</a></th>",
+            escape(c.title)
+        );
+    }
+    out.push_str("</tr></thead><tbody>");
+    for row in &view.table.rows {
+        out.push_str("<tr>");
+        for (i, (cell, column)) in row.cells.iter().zip(&view.table.columns).enumerate() {
+            let class = match cell {
+                _ if column.right => "n",
+                Cell::Time(_) => "t",
+                // Paths may break anywhere; short words should not.
+                Cell::Text(t) if t.len() > 24 => "path",
+                _ => "",
+            };
+            let text = escape(&cell.text(&Plain));
+            let _ = write!(out, "<td class=\"{class}\">");
+            if i == 0 && view.page == Page::Duplicates {
+                let key = encode(&row.key);
+                let _ = write!(out, "<a href=\"/duplicates/places?of={key}\">{text}</a>");
+            } else {
+                out.push_str(&text);
+            }
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table></div>");
+    framed(f, here, view.page.title(), &out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_survives_an_address_and_a_form() {
+        let odd = "File/true/btrfs:1/a & b=c%20+é/\"<x>\"";
+        let query = format!("sort=1&of={}", encode(odd));
+        assert_eq!(query_value(&query, "of").as_deref(), Some(odd));
+        assert_eq!(query_value("user=a+b%21&x=%zz%", "user").unwrap(), "a b!");
+        assert_eq!(query_value("x=%zz%", "x").as_deref(), Some("%zz%"));
+        assert_eq!(query_value("x=1", "y"), None);
+    }
+
+    // File names come from the disks: they are text, whatever is in them.
+    #[test]
+    fn a_name_is_never_markup() {
+        let frame = Frame {
+            user: "admin",
+            version: "0",
+            trouble: None,
+            scanning: Some("<script>1</script>".into()),
+            loading: false,
+        };
+        let bad = "<img src=x onerror=alert(1)>\"'\u{202e}gpj.exe".to_string();
+        let page = places(&frame, &[(bad, "Extra")]);
+        assert!(
+            !page.contains("<img") && !page.contains("<script"),
+            "{page}"
+        );
+        assert!(!page.contains('\u{202e}'));
+    }
+
+    #[test]
+    fn numbers_are_grouped() {
+        let shown = [0, 999, 1000, 1234567].map(|n| Plain.count(n));
+        assert_eq!(shown, ["0", "999", "1,000", "1,234,567"]);
+    }
+}
