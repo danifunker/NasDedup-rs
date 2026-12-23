@@ -8,3 +8,5 @@ docs
 *.db-shm
 .DS_Store
 sample-nas
+NASTest
+NASTest.work

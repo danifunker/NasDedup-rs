@@ -36,6 +36,7 @@ cargo test test_name                 # Single test
 cargo fmt --all --check              # Check formatting
 cargo clippy --workspace --all-targets -- -D warnings   # Lint, warnings denied
 python scripts/sample-nas.py         # Run the hub on a small made-up NAS and check what it finds (--full reads everything)
+python scripts/nas-test-set.py       # Download and build NASTest/, about 1 GB of real files in every format (needs ffmpeg, rb-cli, chdman)
 bash scripts/check-boundaries.sh     # Layer rules: shell -> controller -> core
 cargo build -p nasdedup-agent --features rb-disk     # Also link rusty-backup's crates
 cargo build -p nasdedup-agent --features rar         # Also build unrar (C++)

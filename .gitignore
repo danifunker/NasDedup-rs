@@ -19,3 +19,5 @@ target
 
 # The made-up NAS of scripts/sample-nas.py
 /sample-nas/
+/NASTest/
+/NASTest.work/

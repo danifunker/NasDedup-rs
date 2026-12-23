@@ -29,6 +29,7 @@ state > /dev/null
 sleep 1
 before=$(state)
 
+docker compose -f compose.test.yml config -q
 docker tag "$image" "$(docker compose -f compose.yml config --images)"
 docker compose -f compose.yml up -d --pull never
 trap 'docker logs $name; docker compose -f compose.yml down' EXIT

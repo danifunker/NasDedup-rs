@@ -1,0 +1,52 @@
+# The hub on a small set of known files, to try a new build in seconds before the real shares. It
+# has a name, an index and a report of its own, and can run beside the real one.
+#
+# The files are made by scripts/nas-test-set.py and copied to Software/NASTest. Make the
+# folder for the index first: mkdir -p /volume1/docker/nasdedup-hub-test/data
+services:
+  hub-test:
+    image: ghcr.io/danifunker/nasdedup-hub:latest
+    container_name: nasdedup-hub-test
+    restart: unless-stopped
+
+    command:
+      - serve
+      # Each folder in it stands for one share.
+      - --shares=/volume1/Software/NASTest
+      - --exclude=Excluded
+      - --at=02:00
+      # Without --quick: everything is read in full, and archives are opened.
+      - --compare
+      - --confirm
+      - --report=/data/report
+
+    volumes:
+      # Only this folder; the container sees nothing else of the NAS.
+      - type: bind
+        source: /volume1/Software/NASTest
+        target: /volume1/Software/NASTest
+        read_only: true
+        bind: { create_host_path: false }
+      - /volume1/docker/nasdedup-hub-test/data:/data
+      - /etc/localtime:/etc/localtime:ro
+
+    # Everything a container has and this one does not need is taken away.
+    # The network comes back when the hub has something to receive.
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      # Read every file whoever owns it, and write to the data folder whoever owns that. The
+      # shares stay read-only: without CAP_SYS_ADMIN nothing in here can remount them.
+      - DAC_READ_SEARCH
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    # Leave the NAS usable for everything else.
+    mem_limit: 2g
+    cpu_shares: 256
+    # Time to store what was done when it is stopped.
+    stop_grace_period: 60s

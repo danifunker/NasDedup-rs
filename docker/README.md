@@ -74,6 +74,20 @@ nasdedup-hub show duplicates
 nasdedup-hub show errors 1
 ```
 
+## Try it on a few files first
+
+`compose.test.yml` runs the same program on one small folder, `Software/NASTest`, and reads everything in it. It has its own index and report, and can run beside the real one.
+
+1. Make the files on a PC with `scripts/nas-test-set.py` (about 1 GB, all free to use) and copy the folder to the `Software` share.
+2. Make the folder for the index:
+
+   ```bash
+   mkdir -p /volume1/docker/nasdedup-hub-test/data
+   ```
+3. Add a second stack, `nasdedup-hub-test`, from `compose.test.yml`.
+
+It is done within minutes. `README.txt` among the files says which copies the report must name. To run it again from nothing, stop it and empty that `data` folder.
+
 ## Good to know
 
 - Read-only holds for the volume itself. What is mounted inside it, such as an encrypted share that is open, may not be covered on the old kernel of a NAS; there it is only the program that never writes.

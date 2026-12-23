@@ -31,6 +31,8 @@ python scripts/sample-nas.py --full    # the same, reading everything and openin
 
 It makes a small volume under `sample-nas/` (not in git) with known contents: a film twice, a folder twice, an unpacked archive, a hard link, two files of one size that differ, and copies in places that are left out. It runs the hub on it, changes some files, runs it again, and checks what the hub found each time and that it changed nothing. Work on something new here first, and add the case it needs to `make()`; a real NAS takes a day to answer. The container itself is tried by `docker/hub/try-compose.sh`, in CI.
 
+Those files hold random bytes. For anything that reads formats (photos, music, video, documents, disc and disk images), use real ones: `scripts/nas-test-set.py` downloads and puts together about 1 GB of free files under `NASTest/` (not in git), with a `README.txt` of what is a copy of what. The downloads, their checksums and licences are in `scripts/nas-test-set.tsv`. `docker/compose.test.yml` scans that folder on a NAS.
+
 ## Hard rules
 
 These are binding. A change that breaks one is wrong even if every test passes.

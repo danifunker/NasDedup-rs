@@ -1,0 +1,42 @@
+file	sha256	url	licence	credit
+sintel-1080p.mp4	34bbd52a4b89fdf63c8ace50b268da26653a59508288100cd3c23de276db7931	https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4	CC BY 3.0	(c) Blender Foundation, durian.blender.org
+sintel-720p.mp4	cb0fe73fc0a7d543459996c0cdab730997e6eac1013d3ede18796f777cb7f273	https://download.blender.org/durian/trailer/sintel_trailer-720p.mp4	CC BY 3.0	(c) Blender Foundation, durian.blender.org
+bbb-1080p.mov	67a3abdfd142e6c32a1994960077a5669b59a5745adceac41de8de540736dc9f	https://download.blender.org/peach/trailer/trailer_1080p.mov	CC BY 3.0	(c) Blender Foundation, peach.blender.org
+bbb-480p.mov	36801b74638c12be9aa587e93cd18edfc9bc51a1c089ab2a19ee42beed9f497d	https://download.blender.org/peach/trailer/trailer_480p.mov	CC BY 3.0	(c) Blender Foundation, peach.blender.org
+tos-teaser.zip	f394ebe25189045de4ffccaaa0edee280dfd4993e4b118629474adb0548a7984	https://download.blender.org/demo/movies/tears-of-steel_teaser.mp4.zip	CC BY 3.0	(c) Blender Foundation, mango.blender.org
+maple.flac	f2a3cb72e3045ae05ba519f41e69da4c7e9c3d56afdc69a308cf4f6223029d0a	https://archive.org/download/MapleLeafRag/MapleLeafRag.flac	Public domain	Scott Joplin; archive.org/details/MapleLeafRag
+maple.mp3	f18a513598430e240bc25c887240f5769f5c3f86fd9e3af23269a1f7207d06b7	https://archive.org/download/MapleLeafRag/MapleLeafRag_vbr.mp3	Public domain	Scott Joplin; archive.org/details/MapleLeafRag
+maple.m4a	2fd6ecdfa219ab321b272b16bdc30b3aee4f72acf52e4d0f60054972142fc5dc	https://archive.org/download/MapleLeafRag/MapleLeafRag.m4a	Public domain	Scott Joplin; archive.org/details/MapleLeafRag
+maple.ogg	d2dda3d4f4c25f9296200dd6bb133eca2b902f13957e64c2e4aa2e06c0c5d927	https://archive.org/download/MapleLeafRag/MapleLeafRag.ogg	Public domain	Scott Joplin; archive.org/details/MapleLeafRag
+stars.flac	cd7aef93c271bf43ca11def5072f6e0307ccfed3a7bf639f97b7e495f61c6447	https://archive.org/download/starsstrp1906/starsstrp1906.flac	Public domain	Sousa's Band, 1906; archive.org/details/starsstrp1906
+stars.mp3	0a600448475bd96730021c20e562641031bb3ed8bdb480e955697d68c491bd0f	https://archive.org/download/starsstrp1906/starsstrp1906_vbr.mp3	Public domain	Sousa's Band, 1906; archive.org/details/starsstrp1906
+charleston.flac	5aac103b6eb2ecf4299c4ae6f730ec5aeb921f4a20795f2ed1b9d7c7c30ea29d	https://archive.org/download/charleston1925/charleston1925.flac	Public domain	Golden Gate Orchestra, 1925; archive.org/details/charleston1925
+charleston.mp3	00dc4403b51222a116c6e87011bb0168263488dc9586acfda2da4e66cae5d3c9	https://archive.org/download/charleston1925/charleston1925_vbr.mp3	Public domain	Golden Gate Orchestra, 1925; archive.org/details/charleston1925
+cookbook.pdf	42bb015b563f5ba8d392ad005ff03eec090dc42834d4ce1b380143041e7cc162	https://archive.org/download/continentalfish00montgoog/continentalfish00montgoog.pdf	Public domain	The continental fish cook, 1874; archive.org/details/continentalfish00montgoog
+rfc9110.pdf	60b30efa1048900833d1758440247fe8ac85a3134f2327388dcb24e07d814c89	https://www.rfc-editor.org/rfc/rfc9110.pdf	IETF Trust, free to copy unchanged	RFC 9110, HTTP Semantics
+demo.docx	269329fc7ae54b3f289b3ac52efde387edc2e566ef9a48d637e841022c7e0eab	https://calibre-ebook.com/downloads/demos/demo.docx	Free download	calibre's demonstration document, Kovid Goyal
+population.xlsx	aec49456a006a06bdaba1ec90f032e0412617da40cdda26709074fbc6bb528e6	https://www2.census.gov/programs-surveys/popest/tables/2020-2023/state/totals/NST-EST2023-POP.xlsx	Public domain	U.S. Census Bureau
+alice.txt	-	https://www.gutenberg.org/cache/epub/11/pg11.txt	Public domain	Lewis Carroll; Project Gutenberg 11
+alice.epub	-	https://www.gutenberg.org/ebooks/11.epub3.images	Public domain	Lewis Carroll; Project Gutenberg 11
+alice.html	-	https://www.gutenberg.org/cache/epub/11/pg11-images.html	Public domain	Lewis Carroll; Project Gutenberg 11
+holmes.epub	-	https://www.gutenberg.org/ebooks/1661.epub3.images	Public domain	Arthur Conan Doyle; Project Gutenberg 1661
+putty.exe	16cbe40fb24ce2d422afddb5a90a5801ced32ef52c22c2fc77b25a90837f28ad	https://the.earth.li/~sgtatham/putty/0.83/w64/putty.exe	MIT	Simon Tatham and others
+putty.zip	9a4376156971c17896fdb80b550b6f1c1dffd7bac40de5d7b16e774bad49cf76	https://the.earth.li/~sgtatham/putty/0.83/w64/putty.zip	MIT	Simon Tatham and others
+sqlite-tools.zip	8ce18347ea86a1ce65f33b533d2f144d8d1237140529fbf818574ca11fa13ad5	https://www.sqlite.org/2025/sqlite-tools-win-x64-3500400.zip	Public domain	SQLite
+jq.tar.gz	478c9ca129fd2e3443fe27314b455e211e0d8c60bc8ff7df703873deeee580c2	https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-1.7.1.tar.gz	MIT	jq
+jq-linux-amd64	5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5	https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64	MIT	jq
+hello.deb	2e6e2f1a0007dc43bc91c273fd36e91e40a4f1c2765a03eca68b70a42103878a	https://ftp.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb	GPL 3	GNU Hello, Debian
+rectangle.dmg	4c1502e73d8164cb7479bf4d003dffcbdcb6de2473b3b6112527f26f740dd4c7	https://github.com/rxhanson/Rectangle/releases/download/v0.85/Rectangle0.85.dmg	MIT	Rectangle, Ryan Hanson
+freedoom.zip	3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59	https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip	BSD	Freedoom project
+freedos-floppies.zip	75a4e11a7fce6f124e20927b3022b4b715a2a3f7324c5f5bfea42d90d80eb072	https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-FloppyEdition.zip	GPL and others	FreeDOS 1.3
+tinycore.iso	e2d98595cf62133df71516602c12aa685c6b4da19db3068d150e4946415d0d86	https://distro.ibiblio.org/tinycorelinux/15.x/x86/release/Core-current.iso	GPL 2 and others	Tiny Core Linux 15
+candolim.jpg	d7b8029b72f3d75f47f4873ce7ebf6b23fa05c6b769b45cf2874b021bbbcbaeb	https://commons.wikimedia.org/wiki/Special:FilePath/Candolim_Beach_in_Goa.jpg	CC0	S1ranand, Wikimedia Commons
+vizag.jpg	9cb8c499b24d3bd23187a6003668c35c2cad4f68d3e8fd653fae17631e39ae0c	https://commons.wikimedia.org/wiki/Special:FilePath/Silver_Gray-Vizag_beach-_India.jpg	CC0	Prof Ranga Sai, Wikimedia Commons
+station.jpg	06fc1c08e1ebf9c702fe5f2803d05048a4a851811fee0bd2f71c770330c2e6b9	https://commons.wikimedia.org/wiki/Special:FilePath/15th_Street-City_Hall_station.jpg	CC0	Ii2nmd, Wikimedia Commons
+lime-street.jpg	e3ccdeae3dc0efb27aed2e1a65c38e20dee6995ac9233d85d11215f312a2258e	https://commons.wikimedia.org/wiki/Special:FilePath/Lime_Street_buildings%2C_City_of_London.jpg	CC0	Robert von Oliva (naruciakk), Wikimedia Commons
+luxembourg.jpg	d73780536118198111f2cbc8d4bbff87b0ffa2d55cfae7514755d6f20e28f551	https://commons.wikimedia.org/wiki/Special:FilePath/Luxembourg_City_Hall_%2854540726309%29.jpg	CC0	Pierre Blaché, Wikimedia Commons
+squirrel.jpg	3a65c0f06f1d6a6d860003e628575ca81227b3ba8221005d5b205589a1ff34e9	https://commons.wikimedia.org/wiki/Special:FilePath/Melanistic_Sciurus_carolinensis_at_Jardin_botanique_Roger-Van_den_Hende.jpg	CC0	Wilfredo Rodríguez, Wikimedia Commons
+tabby.jpg	635fcf38e4260f64588f71fd048e2748bec66fe28525265b32f22783f44708b2	https://commons.wikimedia.org/wiki/Special:FilePath/Black_tabby_domestic_short-haired_cat.jpg	CC0	TooManyKarats, Wikimedia Commons
+scratching.jpg	4b4b116508d14307918e61c278be0974d1051978b203efd44a124c6911fe087e	https://commons.wikimedia.org/wiki/Special:FilePath/Cat_Scratching.jpg	CC0	Asabae2752, Wikimedia Commons
+kitten-06.jpg	c216e83fa8702b1008960b7a20ab7a0bfbdbcbc2f3518245a69d76c0106cb98b	https://commons.wikimedia.org/wiki/Special:FilePath/A_mother_cat_of_Meitei_domestic_cat_breed_%28Meitei_house_cat_variety%29_suckling_her_only_little_newborn_baby_kitten_06.jpg	CC0	Haoreima, Wikimedia Commons
+kitten-07.jpg	3dbf6502ac8e19126281ef0df91cc22f0418a4a9276c9154bd8acb2c5fb076d8	https://commons.wikimedia.org/wiki/Special:FilePath/A_mother_cat_of_Meitei_domestic_cat_breed_%28Meitei_house_cat_variety%29_suckling_her_only_little_newborn_baby_kitten_07.jpg	CC0	Haoreima, Wikimedia Commons
