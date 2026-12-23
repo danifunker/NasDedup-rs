@@ -6,7 +6,6 @@
 # still there. A file goes to the Recycle Bin. What does not pass is left alone.
 param([switch]$CheckOnly, [switch]$Yes)
 $ErrorActionPreference = 'Stop'
-if ([IntPtr]::Size -ne 8) { Write-Host 'This needs the 64-bit PowerShell.'; exit 1 }
 
 $files = @(
 #FILES#
@@ -16,23 +15,38 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class NasDedupBin {
+  // Windows leaves no gaps between these in a 32-bit program, and does in a 64-bit one.
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-  struct Operation {
+  struct Wide {
     public IntPtr Window; public uint What;
     [MarshalAs(UnmanagedType.LPWStr)] public string From;
     [MarshalAs(UnmanagedType.LPWStr)] public string To;
     public ushort Flags; public int Aborted; public IntPtr Names;
     [MarshalAs(UnmanagedType.LPWStr)] public string Title;
   }
-  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-  static extern int SHFileOperationW(ref Operation o);
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
+  struct Narrow {
+    public IntPtr Window; public uint What;
+    [MarshalAs(UnmanagedType.LPWStr)] public string From;
+    [MarshalAs(UnmanagedType.LPWStr)] public string To;
+    public ushort Flags; public int Aborted; public IntPtr Names;
+    [MarshalAs(UnmanagedType.LPWStr)] public string Title;
+  }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+  static extern int DoWide(ref Wide o);
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+  static extern int DoNarrow(ref Narrow o);
+  // To the bin, with a question only for what the bin cannot keep.
+  const ushort How = 0x40 | 0x10 | 0x4000 | 0x4;
   public static bool Take(string path) {
-    var o = new Operation();
-    o.What = 3;
-    o.From = path + "\0";
-    // To the bin, with a question only for what the bin cannot keep.
-    o.Flags = 0x40 | 0x10 | 0x4000 | 0x4;
-    return SHFileOperationW(ref o) == 0 && o.Aborted == 0;
+    if (IntPtr.Size == 8) {
+      var w = new Wide();
+      w.What = 3; w.From = path + "\0"; w.Flags = How;
+      return DoWide(ref w) == 0 && w.Aborted == 0;
+    }
+    var n = new Narrow();
+    n.What = 3; n.From = path + "\0"; n.Flags = How;
+    return DoNarrow(ref n) == 0 && n.Aborted == 0;
   }
 }
 '@
