@@ -175,7 +175,10 @@ fn name_in(passwd: &str, uid: libc::uid_t) -> Option<String> {
 
 pub fn account_name(owner_id: &str) -> Option<String> {
     let uid: libc::uid_t = owner_id.parse().ok()?;
-    if let Ok(accounts) = std::fs::read_to_string(HOST_ACCOUNTS) {
+    // A file of the container's own setup, never a scanned one.
+    #[allow(clippy::disallowed_methods)]
+    let accounts = std::fs::read_to_string(HOST_ACCOUNTS);
+    if let Ok(accounts) = accounts {
         return name_in(&accounts, uid);
     }
     let mut buf = vec![0 as libc::c_char; 16 * 1024];
