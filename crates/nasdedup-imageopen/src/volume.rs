@@ -10,6 +10,7 @@
 //! when the BPB is plausible, because boot loaders installed on ext volumes
 //! start with the same bytes.
 
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use anyhow::{anyhow, Result};
@@ -162,6 +163,8 @@ impl Volume {
             .fs
             .root()
             .map_err(|e| anyhow!("reading the root: {e}"))?;
+        // Folders entered, by where they are: a damaged one may lead back to itself many times.
+        let mut entered = HashSet::from([root.location]);
         let mut stack: Vec<(FileEntry, String, usize)> = vec![(root, String::new(), 0)];
         while let Some((dir, dir_path, depth)) = stack.pop() {
             let children = match self.fs.list_directory(&dir) {
@@ -205,6 +208,11 @@ impl Volume {
                 if kind == EntryKind::Dir {
                     if depth + 1 >= MAX_DEPTH {
                         on_error(&path, "nested too deep; taken for a loop and not entered");
+                    } else if !entered.insert(entry.handle.location) {
+                        on_error(
+                            &path,
+                            "a folder seen before; taken for a loop and not entered",
+                        );
                     } else {
                         stack.push((entry.handle, path, depth + 1));
                     }

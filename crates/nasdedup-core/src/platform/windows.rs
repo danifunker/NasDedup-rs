@@ -212,6 +212,10 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
     })
 }
 
+pub fn hostname() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
 pub fn local_time() -> super::LocalTime {
     // SAFETY: `t` is plain data and a live out-parameter.
     let t = unsafe {

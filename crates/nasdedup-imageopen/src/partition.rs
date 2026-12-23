@@ -36,7 +36,8 @@ impl Scheme {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Partition {
-    /// Position in the table, from 0. Logical MBR partitions follow the primaries.
+    /// Position in the table, from 0, empty slots counted. Logical MBR partitions follow the
+    /// four primary slots.
     pub index: u32,
     /// Byte offset of the partition within the image.
     pub offset: u64,
@@ -89,14 +90,18 @@ pub fn read_partition_map(src: &dyn ImageSource) -> Result<PartitionMap> {
         let partitions = gpt
             .entries
             .iter()
-            .filter(|e| !e.is_empty())
             .enumerate()
-            .map(|(i, e)| Partition {
-                index: i as u32,
-                offset: e.first_lba * SECTOR,
-                size: e.size_bytes(),
-                type_name: e.type_name().to_string(),
-                mbr_type: None,
+            .filter(|(_, e)| !e.is_empty())
+            .filter_map(|(i, e)| {
+                // An entry that starts outside the image is damage, as in an MBR.
+                let offset = e.first_lba.checked_mul(SECTOR).filter(|at| *at < len)?;
+                Some(Partition {
+                    index: i as u32,
+                    offset,
+                    size: e.size_bytes(),
+                    type_name: e.type_name().to_string(),
+                    mbr_type: None,
+                })
             })
             .collect();
         return Ok(PartitionMap {
@@ -105,23 +110,27 @@ pub fn read_partition_map(src: &dyn ImageSource) -> Result<PartitionMap> {
         });
     }
 
-    let mut entries: Vec<MbrPartitionEntry> = Vec::new();
+    let mut entries: Vec<(usize, MbrPartitionEntry)> = Vec::new();
     let mut logical: Vec<MbrPartitionEntry> = Vec::new();
-    for e in mbr.entries.iter().filter(|e| !e.is_empty()) {
+    for (i, e) in mbr
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.is_empty())
+    {
         if e.is_extended() {
             // A broken chain loses the logical partitions, not the primaries.
             logical.extend(parse_ebr_chain(&mut reader, e.start_lba).unwrap_or_default());
         } else {
-            entries.push(e.clone());
+            entries.push((i, e.clone()));
         }
     }
-    entries.extend(logical);
+    entries.extend((mbr.entries.len()..).zip(logical));
     let partitions: Vec<Partition> = entries
         .iter()
-        .filter(|e| e.start_lba > 0 && (e.start_lba as u64) * SECTOR < len)
-        .enumerate()
+        .filter(|(_, e)| e.start_lba > 0 && (e.start_lba as u64) * SECTOR < len)
         .map(|(i, e)| Partition {
-            index: i as u32,
+            index: *i as u32,
             offset: e.start_lba as u64 * SECTOR,
             size: e.size_bytes(),
             type_name: e.partition_type_name().to_string(),

@@ -37,6 +37,7 @@ rb-disk = ["dep:nasdedup-imageopen"]
 [[test]]
 name = "isolation"
 harness = false
+required-features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab"]
 
 [lints]
 workspace = true

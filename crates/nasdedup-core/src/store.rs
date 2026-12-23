@@ -353,6 +353,13 @@ pub fn set_dir_state(conn: &Connection, entry_id: i64, s: &DirState<'_>) -> Resu
     Ok(())
 }
 
+/// A rolled-up folder that could not be looked at: what is known of it stays.
+pub fn set_incomplete(conn: &Connection, entry_id: i64, scan: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE entries SET last_scan = ?2, incomplete = 1 WHERE entry_id = ?1")?
+        .execute(params![entry_id, scan])?;
+    Ok(())
+}
+
 /// The IDs of the rules' tags, in the rules' order.
 pub fn tag_ids(conn: &Connection, tags: &[TagDef]) -> Result<Vec<i64>> {
     tags.iter()

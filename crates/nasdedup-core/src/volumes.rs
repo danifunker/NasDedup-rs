@@ -127,7 +127,7 @@ pub(crate) fn check_same_volume(
 
 /// Every volume in the index, with whether it is here now.
 pub fn list(db: &Db) -> Result<Vec<VolumeStatus>> {
-    list_against(db, &platform::mounted_volumes())
+    list_against(db, &platform::mounted_parts())
 }
 
 /// [`list`] against a given set of connected volumes; tests supply their own.
@@ -162,9 +162,15 @@ pub fn list_against(db: &Db, mounted: &[VolumeInfo]) -> Result<Vec<VolumeStatus>
     let mut out = Vec::new();
     for row in rows {
         let (mut v, detected) = row?;
-        let here = mounted
+        let mut parts = mounted
             .iter()
-            .find(|m| detected.is_some() && m.volume_id == detected)
+            .filter(|m| detected.is_some() && m.volume_id == detected);
+        // Of several parts, the one the user knows: where it was scanned.
+        let known = parts
+            .clone()
+            .find(|m| Some(platform::slashed(&m.mount_root)) == v.mount_point);
+        let here = known
+            .or_else(|| parts.next())
             .cloned()
             .or_else(|| probe(&v, detected.as_deref()));
         v.state = match (&here, v.permanent) {
@@ -411,5 +417,8 @@ mod tests {
         assert_eq!(find("@syno/Games/a/b.iso"), at("/shares/Games/a/b.iso"));
         assert_eq!(find("@syno/Media/c.mkv"), at("/shares/Media/c.mkv"));
         assert_eq!(find("@syno/Other/d"), None);
+        // The list names the part that was scanned, not whichever is mounted first.
+        let shown = list_against(&db, &parts).unwrap();
+        assert_eq!(shown[0].mount_point.as_deref(), Some("/shares/Media"));
     }
 }

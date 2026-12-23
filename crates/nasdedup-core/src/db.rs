@@ -6,9 +6,12 @@
 //! than guessed at, which is also what the sync protocol will do.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{
+    params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
+};
 
 /// Every migration, in order. Append only; never edit one that has shipped.
 const MIGRATIONS: &[(u32, &str)] = &[
@@ -44,7 +47,14 @@ impl Db {
         #[allow(clippy::disallowed_methods)]
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         // WAL with synchronous=NORMAL: a commit per directory costs no fsync.
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // SQLite does not wait for others with this one step, so we do.
+        let patience = Instant::now() + Duration::from_secs(10);
+        while let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+            if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) || Instant::now() > patience {
+                return Err(e.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
     }
@@ -93,7 +103,11 @@ impl Db {
             );
         }
         for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v > current) {
-            let tx = self.conn.transaction()?;
+            // Another program may be opening the same new database: one of them does it.
+            let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+            if self.current_version()? >= *version {
+                continue;
+            }
             tx.execute_batch(sql)
                 .with_context(|| format!("applying migration {version}"))?;
             tx.execute(
@@ -179,10 +193,10 @@ impl WorkLock {
         #[allow(clippy::disallowed_methods)]
         let held = Connection::open(&name)
             .with_context(|| format!("opening {}", Path::new(&name).display()))?;
-        held.busy_timeout(std::time::Duration::ZERO)?;
+        held.busy_timeout(Duration::ZERO)?;
         match held.execute_batch("BEGIN EXCLUSIVE") {
             Ok(()) => Ok(Some(WorkLock { _held: held })),
-            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => Ok(None),
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
@@ -221,6 +235,26 @@ mod tests {
             .query_row("SELECT permanent FROM volumes", [], |r| r.get(0))
             .unwrap();
         assert!(!permanent);
+    }
+
+    // The app, the service and a command may all meet a new database at the same moment.
+    #[test]
+    fn a_new_database_can_be_opened_by_several_at_once() {
+        for _ in 0..5 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("new.db");
+            let start = std::sync::Barrier::new(6);
+            std::thread::scope(|s| {
+                let open = || {
+                    start.wait();
+                    Db::open(&path).map(|db| db.current_version().unwrap())
+                };
+                let all: Vec<_> = (0..6).map(|_| s.spawn(open)).collect();
+                for one in all {
+                    assert_eq!(one.join().unwrap().unwrap(), SCHEMA_VERSION);
+                }
+            });
+        }
     }
 
     #[test]

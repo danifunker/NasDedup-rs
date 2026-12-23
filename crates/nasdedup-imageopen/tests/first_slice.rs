@@ -130,6 +130,26 @@ fn a_fat_partition_behind_a_gpt_is_found_at_its_offset() {
     expect_the_fat_volume(open_volume(&src, &map.partitions[0]).unwrap());
 }
 
+// A damaged table must not send the reader outside the image, nor move the other entries.
+#[test]
+fn an_entry_outside_the_image_is_left_out_and_the_rest_keep_their_places() {
+    let disk_len = 4 * MIB as u64;
+    let data = Guid::from_string("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7").unwrap();
+    let far = u64::MAX / 512 + 2048;
+    let parts = [
+        (data, far, far + 10, "far".to_string()),
+        (data, 2048, 4095, "here".to_string()),
+    ];
+    let gpt = build_minimal_gpt(&parts, disk_len);
+    let mut disk = vec![0u8; disk_len as usize];
+    disk[..512].copy_from_slice(&Gpt::build_protective_mbr(disk_len / 512));
+    let primary = gpt.build_primary_gpt(disk_len / 512);
+    disk[512..512 + primary.len()].copy_from_slice(&primary);
+    let map = read_partition_map(&MemSource::new(disk)).unwrap();
+    let found: Vec<_> = map.partitions.iter().map(|p| (p.index, p.offset)).collect();
+    assert_eq!(found, [(1, MIB as u64)]);
+}
+
 // Brief: a partition no filesystem crate can parse is stored as `unparsed`, not guessed at.
 #[test]
 fn a_partition_nothing_recognises_is_unparsed_not_an_error() {

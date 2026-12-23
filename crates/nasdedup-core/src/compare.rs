@@ -260,7 +260,8 @@ impl Run<'_> {
                 && !m.placeholder
                 && m.size == job.size
                 && Some(m.mtime_ns) == job.mtime_ns
-                && m.file_id == job.file_id
+                // Not stored where the file system keeps none.
+                && (job.file_id.is_none() || m.file_id == job.file_id)
         };
         let now = places
             .iter()

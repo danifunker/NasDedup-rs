@@ -1,12 +1,11 @@
 //! 7z. Members are listed from the header with their stored CRC32. Its members
 //! are packed together in blocks, so reaching one means decompressing those
-//! before it: that is done only when some member looks like an archive itself.
-
-use std::collections::HashMap;
+//! before it: that is done only when some member looks like an archive itself, and
+//! only in its block and up to it.
 
 use anyhow::Result;
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
-use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
+use sevenz_rust2::{Archive, ArchiveEntry, BlockDecoder, Password};
 
 pub struct SevenZ;
 
@@ -16,7 +15,7 @@ impl Handler for SevenZ {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -27,39 +26,47 @@ impl Handler for SevenZ {
         }
     }
 
-    fn index(&self, src: &mut dyn ReadSeek, _name: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
-        let mut archive = ArchiveReader::new(src, Password::empty())?;
-        // The scan is parallel across files already.
-        archive.set_thread_count(1);
-        // Two members may share a name, so each name keeps its entries in order.
-        let mut wanted: HashMap<String, Vec<_>> = HashMap::new();
-        for file in &archive.archive().files {
+    fn index(&self, mut src: &mut dyn ReadSeek, _: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
+        let nothing = Password::empty();
+        let archive = Archive::read(&mut src, &nothing)?;
+        // By place and not by name, which two members may share.
+        let mut wanted = Vec::with_capacity(archive.files.len());
+        for file in &archive.files {
             let meta = meta_of(file);
             let id = ctx.emit_entry(meta.clone())?;
-            if file.has_stream() && ctx.wants_stream(&meta) {
-                wanted.entry(file.name().to_string()).or_default().push(id);
-            }
+            wanted.push((file.has_stream() && ctx.wants_stream(&meta)).then_some(id));
         }
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        let mut stopped = None;
-        let walked = archive.for_each_entries(|file, stream| {
-            let next = wanted.get_mut(file.name()).filter(|ids| !ids.is_empty());
-            if let Some(ids) = next {
-                if let Err(e) = ctx.emit_child_stream(ids.remove(0), stream) {
+        for block in 0..archive.blocks.len() {
+            let start = archive.stream_map.block_first_file_index[block];
+            let here = &archive.stream_map.file_block_index;
+            let last = (0..wanted.len()).rfind(|i| here[*i] == Some(block) && wanted[*i].is_some());
+            let Some(last) = last else {
+                continue;
+            };
+            let mut at = start;
+            let mut stopped = None;
+            // One thread: the scan is parallel across files already.
+            let decoder = BlockDecoder::new(1, block, &archive, &nothing, &mut src);
+            let walked = decoder.for_each_entries(&mut |_, member| {
+                let i = at;
+                at += 1;
+                let read = match wanted.get(i).copied().flatten() {
+                    Some(id) => ctx.emit_child_stream(id, member),
+                    None => Ok(()),
+                };
+                // To the member's end either way: the next one starts there.
+                if let Err(e) = read.and_then(|()| crate::skip(member, ctx)) {
                     stopped = Some(e);
                     return Ok(false);
                 }
+                Ok(i < last)
+            });
+            if let Some(e) = stopped {
+                return Err(e);
             }
-            // Read to the member's end either way: the next one starts there.
-            std::io::copy(stream, &mut std::io::sink())?;
-            Ok(true)
-        });
-        match stopped {
-            Some(e) => Err(e),
-            None => Ok(walked?),
+            walked?;
         }
+        Ok(())
     }
 }
 

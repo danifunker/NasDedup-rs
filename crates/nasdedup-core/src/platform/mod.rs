@@ -99,6 +99,18 @@ impl VolumeInfo {
         }
     }
 
+    /// Whether a file's ID stays its own. FAT has none: what the system reports there is the place
+    /// of its folder entry (Windows) or made up at each mount (Linux).
+    pub fn keeps_file_ids(&self) -> bool {
+        let fs = self.filesystem.as_deref().unwrap_or("").to_lowercase();
+        !(fs.starts_with("fat") || ["exfat", "vfat", "msdos"].contains(&fs.as_str()))
+    }
+
+    /// Whether `path` is all of this volume, and not just all of the part that is mounted here.
+    pub fn is_all(&self, path: &Path) -> bool {
+        self.prefix.is_empty() && path == self.mount_root
+    }
+
     /// Where a stored path is on this machine, or `None` when that part is not mounted here.
     pub fn locate(&self, stored: &str) -> Option<PathBuf> {
         let rel = if self.prefix.is_empty() {
@@ -179,20 +191,9 @@ pub fn account_name(owner_id: &str) -> Option<String> {
     imp::account_name(owner_id)
 }
 
-/// The volumes connected to this machine now. Drives with no medium, and network
-/// shares on Windows (asking a dead one can take a minute), are left out.
-pub fn mounted_volumes() -> Vec<VolumeInfo> {
-    let mut out: Vec<VolumeInfo> = Vec::new();
-    for v in mounted_parts() {
-        if !out.iter().any(|o| o.volume_id == v.volume_id) {
-            out.push(v);
-        }
-    }
-    out
-}
-
-/// Like [`mounted_volumes`], with an entry for every part of a volume that is mounted on its own.
-/// In a container that is given shares, the shares are all there is: none of them is the volume.
+/// The volumes connected to this machine now, with an entry for every part of one that is mounted
+/// on its own: in a container that is given shares, none of them is the volume. Drives with no
+/// medium, and network shares on Windows (asking a dead one can take a minute), are left out.
 pub fn mounted_parts() -> Vec<VolumeInfo> {
     let roots = imp::mount_roots().into_iter();
     let found = roots.filter_map(|root| volume_info(&root).ok());
@@ -258,13 +259,7 @@ pub fn hostname() -> String {
             }
         }
     }
-    // A system file, not something a scan found.
-    #[allow(clippy::disallowed_methods)]
-    let text = std::fs::read_to_string("/etc/hostname");
-    text.map(|s| s.trim().to_string())
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
+    imp::hostname().unwrap_or_else(|| "unknown".into())
 }
 
 #[cfg(test)]
@@ -282,6 +277,35 @@ mod tests {
         assert!(m.file_id.is_some());
         assert!(!m.placeholder);
         assert_eq!(stat(dir.path()).unwrap().kind, Kind::Dir);
+    }
+
+    // Between the look at a file and its opening, someone may have put a link in its place.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("a"), dir.path().join("link"));
+        std::fs::write(&file, b"x").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(open_read(&file).is_ok());
+        assert!(open_read(&link).is_err());
+    }
+
+    // Two Macs both called "unknown" could not be told apart.
+    #[test]
+    fn this_machine_has_a_name() {
+        assert!(imp::hostname().is_some_and(|n| !n.is_empty()));
+    }
+
+    #[test]
+    fn a_time_no_calendar_reaches_is_not_a_crash() {
+        #[cfg(unix)]
+        assert_eq!(unix::nanoseconds(i64::MAX / 1000, 1), i64::MAX);
+        for fs in ["FAT32", "exFAT", "vfat", "msdos"] {
+            let mut v = volume_info(&canonical(Path::new(".")).unwrap()).unwrap();
+            v.filesystem = Some(fs.into());
+            assert!(!v.keeps_file_ids(), "{fs}");
+        }
     }
 
     #[test]
@@ -326,6 +350,13 @@ mod tests {
         assert_eq!(media.locate("@syno/Media"), Some(root.to_path_buf()));
         assert_eq!(media.locate("@syno/MediaOther/a"), None);
         assert_eq!(media.locate("@syno/Software/a"), None);
+        // One share leaves the rest of the volume's space unseen, not unexplained.
+        assert!(!media.is_all(root));
+        let all = VolumeInfo {
+            prefix: String::new(),
+            ..media
+        };
+        assert!(all.is_all(root) && !all.is_all(&root.join("a")));
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -335,7 +366,7 @@ mod tests {
         let v = volume_info(&here).unwrap();
         // An overlay or a 9p mount has no ID of its own and is not listed.
         if v.volume_id.is_some() {
-            assert!(mounted_volumes().iter().any(|m| m.volume_id == v.volume_id));
+            assert!(mounted_parts().iter().any(|m| m.volume_id == v.volume_id));
         }
     }
 

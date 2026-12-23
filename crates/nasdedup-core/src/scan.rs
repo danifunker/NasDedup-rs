@@ -27,7 +27,11 @@
 //!
 //! Before anything is ended in a folder, the folder must still be on the volume the
 //! scan started on: a drive pulled mid-scan leaves an empty mount point behind,
-//! which is not a folder whose files were deleted.
+//! which is not a folder whose files were deleted. A rollup, too, only replaces what
+//! is recorded when the folder could be listed.
+//!
+//! FAT and exFAT keep no file IDs (`VolumeInfo::keeps_file_ids`), so there a renamed
+//! file is hashed again: an ID made up at each mount may be another file's.
 //!
 //! A folder a cloud service syncs is labelled with the service (`dirs.sync_provider`),
 //! whether or not its files are placeholders.
@@ -90,7 +94,7 @@ pub struct ScanOptions {
     /// Overrides the detected volume ID, for mounts whose device cannot be seen (containers).
     pub volume_id: Option<String>,
     pub agent_version: String,
-    /// Paths never walked: the agent's own database files.
+    /// Canonical paths never walked: the agent's own database files.
     pub skip_paths: Vec<PathBuf>,
     /// Test hook: directories whose listing fails as if permission were denied.
     #[doc(hidden)]
@@ -98,6 +102,9 @@ pub struct ScanOptions {
     /// Test hook: directories found empty because their drive was pulled.
     #[doc(hidden)]
     pub vanished_dirs: Vec<PathBuf>,
+    /// Test hook: the file system the tree claims to be on.
+    #[doc(hidden)]
+    pub filesystem: Option<String>,
     /// What opens level 3 files; with none, they are only hashed.
     pub handlers: Registry,
     /// Read names, sizes and dates only, whatever the rules say: no file is opened for its
@@ -125,6 +132,7 @@ impl ScanOptions {
             skip_paths: Vec::new(),
             fail_dirs: Vec::new(),
             vanished_dirs: Vec::new(),
+            filesystem: None,
             handlers: Registry::default(),
             quick: false,
             helper: None,
@@ -283,7 +291,10 @@ pub fn run_scan_monitored(
     if root_meta.kind != Kind::Dir {
         bail!("scan root {} is not a directory", root.display());
     }
-    let vol = platform::volume_info(&root)?;
+    let mut vol = platform::volume_info(&root)?;
+    if opts.filesystem.is_some() {
+        vol.filesystem.clone_from(&opts.filesystem);
+    }
     let machine_id = db.machine_id(&opts.agent_version)?;
     let (volume_id, volume_identified) = volume_id_for(opts, &vol, &machine_id);
     let mut notes = Vec::new();
@@ -374,14 +385,13 @@ pub fn run_scan_monitored(
         }
     }
     if completed {
-        let whole = root == vol.mount_root;
         let rules = &opts.rules;
         space::record(
             conn,
             scan_id,
             &volume_id,
             &vol,
-            whole,
+            &root,
             rules,
             &walker.counts,
         )?;
@@ -856,6 +866,23 @@ impl Walker<'_> {
         std::fs::read_dir(dir)
     }
 
+    /// Metadata as this volume can be trusted with it.
+    fn stat(&self, path: &Path) -> std::io::Result<FileMeta> {
+        let mut meta = platform::stat(path)?;
+        if !self.vol.keeps_file_ids() {
+            meta.file_id = None;
+        }
+        Ok(meta)
+    }
+
+    fn volume_gone(&mut self, folder: &str) {
+        self.error(
+            folder,
+            "volume",
+            "the volume was disconnected during the scan",
+        );
+    }
+
     /// Whether a folder is still on the volume this scan started on.
     fn volume_present(&self, dir: &Path) -> bool {
         !self.opts.vanished_dirs.iter().any(|p| p == dir)
@@ -882,7 +909,8 @@ impl Walker<'_> {
 
     /// Level 0: total the folder without recording what is in it.
     fn rollup_dir(&mut self, conn: &mut Connection, task: &DirTask) -> Result<()> {
-        let (mut total, mut clean) = (Rollup::default(), true);
+        // Whether the folder itself was seen; `clean` says that everything in it was, too.
+        let (mut total, mut clean, mut seen) = (Rollup::default(), true, true);
         let allocated_before = self.counts.bytes_allocated;
         let mut stack = vec![task.abs.clone()];
         while let Some(dir) = stack.pop() {
@@ -891,6 +919,7 @@ impl Walker<'_> {
                 Ok(l) => l,
                 Err(e) => {
                     clean = false;
+                    seen &= dir != task.abs;
                     self.error(&platform::slashed(&dir), "read-dir", e.to_string());
                     continue;
                 }
@@ -943,6 +972,10 @@ impl Walker<'_> {
                 }
             }
         }
+        if seen && !self.volume_present(&task.abs) {
+            (clean, seen) = (false, false);
+            self.volume_gone(&platform::slashed(&task.abs));
+        }
         total.allocated = self.counts.bytes_allocated - allocated_before;
         self.counts.rollup_dirs += 1;
         self.counts.rollup_files += total.files;
@@ -953,6 +986,11 @@ impl Walker<'_> {
 
         let tx = conn.transaction()?;
         self.label_sync(&tx, task)?;
+        if !seen {
+            store::set_incomplete(&tx, task.entry_id, self.scan)?;
+            self.flush_errors(&tx)?;
+            return Ok(tx.commit()?);
+        }
         // Anything recorded here while the folder had a higher level is superseded by the rollup.
         store::end_subtree(
             &tx,
@@ -1036,7 +1074,7 @@ impl Walker<'_> {
             let look = |(name, path): (String, PathBuf)| {
                 let slashed = platform::slashed(&path);
                 let skip = self.monitor.cancelled() || self.is_skipped(&path, &slashed);
-                let meta = (!skip).then(|| platform::stat(&path));
+                let meta = (!skip).then(|| self.stat(&path));
                 (name, path, slashed, meta)
             };
             children.into_par_iter().map(look).collect()
@@ -1101,11 +1139,7 @@ impl Walker<'_> {
             entry.note = *note;
             let entry_id = match existing.remove(name) {
                 Some(row) if row.kind == entry.kind => {
-                    if meta.kind == Kind::Dir {
-                        store::touch(&tx, row.entry_id, self.scan, level)?;
-                    } else {
-                        store::update_entry(&tx, row.entry_id, &entry)?;
-                    }
+                    store::update_entry(&tx, row.entry_id, &entry)?;
                     row.entry_id
                 }
                 other => {
@@ -1129,7 +1163,8 @@ impl Walker<'_> {
         for (file, outcome) in files.into_iter().zip(outcomes) {
             let (path, name) = (file.path.clone(), file.name.clone());
             let (slashed, meta, level) = (file.slashed.clone(), file.meta.clone(), file.level);
-            let entry_id = self.apply_file(&tx, dir_id, file, outcome)?;
+            let rel = child_rel(&task.rel, &name);
+            let entry_id = self.apply_file(&tx, dir_id, &rel, file, outcome)?;
             if level == 3 && !meta.placeholder {
                 if let Some(hash) = store::content_of(&tx, entry_id)? {
                     to_open.push(Candidate {
@@ -1145,11 +1180,7 @@ impl Walker<'_> {
 
         if listing_ok && !existing.is_empty() && !self.volume_present(&task.abs) {
             listing_ok = false;
-            self.error(
-                &dir_slashed,
-                "volume",
-                "the volume was disconnected during the scan",
-            );
+            self.volume_gone(&dir_slashed);
         }
         if listing_ok {
             // Whatever is still in `existing` was not listed: gone, or newly excluded.
@@ -1435,6 +1466,7 @@ impl Walker<'_> {
         &mut self,
         conn: &Connection,
         dir_id: i64,
+        rel: &str,
         file: FilePlan,
         outcome: Outcome,
     ) -> Result<i64> {
@@ -1536,13 +1568,13 @@ impl Walker<'_> {
                     row.entry_id
                 } else {
                     self.counts.changed += 1;
-                    store::end_entry(conn, row.entry_id, self.scan, "changed")?;
+                    self.end_row(conn, &row, rel, "changed")?;
                     store::insert_entry(conn, &entry)?
                 }
             }
             Plan::MetaOnly { old: Some(row) } => {
                 self.counts.changed += 1;
-                store::end_entry(conn, row.entry_id, self.scan, "changed")?;
+                self.end_row(conn, &row, rel, "changed")?;
                 store::insert_entry(conn, &entry)?
             }
             Plan::Hash { old: None, .. } | Plan::MetaOnly { old: None } => {
@@ -1554,7 +1586,11 @@ impl Walker<'_> {
                 entry.crc32 = from.crc32;
                 entry.detected_type = from.detected_type.as_deref();
                 let id = store::insert_entry(conn, &entry)?;
-                self.settle_reuse(conn, &from)?;
+                // One file under two spellings of one name, where the system ignores case.
+                let respelled = from.dir_id == dir_id
+                    && meta.nlink == Some(1)
+                    && from.name.to_lowercase() == name.to_lowercase();
+                self.settle_reuse(conn, &from, respelled)?;
                 id
             }
             Plan::Placeholder { old, same } => {
@@ -1566,7 +1602,7 @@ impl Walker<'_> {
                     }
                     other => {
                         if let Some(row) = other {
-                            store::end_entry(conn, row.entry_id, self.scan, "changed")?;
+                            self.end_row(conn, &row, rel, "changed")?;
                         }
                         entry.note = Some("cloud placeholder, content not read");
                         store::insert_entry(conn, &entry)?
@@ -1579,7 +1615,7 @@ impl Walker<'_> {
     }
 
     // After reusing `from`'s hash: a rename if its path is gone, a hard link if it is still there.
-    fn settle_reuse(&mut self, conn: &Connection, from: &Row) -> Result<()> {
+    fn settle_reuse(&mut self, conn: &Connection, from: &Row, respelled: bool) -> Result<()> {
         if from.deleted_in_scan.is_some() {
             // Its folder was walked first and called it deleted; now we know where it went.
             store::set_end_reason(conn, from.entry_id, "moved")?;
@@ -1594,6 +1630,10 @@ impl Walker<'_> {
         old_path.push(platform::name_from_text(&from.name));
         match std::fs::symlink_metadata(&old_path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                store::end_entry(conn, from.entry_id, self.scan, "moved")?;
+                self.counts.renamed += 1;
+            }
+            Ok(_) if respelled => {
                 store::end_entry(conn, from.entry_id, self.scan, "moved")?;
                 self.counts.renamed += 1;
             }

@@ -11,6 +11,8 @@
 
 use std::sync::Arc;
 
+#[cfg(any(feature = "sevenz", feature = "tar"))]
+use nasdedup_core::handler::IndexCtx;
 use nasdedup_core::handler::{Confidence, Handler};
 use nasdedup_core::rules::ExternalDef;
 use nasdedup_core::Registry;
@@ -53,6 +55,52 @@ pub fn registry(externals: &[ExternalDef]) -> Registry {
         }
     }
     Registry::new(handlers)
+}
+
+/// Keeps what became of a reader, of which the context only makes a note on the member.
+#[cfg(any(feature = "lha", feature = "tar"))]
+struct Remembers<R> {
+    inner: R,
+    bytes: u64,
+    failed: Option<String>,
+}
+
+#[cfg(any(feature = "lha", feature = "tar"))]
+impl<R> Remembers<R> {
+    fn new(inner: R) -> Self {
+        Remembers {
+            inner,
+            bytes: 0,
+            failed: None,
+        }
+    }
+}
+
+#[cfg(any(feature = "lha", feature = "tar"))]
+impl<R: std::io::Read> std::io::Read for Remembers<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf);
+        match &read {
+            Ok(n) => self.bytes += *n as u64,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => self.failed = Some(e.to_string()),
+        }
+        read
+    }
+}
+
+/// Read a member to its end without looking at it, where the next one starts behind it.
+#[cfg(any(feature = "sevenz", feature = "tar"))]
+fn skip(member: &mut dyn std::io::Read, ctx: &mut dyn IndexCtx) -> anyhow::Result<()> {
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        match member.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => ctx.skipped(n as u64)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// `Maybe` when the name has one of these extensions.

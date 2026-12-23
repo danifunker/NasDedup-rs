@@ -19,7 +19,8 @@
 //! - A **panic** in a parser is caught and becomes a note, like any error.
 //!
 //! A container cut short is stored with what was listed, `complete = 0` and a
-//! note, and is not tried again until its handler's version changes. A file that
+//! note, and is not tried again until its handler's version changes, unless it was
+//! the scan's own limit that ran out: then the next scan opens it again. A file that
 //! could not be read, or changed while being read, stores nothing.
 
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
@@ -45,6 +46,8 @@ const NOTES_KEPT: usize = 5;
 const PATH_LIMIT: usize = 32 << 10;
 
 pub(crate) const TOO_LARGE: &str = "not opened: larger than the scratch space allowed";
+/// Says nothing about the archive itself: the next scan tries it again.
+pub(crate) const SCAN_SPENT: &str = "stopped: more expanded bytes than one scan may have";
 const NOT_WRITTEN: &str = "not opened: the scratch folder could not be written";
 
 pub(crate) type Hash = [u8; 32];
@@ -385,7 +388,7 @@ impl Ctx<'_, '_> {
             return self.stop("stopped: more expanded bytes than one container may have");
         }
         if in_scan > limits.scan_bytes {
-            return self.stop("stopped: more expanded bytes than one scan may have");
+            return self.stop(SCAN_SPENT);
         }
         let allowed = self.stored_bytes.saturating_mul(limits.ratio);
         if self.expanded > allowed.max(RATIO_FLOOR) {
@@ -500,6 +503,12 @@ impl IndexCtx for Ctx<'_, '_> {
                 break;
             }
         }
+        if let Some(stated) = self.members[i].meta.size.filter(|stated| total < *stated) {
+            // What came is part of a file: its hash would be that of nothing on any disk.
+            let note = format!("cut short: {total} of {stated} bytes are there");
+            self.note_entry(entry, &note);
+            return Ok(());
+        }
         let hash: Hash = sha.finalize().into();
         let crc = crc.finalize();
         let member = &mut self.members[i];
@@ -528,6 +537,10 @@ impl IndexCtx for Ctx<'_, '_> {
 
     fn scratch_copy(&mut self, src: &mut dyn ReadSeek, name: &str) -> Result<ScratchFile> {
         self.engine.host.scratch_copy(src, name)
+    }
+
+    fn skipped(&mut self, bytes: u64) -> Result<()> {
+        self.spend(bytes)
     }
 
     fn note_entry(&mut self, entry: EntryId, note: &str) {

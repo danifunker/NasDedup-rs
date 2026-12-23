@@ -41,14 +41,28 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         kind,
         size: m.len(),
         allocated: Some(m.blocks() * 512),
-        mtime_ns: m.mtime() * 1_000_000_000 + m.mtime_nsec(),
-        ctime_ns: Some(m.ctime() * 1_000_000_000 + m.ctime_nsec()),
+        mtime_ns: nanoseconds(m.mtime(), m.mtime_nsec()),
+        ctime_ns: Some(nanoseconds(m.ctime(), m.ctime_nsec())),
         file_id: Some(format!("{:x}", m.ino())),
         nlink: Some(m.nlink()),
         owner: Some(m.uid().to_string()),
         dev: Some(m.dev()),
         placeholder: is_placeholder(&m),
     })
+}
+
+// A damaged or invented time may lie past the year 2262, where 64 bits of nanoseconds end.
+pub(super) fn nanoseconds(seconds: i64, rest: i64) -> i64 {
+    seconds.saturating_mul(1_000_000_000).saturating_add(rest)
+}
+
+pub fn hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: a live buffer; one byte is kept back so that it always ends in a NUL.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len() - 1) };
+    let len = buf.iter().position(|b| *b == 0)?;
+    let name = String::from_utf8_lossy(&buf[..len]).trim().to_string();
+    (rc == 0 && !name.is_empty()).then_some(name)
 }
 
 // SF_DATALESS: an iCloud (or other file-provider) file whose content is not on disk.
@@ -67,13 +81,13 @@ fn is_placeholder(_m: &Metadata) -> bool {
 #[allow(clippy::disallowed_methods)]
 pub fn open_read(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
+    let open = |flags| {
+        let mut how = fs::OpenOptions::new();
+        how.read(true).custom_flags(flags).open(path)
+    };
     // O_NOATIME is refused (EPERM) unless we own the file or are root; then read normally.
-    match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOATIME)
-        .open(path)
-    {
-        Err(e) if e.raw_os_error() == Some(libc::EPERM) => File::open(path),
+    match open(libc::O_NOFOLLOW | libc::O_NOATIME) {
+        Err(e) if e.raw_os_error() == Some(libc::EPERM) => open(libc::O_NOFOLLOW),
         other => other,
     }
 }
@@ -81,7 +95,9 @@ pub fn open_read(path: &Path) -> io::Result<File> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 #[allow(clippy::disallowed_methods)]
 pub fn open_read(path: &Path) -> io::Result<File> {
-    File::open(path)
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut how = fs::OpenOptions::new();
+    how.read(true).custom_flags(libc::O_NOFOLLOW).open(path)
 }
 
 /// Nice value for a scan: well behind normal work, yet it still moves on a busy machine.
@@ -213,7 +229,22 @@ fn highest_on_device(path: &Path) -> io::Result<PathBuf> {
     Ok(root)
 }
 
+// Not statvfs, whose block counts have 32 bits here: a share of more than 16 TiB would wrap.
+#[cfg(target_os = "macos")]
+fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
+    let c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `c` is a valid path and `st` is a properly sized out-parameter.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unit = st.f_bsize as u64;
+    Ok((st.f_blocks * unit, st.f_bavail * unit))
+}
+
 // The statvfs field widths differ by platform, so the casts are not always no-ops.
+#[cfg(not(target_os = "macos"))]
 #[allow(clippy::unnecessary_cast)]
 fn statvfs(path: &Path) -> io::Result<(u64, u64)> {
     let c = CString::new(path.as_os_str().as_bytes())
@@ -319,6 +350,8 @@ pub fn mount_roots() -> Vec<PathBuf> {
         // Disks and shares; the rest is proc, tmpfs and the like.
         .filter(|m| m.source.starts_with('/') || m.source.contains(":/"))
         .map(|m| m.mount_point)
+        // Docker mounts single files (/etc/hosts), which are on the NAS's volume but not a part of it.
+        .filter(|p| p.is_dir())
         .collect()
 }
 
@@ -391,8 +424,12 @@ fn volume_uuid(mount_point: &Path) -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn mount_roots() -> Vec<PathBuf> {
     let mut roots = vec![PathBuf::from("/"), PathBuf::from("/System/Volumes/Data")];
+    let here = |p: &Path| fs::symlink_metadata(p).ok();
+    let around = here(Path::new("/Volumes")).map(|m| m.dev());
+    // The startup disk is a link here, and a folder left behind by a drive is not a volume.
+    let mounted = |p: &PathBuf| here(p).is_some_and(|m| m.is_dir() && Some(m.dev()) != around);
     if let Ok(volumes) = fs::read_dir("/Volumes") {
-        roots.extend(volumes.flatten().map(|e| e.path()));
+        roots.extend(volumes.flatten().map(|e| e.path()).filter(mounted));
     }
     roots
 }

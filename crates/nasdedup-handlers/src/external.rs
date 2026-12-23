@@ -91,6 +91,8 @@ impl Handler for External {
         let file = canonical(copy.path())?;
         let file = file.to_str().context("the scratch path is not text")?;
         let args = self.arguments(file);
+        // Beside the copy: a program that writes where it stands writes in our own folder.
+        let at = copy.path().parent().context("the copy is in a folder")?;
         let limit = Duration::from_secs(self.def.timeout_seconds);
         let ctx = std::cell::RefCell::new(ctx);
         let cancelled = || ctx.borrow().cancelled();
@@ -99,7 +101,7 @@ impl Handler for External {
             Speaks::Json => json_line(line, *ctx.borrow_mut()),
             Speaks::SevenZip => record.line(line, *ctx.borrow_mut()),
         };
-        let code = run_lines(&self.program, &args, limit, &cancelled, &mut line)?;
+        let code = run_lines(&self.program, &args, at, limit, &cancelled, &mut line)?;
         record.end(*ctx.borrow_mut())?;
         if code != 0 {
             bail!("{} ended with code {code}", self.def.name);

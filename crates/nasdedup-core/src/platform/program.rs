@@ -1,5 +1,9 @@
 //! Running another program and reading what it prints, line by line, with a time
 //! limit. The program gets no input, and no window even when a desktop app runs it.
+//!
+//! Its current folder is one the caller names, never ours, which may be a folder that is
+//! scanned: a program that writes where it stands must not write there. On Unix,
+//! programs it started itself are ended with it.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -17,16 +21,24 @@ struct Running(Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
+        // The whole group, which a script's own children are in. Its number is not reused while
+        // the program itself has not been waited for.
+        #[cfg(unix)]
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SAFETY: a plain call; the group is one we made.
+            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
-/// Run `program` and hand each line it prints to `line`. An error from `line`, a cancel or
-/// the time limit ends the program. Returns its exit code.
+/// Run `program` in the folder `at` and hand each line it prints to `line`. An error from
+/// `line`, a cancel or the time limit ends the program. Returns its exit code.
 pub fn run_lines(
     program: &Path,
     args: &[String],
+    at: &Path,
     limit: Duration,
     cancelled: &dyn Fn() -> bool,
     line: &mut dyn FnMut(&str) -> Result<()>,
@@ -34,9 +46,12 @@ pub fn run_lines(
     let mut command = Command::new(program);
     command
         .args(args)
+        .current_dir(at)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -114,7 +129,8 @@ mod tests {
             seen.push(l.trim().to_string());
             Ok(())
         };
-        let code = run_lines(program, &args, limit, &|| false, &mut keep);
+        let at = std::env::temp_dir();
+        let code = run_lines(program, &args, &at, limit, &|| false, &mut keep);
         (code, seen)
     }
 
@@ -129,8 +145,41 @@ mod tests {
         assert_eq!(code.unwrap(), 3);
         assert_eq!(seen, ["one", "two"]);
         let missing = Path::new("/no/such/program");
-        let none = run_lines(missing, &[], Duration::ZERO, &|| false, &mut |_| Ok(()));
+        let at = std::env::temp_dir();
+        let none = run_lines(
+            missing,
+            &[],
+            &at,
+            Duration::ZERO,
+            &|| false,
+            &mut |_| Ok(()),
+        );
         assert!(none.unwrap_err().to_string().contains("could not be run"));
+    }
+
+    // `nasdedup scan .` stands in a scanned folder. What it runs must not.
+    #[test]
+    fn a_program_does_not_stand_where_we_do() {
+        let there = crate::platform::canonical(&std::env::temp_dir()).unwrap();
+        let (_, seen) = run(
+            if cfg!(windows) { "cd" } else { "pwd -P" },
+            Duration::from_secs(20),
+        );
+        let seen = crate::platform::canonical(Path::new(&seen[0])).unwrap();
+        assert_eq!(seen, there);
+    }
+
+    // The program is a script, and what hangs is something it started.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_program_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("still-here");
+        let script = format!("(sleep 1; touch '{}') & wait", mark.display());
+        let (code, _) = run(&script, Duration::from_millis(200));
+        assert!(code.is_err());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!mark.exists());
     }
 
     #[test]

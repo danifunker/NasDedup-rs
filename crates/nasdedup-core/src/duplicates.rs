@@ -710,6 +710,11 @@ pub struct Place {
 /// Folders tried as the place an archive was unpacked to.
 const PLACES_TRIED: i64 = 50;
 
+/// The members to look for: files that hold something. A size of 0 with neither a hash nor the
+/// checksum of nothing stands for one the archive did not state, and no file on disk matches it.
+const LOOKED_FOR: &str = "m.kind = 'file' AND (m.size > 0
+    OR (m.content_hash IS NULL AND COALESCE(m.crc32, 1) <> 0))";
+
 /// Matches a member against a live file by contents, or by size and stored checksum. The
 /// file's own checksum was made while reading all of it.
 const SAME_FILE: &str = "f.kind = 'file' AND f.deleted_in_scan IS NULL AND +f.parent_entry IS NULL
@@ -788,7 +793,7 @@ fn unpacked(db: &Db, hash: &[u8], around: &mut Vec<Vec<u8>>) -> Result<Option<Un
             "SELECT CASE WHEN c.content_hash IS NOT NULL THEN m.content_hash END
              FROM members m LEFT JOIN containers c ON c.content_hash = m.content_hash
                  AND c.handler_id <> 'none' AND c.complete = 1
-             WHERE m.container_hash = ?1 AND m.kind = 'file' AND m.size > 0
+             WHERE m.container_hash = ?1 AND {LOOKED_FOR}
                AND NOT EXISTS (SELECT 1 FROM entries f WHERE {SAME_FILE})
              ORDER BY c.content_hash IS NOT NULL"
         ))?;

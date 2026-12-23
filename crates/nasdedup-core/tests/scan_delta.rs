@@ -24,7 +24,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("tree");
+        // As the controller does; the temp folder may be named by a link or in short form.
+        let root = canonical(tmp.path()).unwrap().join("tree");
         fs::create_dir(&root).unwrap();
         Fixture {
             _tmp: tmp,
@@ -863,4 +864,106 @@ fn a_quick_scan_reads_no_contents_and_forgets_none() {
     assert_eq!(n, 0, "not even its first bytes");
     assert_eq!(fx.scan().counts.hashed_files, 2);
     assert!(hashed(&fx, "changed.txt") && hashed(&fx, "new.txt"));
+}
+
+// Rows are ended when what they describe is gone: also when a file now has the folder's name.
+#[test]
+fn a_folder_replaced_by_a_file_ends_what_was_in_it() {
+    let mut fx = Fixture::new();
+    fx.write("x/a.txt", b"a");
+    fx.write("x/deep/b.txt", b"b");
+    fx.scan();
+    fs::remove_dir_all(fx.root.join("x")).unwrap();
+    fx.write("x", b"now a file");
+    let report = fx.scan();
+    for rel in ["x/a.txt", "x/deep", "x/deep/b.txt"] {
+        assert_eq!(fx.rows(rel)[0].1, Some(report.scan_id), "{rel} is ended");
+    }
+    assert!(fx.live_hash("x").is_some());
+}
+
+// A rollup replaces what was recorded in a folder, but only a rollup that saw the folder.
+#[test]
+fn a_rollup_of_a_folder_that_cannot_be_seen_ends_nothing() {
+    let mut fx = Fixture::new();
+    fx.write("build/x.o", &[1; 100]);
+    fx.scan();
+    let rules =
+        Rules::from_toml("default_level = 2\n[[rule]]\nglob = \"**/build\"\nlevel = 0\n").unwrap();
+    let build = fx.root.join("build");
+    let good = ScanOptions::new(&fx.root, rules);
+    let mut unreadable = good.clone();
+    unreadable.fail_dirs = vec![build.clone()];
+    let mut pulled = good.clone();
+    pulled.vanished_dirs = vec![build];
+    let rollup = |fx: &Fixture| -> (Option<i64>, bool) {
+        let sql = "SELECT rollup_bytes, incomplete FROM entries WHERE name = 'build'";
+        let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        fx.db.conn.query_row(sql, [], row).unwrap()
+    };
+    for opts in [&unreadable, &pulled] {
+        let report = fx.scan_with(opts.clone());
+        assert_eq!(report.counts.incomplete_dirs, 1);
+        assert_eq!(report.errors.len(), 1);
+        assert!(fx.live_hash("build/x.o").is_some());
+        assert_eq!(rollup(&fx), (None, true));
+    }
+    fx.scan_with(good);
+    assert_eq!(rollup(&fx), (Some(100), false));
+    // The last figure stays when the folder is out of reach again.
+    for opts in [unreadable, pulled] {
+        fx.scan_with(opts);
+        assert_eq!(rollup(&fx), (Some(100), true));
+    }
+}
+
+// FAT keeps no file IDs: systems make them up from a file's place or at each mount. With equal
+// sizes and dates, as in a ROM set, another file's hash would be taken for this one's.
+#[test]
+fn file_ids_of_a_fat_volume_are_not_believed() {
+    let mut fx = Fixture::new();
+    fx.write("a.rom", b"aaaa");
+    let mut opts = ScanOptions::new(&fx.root, Rules::uniform(2));
+    opts.filesystem = Some("exFAT".into());
+    fx.scan_with(opts.clone());
+    let ids = "SELECT COUNT(file_id) FROM entries WHERE kind = 'file'";
+    let n: i64 = fx.db.conn.query_row(ids, [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+    fs::rename(fx.root.join("a.rom"), fx.root.join("b.rom")).unwrap();
+    let report = fx.scan_with(opts.clone());
+    assert_eq!((report.counts.hashed_files, report.counts.renamed), (1, 0));
+    // And a file that is still there is not read again for want of an ID.
+    assert_eq!(fx.scan_with(opts).counts.hashed_files, 0);
+}
+
+// Windows and macOS keep the old spelling working, so the old name seems to be there still.
+#[test]
+fn a_change_of_case_alone_is_a_rename() {
+    let mut fx = Fixture::new();
+    fx.write("Name.txt", b"text");
+    fx.scan();
+    fs::rename(fx.root.join("Name.txt"), fx.root.join("name.TXT")).unwrap();
+    let c = fx.scan().counts;
+    assert_eq!((c.renamed, c.hardlinks, c.deleted), (1, 0, 0));
+    assert_eq!(fx.rows("Name.txt")[0].2.as_deref(), Some("moved"));
+    assert!(fx.live_hash("name.TXT").is_some());
+}
+
+// A folder's row follows the folder: its time and owner are not those of the first scan forever.
+#[test]
+fn a_folders_own_metadata_is_kept_up_to_date() {
+    let mut fx = Fixture::new();
+    fx.write("d/a.txt", b"a");
+    fx.scan();
+    fx.db
+        .conn
+        .execute(
+            "UPDATE entries SET owner = 'old', mtime_ns = 1 WHERE name = 'd'",
+            [],
+        )
+        .unwrap();
+    fx.scan();
+    let sql = "SELECT COUNT(*) FROM entries WHERE name = 'd' AND (owner = 'old' OR mtime_ns = 1)";
+    let stale: i64 = fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(stale, 0);
 }

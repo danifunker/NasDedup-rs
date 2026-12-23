@@ -2,6 +2,11 @@
 //! hashed. The reader starts at the beginning of a cabinet's folder for every
 //! file, so the work grows with the square of the number of files: past
 //! [`WORK_LIMIT`] the rest are listed without a hash, and say so.
+//!
+//! The reader also finds files by name, so of several with one name only the first
+//! can be read.
+
+use std::collections::HashSet;
 
 use anyhow::Result;
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
@@ -17,7 +22,7 @@ impl Handler for Cab {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -40,6 +45,7 @@ impl Handler for Cab {
                 start += size;
             }
         }
+        let mut names = HashSet::new();
         let mut work = 0u64;
         for (name, start, size) in files {
             let id = ctx.emit_entry(EntryMeta {
@@ -50,6 +56,10 @@ impl Handler for Cab {
                 mtime_ns: None,
                 crc32: None,
             })?;
+            if !names.insert(name.clone()) {
+                ctx.note_entry(id, "not hashed: another member has this name");
+                continue;
+            }
             work = work.saturating_add(start);
             if work > WORK_LIMIT {
                 ctx.note_entry(id, "not hashed: too far into a large cabinet");

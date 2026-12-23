@@ -5,10 +5,14 @@
 //! tar's members are listed directly, so `x.tar.gz` is one archive and not two;
 //! otherwise it is an archive of one file, named after it (`x.txt.gz` holds
 //! `x.txt`).
+//!
+//! GNU tar can store a file with holes under a made-up name, behind a map of the
+//! holes. The tar crate does not put that together, so such a file is listed as what
+//! it is and not hashed.
 
 use std::io::{Cursor, Read};
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
 use tar::EntryType;
 
@@ -41,7 +45,8 @@ fn is_tar(head: &[u8]) -> bool {
             }
         })
         .sum();
-    block[0] != 0 && sum == stored
+    // A header of extended fields may have no name, and then has the newer mark.
+    (block[0] != 0 || block[257..].starts_with(b"ustar")) && sum == stored
 }
 
 fn list_tar(src: impl Read, ctx: &mut dyn IndexCtx) -> Result<()> {
@@ -55,24 +60,57 @@ fn list_tar(src: impl Read, ctx: &mut dyn IndexCtx) -> Result<()> {
             EntryType::Link => "hardlink",
             EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => "file",
             // Devices, pipes and headers that describe other entries.
-            _ => continue,
+            _ => {
+                crate::skip(&mut entry, ctx)?;
+                continue;
+            }
         };
+        let mtime = header.mtime().ok();
+        let sparse = sparse_file(&mut entry)?;
+        let holes = sparse.is_some();
+        let (path, size) = sparse.unwrap_or_else(|| {
+            let path = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+            (path, entry.size())
+        });
         let meta = EntryMeta {
-            path: crate::clean_path(&String::from_utf8_lossy(&entry.path_bytes())),
+            path: crate::clean_path(&path),
             kind,
-            size: (kind == "file").then(|| entry.size()),
-            mtime_ns: header
-                .mtime()
-                .ok()
-                .map(|t| (t as i64).saturating_mul(1_000_000_000)),
+            size: (kind == "file").then_some(size),
+            mtime_ns: mtime.map(|t| (t as i64).saturating_mul(1_000_000_000)),
             crc32: None,
         };
         let id = ctx.emit_entry(meta)?;
-        if kind == "file" {
+        if holes {
+            ctx.note_entry(id, "not hashed: a sparse file");
+            crate::skip(&mut entry, ctx)?;
+        } else if kind == "file" {
             ctx.emit_child_stream(id, &mut entry)?;
         }
     }
     Ok(())
+}
+
+/// The real name and size of a file GNU tar stored with a map of its holes.
+fn sparse_file(entry: &mut tar::Entry<'_, impl Read>) -> Result<Option<(String, u64)>> {
+    let stored = entry.size();
+    let own = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+    let Some(fields) = entry.pax_extensions()? else {
+        return Ok(None);
+    };
+    let (mut sparse, mut name, mut size) = (false, own, stored);
+    for field in fields.flatten() {
+        let Some(key) = field.key_bytes().strip_prefix(b"GNU.sparse.") else {
+            continue;
+        };
+        sparse = true;
+        let value = String::from_utf8_lossy(field.value_bytes());
+        match key {
+            b"name" => name = value.into_owned(),
+            b"realsize" | b"size" => size = value.parse().unwrap_or(size),
+            _ => {}
+        }
+    }
+    Ok(sparse.then_some((name, size)))
 }
 
 pub struct Tar;
@@ -83,7 +121,7 @@ impl Handler for Tar {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn streams(&self) -> bool {
@@ -112,7 +150,7 @@ impl Handler for Compressed {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn streams(&self) -> bool {
@@ -139,7 +177,7 @@ impl Handler for Compressed {
         let peeked = (&mut plain).take(BLOCK as u64).read_to_end(&mut head);
         let tar = is_tar(&head);
         // What was peeked at goes back in front; an error met while peeking is met again.
-        let mut whole = Cursor::new(head).chain(plain);
+        let whole = Cursor::new(head).chain(plain);
         if tar {
             return list_tar(whole, ctx);
         }
@@ -152,7 +190,13 @@ impl Handler for Compressed {
         };
         let id = ctx.emit_entry(meta)?;
         peeked?;
-        ctx.emit_child_stream(id, &mut whole)
+        let mut whole = crate::Remembers::new(whole);
+        ctx.emit_child_stream(id, &mut whole)?;
+        // It is all there is in here, so what is wrong with it is wrong with the whole.
+        match whole.failed {
+            Some(e) => bail!("damaged or cut short: {e}"),
+            None => Ok(()),
+        }
     }
 }
 

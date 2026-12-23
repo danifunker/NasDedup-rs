@@ -2,7 +2,7 @@
 //! so every member is read and hashed. Methods the decoder does not know are
 //! listed with a note.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use delharc::header::{OsType, TimestampResult};
 use delharc::LhaDecodeReader;
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
@@ -15,7 +15,7 @@ impl Handler for Lha {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn streams(&self) -> bool {
@@ -35,8 +35,11 @@ impl Handler for Lha {
     fn index(&self, src: &mut dyn ReadSeek, _name: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
         // Its errors carry the reader, which does not outlive this call.
         let mut lha = LhaDecodeReader::new(src).map_err(|e| anyhow!("{e}"))?;
+        // The library takes the end of the file for the end of the archive, wherever it comes.
+        let mut damaged = 0;
         loop {
             let header = lha.header();
+            let size = header.original_size;
             let is_dir = header.is_directory();
             let meta = EntryMeta {
                 path: crate::clean_path(&readable(
@@ -44,7 +47,7 @@ impl Handler for Lha {
                     header.parse_os_type() == Ok(OsType::Amiga),
                 )),
                 kind: if is_dir { "dir" } else { "file" },
-                size: Some(header.original_size),
+                size: Some(size),
                 mtime_ns: match header.parse_last_modified() {
                     // Any other form is local time in an unknown zone.
                     TimestampResult::Utc(t) => t.timestamp_nanos_opt(),
@@ -55,7 +58,11 @@ impl Handler for Lha {
             let id = ctx.emit_entry(meta)?;
             if !is_dir {
                 if lha.is_decoder_supported() {
-                    ctx.emit_child_stream(id, &mut lha)?;
+                    let mut member = crate::Remembers::new(&mut lha);
+                    ctx.emit_child_stream(id, &mut member)?;
+                    if member.failed.is_some() || member.bytes < size {
+                        damaged += 1;
+                    }
                     if lha.crc_check().is_err() {
                         ctx.note_entry(id, "its checksum does not match");
                     }
@@ -64,9 +71,13 @@ impl Handler for Lha {
                 }
             }
             if !lha.next_file().map_err(|e| anyhow!("{e}"))? {
-                return Ok(());
+                break;
             }
         }
+        if damaged > 0 {
+            bail!("{damaged} members are damaged or cut short");
+        }
+        Ok(())
     }
 }
 

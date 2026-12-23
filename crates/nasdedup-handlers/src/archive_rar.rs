@@ -29,7 +29,7 @@ impl Handler for Rar {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -41,13 +41,15 @@ impl Handler for Rar {
     }
 
     fn index(&self, src: &mut dyn ReadSeek, _name: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
+        let len = src.seek(SeekFrom::End(0))?;
+        src.rewind()?;
         let mut mark = [0; 7];
         src.read_exact(&mut mark)?;
         if mark == MARK_4 {
-            return list_4(src, ctx);
+            return list_4(src, len, ctx);
         }
         src.read_exact(&mut mark[..1])?;
-        list_5(src, ctx)
+        list_5(src, len, ctx)
     }
 }
 
@@ -61,8 +63,22 @@ struct Member {
     goes_on: bool,
 }
 
+/// Go over the data behind a header, which must be there: seeking past the end is no error.
+fn pass_over(src: &mut dyn ReadSeek, len: u64, data: u64) -> Result<()> {
+    let left = len.saturating_sub(src.stream_position()?);
+    ensure!(data <= left, "the archive was cut short");
+    // Relative, so the reader keeps its buffer over small members.
+    Ok(src.seek_relative(i64::try_from(data)?)?)
+}
+
 /// Report a member whose packed data starts here, and leave `src` behind that data.
-fn emit(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx, mut m: Member, packed: u64) -> Result<()> {
+fn emit(
+    src: &mut dyn ReadSeek,
+    len: u64,
+    ctx: &mut dyn IndexCtx,
+    mut m: Member,
+    packed: u64,
+) -> Result<()> {
     if m.goes_on {
         // The checksum of a file split over volumes is only right in the last of them.
         m.meta.crc32 = None;
@@ -80,16 +96,13 @@ fn emit(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx, mut m: Member, packed: u
     if m.encrypted {
         ctx.note_entry(id, "encrypted");
     } else if wanted && whole && m.stored {
-        let after = src.stream_position()? + packed;
+        let start = src.stream_position()?;
         ctx.emit_child_stream(id, &mut (&mut *src).take(packed))?;
-        src.seek(SeekFrom::Start(after))?;
-        return Ok(());
+        src.seek(SeekFrom::Start(start))?;
     } else if inner_archive && whole {
         ctx.note_entry(id, "not opened: compressed inside a RAR");
     }
-    // Relative, so the reader keeps its buffer over small members.
-    src.seek_relative(i64::try_from(packed)?)?;
-    Ok(())
+    pass_over(src, len, packed)
 }
 
 // Fill `buf`, or `false` when the file ends exactly here.
@@ -158,7 +171,7 @@ const MAIN_4: u8 = 0x73;
 const FILE_4: u8 = 0x74;
 const END_4: u8 = 0x7B;
 
-fn list_4(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+fn list_4(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()> {
     loop {
         let mut head = vec![0; 7];
         if !read_or_end(src, &mut head)? {
@@ -168,6 +181,8 @@ fn list_4(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
         let mut f = Fields(&head);
         let (crc, kind, flags, size) = (f.u16()?, f.u8()?, f.u16()?, f.u16()? as usize);
         ensure!(size >= 7, "a header is too small");
+        // Few kinds have a checksum that is sure to cover them, so damage shows here.
+        ensure!((0x72..=END_4).contains(&kind), "a header is damaged");
         head.resize(size, 0);
         src.read_exact(&mut head[7..])
             .context("the archive ends inside a header")?;
@@ -183,12 +198,12 @@ fn list_4(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
             MAIN_4 if flags & 0x80 != 0 => bail!("the file names are encrypted"),
             FILE_4 => {
                 let (member, packed) = file_4(&mut f, flags)?;
-                emit(src, ctx, member, packed)?;
+                emit(src, len, ctx, member, packed)?;
             }
             END_4 => return Ok(()),
             _ if flags & 0x8000 != 0 => {
                 let more = f.u32()?;
-                src.seek_relative(more as i64)?;
+                pass_over(src, len, more as u64)?;
             }
             _ => {}
         }
@@ -283,7 +298,7 @@ const FILE_5: u64 = 2;
 const ENCRYPTION_5: u64 = 4;
 const END_5: u64 = 5;
 
-fn list_5(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+fn list_5(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()> {
     loop {
         let mut crc = [0; 4];
         if !read_or_end(src, &mut crc)? {
@@ -327,11 +342,11 @@ fn list_5(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
                 extras_5(Fields(extra), &mut member)?;
                 member.starts_earlier = flags & 0x08 != 0;
                 member.goes_on = flags & 0x10 != 0;
-                emit(src, ctx, member, data)?;
+                emit(src, len, ctx, member, data)?;
             }
             ENCRYPTION_5 => bail!("the file names are encrypted"),
             END_5 => return Ok(()),
-            _ => src.seek_relative(i64::try_from(data)?)?,
+            _ => pass_over(src, len, data)?,
         }
     }
 }

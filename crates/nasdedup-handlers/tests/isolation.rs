@@ -81,6 +81,11 @@ impl Handler for Bad {
     }
 }
 
+/// What the helper knows: the built-in handlers first, so that they get their own files.
+fn registry_of_both() -> Registry {
+    nasdedup_handlers::registry(&[]).joined(registry())
+}
+
 fn registry() -> Registry {
     let mut all: Vec<Arc<dyn Handler>> = vec![Arc::new(Bad)];
     all.push(Arc::new(Tar));
@@ -326,6 +331,67 @@ fn limits_reach_into_the_helper() {
     );
 }
 
+/// One small archive of each kind the built-in handlers read, that hold an archive where they can.
+fn one_of_each() -> Vec<(&'static str, Vec<u8>)> {
+    let tar = tar_of(&[("a.txt", b"alpha")]);
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(&tar).unwrap();
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    bz.write_all(&tar).unwrap();
+    let mut xz = liblzma::write::XzEncoder::new(Vec::new(), 1);
+    xz.write_all(&tar).unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let deflate = zip::write::SimpleFileOptions::default();
+    zip.start_file("in.tar", deflate).unwrap();
+    zip.write_all(&tar).unwrap();
+    let mut seven = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    let entry = sevenz_rust2::ArchiveEntry::new_file("in.tar");
+    seven.push_archive_entry(entry, Some(&tar[..])).unwrap();
+    let mut cab = cab::CabinetBuilder::new();
+    cab.add_folder(cab::CompressionType::MsZip)
+        .add_file("in.tar");
+    let mut cab = cab.build(std::io::Cursor::new(Vec::new())).unwrap();
+    let mut file = cab.next_file().unwrap().unwrap();
+    file.write_all(&tar).unwrap();
+    // A stored member of nine bytes, then the end mark.
+    let mut lha = b"-lh0-\x09\0\0\0\x09\0\0\0\0\0\0\0\x20\0\x05a.txt\x3D\xBB".to_vec();
+    let sum = lha.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+    lha.splice(0..0, [lha.len() as u8, sum]);
+    lha.extend(b"123456789\0");
+    vec![
+        ("x.tar.gz", gz.finish().unwrap()),
+        ("x.tar.bz2", bz.finish().unwrap()),
+        ("x.tar.xz", xz.finish().unwrap()),
+        ("x.tar.zst", zstd::encode_all(&tar[..], 1).unwrap()),
+        ("x.zip", zip.finish().unwrap().into_inner()),
+        ("x.7z", seven.finish().unwrap().into_inner()),
+        ("x.cab", cab.finish().unwrap().into_inner()),
+        ("x.lha", lha),
+        ("x.tar", tar),
+    ]
+}
+
+// The libraries behind the real handlers must get by with what a confined process may do: one
+// that opens a file, starts a thread or loads a library would fail here and nowhere else.
+fn the_built_in_handlers_work_confined() {
+    let mut fx = Fixture::new();
+    let all = one_of_each();
+    for (name, data) in &all {
+        fx.write(name, data);
+    }
+    let mut opts = fx.options("");
+    opts.handlers = nasdedup_handlers::registry(&[]);
+    let report = run_scan(&mut fx.db, &opts).unwrap();
+    assert_eq!(report.counts.errors, 0, "{:?}", report.errors);
+    for (name, _) in &all {
+        let c = fx.contents(name);
+        let last = c.members.last().unwrap();
+        assert!(c.complete, "{name}: {:?}", c.note);
+        assert!(last.path.ends_with("a.txt"), "{name}: {:?}", c.members);
+        assert!(last.sha256.is_some(), "{name}: {:?}", last.note);
+    }
+}
+
 struct StopSoon(Instant);
 
 impl ScanMonitor for StopSoon {
@@ -367,7 +433,8 @@ fn without_a_helper_archives_stay_closed() {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some(HELPER_ARG) {
-        helper_main(registry());
+        // Both sets: the test picks which one the scan knows.
+        helper_main(registry_of_both());
     }
     let tests: &[(&str, fn())] = &[
         (
@@ -381,6 +448,10 @@ fn main() {
         (
             "a_crash_a_hang_and_greed_cost_one_file_each",
             a_crash_a_hang_and_greed_cost_one_file_each,
+        ),
+        (
+            "the_built_in_handlers_work_confined",
+            the_built_in_handlers_work_confined,
         ),
         ("limits_reach_into_the_helper", limits_reach_into_the_helper),
         (

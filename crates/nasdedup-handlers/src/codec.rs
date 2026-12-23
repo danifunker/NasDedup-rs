@@ -3,6 +3,8 @@
 //! beyond what the decoder itself needs.
 
 use std::io::Read;
+#[cfg(any(feature = "gzip", feature = "bzip2"))]
+use std::io::{BufRead, BufReader};
 
 use anyhow::{bail, Result};
 use nasdedup_core::handler::Confidence;
@@ -69,13 +71,74 @@ pub fn sniff(head: &[u8], name: &str) -> (Option<Codec>, Confidence) {
     }
 }
 
+/// Streams one after another, as gzip and bzip2 files may hold. Zeros after a stream are padding,
+/// which the programs of those names accept; the libraries' own readers of joined streams do not.
+#[cfg(any(feature = "gzip", feature = "bzip2"))]
+struct Joined<R: Read, D> {
+    /// `None` only while one stream follows another, and after an error.
+    now: Option<D>,
+    open: fn(BufReader<R>) -> D,
+    close: fn(D) -> BufReader<R>,
+}
+
+#[cfg(any(feature = "gzip", feature = "bzip2"))]
+impl<R: Read, D: Read> Joined<R, D> {
+    fn new(src: R, open: fn(BufReader<R>) -> D, close: fn(D) -> BufReader<R>) -> Self {
+        Joined {
+            now: Some(open(BufReader::new(src))),
+            open,
+            close,
+        }
+    }
+}
+
+#[cfg(any(feature = "gzip", feature = "bzip2"))]
+impl<R: Read, D: Read> Read for Joined<R, D> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while let Some(now) = &mut self.now {
+            let n = now.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            let Some(mut src) = self.now.take().map(self.close) else {
+                break;
+            };
+            loop {
+                let ahead = src.fill_buf()?;
+                let zeros = ahead.iter().take_while(|b| **b == 0).count();
+                let (all, end) = (zeros == ahead.len(), ahead.is_empty());
+                src.consume(zeros);
+                if end {
+                    return Ok(0);
+                }
+                if !all {
+                    break;
+                }
+            }
+            self.now = Some((self.open)(src));
+        }
+        Ok(0)
+    }
+}
+
 /// Wrap `src` in a decoder for `codec`.
 pub fn decoder<'a>(codec: Codec, src: impl Read + 'a) -> Result<Box<dyn Read + 'a>> {
     match codec {
         #[cfg(feature = "gzip")]
-        Codec::Gzip => Ok(Box::new(flate2::read::MultiGzDecoder::new(src))),
+        Codec::Gzip => Ok(Box::new(Joined::new(
+            src,
+            flate2::bufread::GzDecoder::new,
+            flate2::bufread::GzDecoder::into_inner,
+        ))),
         #[cfg(feature = "bzip2")]
-        Codec::Bzip2 => Ok(Box::new(bzip2::read::MultiBzDecoder::new(src))),
+        Codec::Bzip2 => Ok(Box::new(Joined::new(
+            src,
+            bzip2::bufread::BzDecoder::new,
+            bzip2::bufread::BzDecoder::into_inner,
+        ))),
         #[cfg(feature = "xz")]
         Codec::Xz => Ok(Box::new(liblzma::read::XzDecoder::new_multi_decoder(src))),
         #[cfg(feature = "zstd")]

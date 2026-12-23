@@ -617,23 +617,24 @@ fn both_rar_formats_are_listed_and_stored_archives_inside_opened() {
     assert!(fx.contents("wrong.rar").note.unwrap().contains("checksum"));
 }
 
+/// A level 0 header for a file stored as it is.
+fn lha_file(name: &str, data: &[u8], crc16: u16) -> Vec<u8> {
+    let mut h = b"-lh0-".to_vec();
+    h.extend((data.len() as u32).to_le_bytes());
+    h.extend((data.len() as u32).to_le_bytes());
+    h.extend([0, 0, 0, 0, 0x20, 0, name.len() as u8]);
+    h.extend(name.as_bytes());
+    h.extend(crc16.to_le_bytes());
+    let sum = h.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+    [&[h.len() as u8, sum], &h[..], data].concat()
+}
+
 #[test]
 fn lha_members_are_read_and_hashed() {
-    // A level 0 header for a file stored as it is, then the end mark.
-    let file = |name: &str, data: &[u8], crc16: u16| {
-        let mut h = b"-lh0-".to_vec();
-        h.extend((data.len() as u32).to_le_bytes());
-        h.extend((data.len() as u32).to_le_bytes());
-        h.extend([0, 0, 0, 0, 0x20, 0, name.len() as u8]);
-        h.extend(name.as_bytes());
-        h.extend(crc16.to_le_bytes());
-        let sum = h.iter().fold(0u8, |a, b| a.wrapping_add(*b));
-        [&[h.len() as u8, sum], &h[..], data].concat()
-    };
     let mut fx = Fixture::new();
     // CRC16 of "123456789" is the algorithm's published check value.
-    let good = file("a.txt", b"123456789", 0xBB3D);
-    let bad = file("b.txt", b"123456789", 0);
+    let good = lha_file("a.txt", b"123456789", 0xBB3D);
+    let bad = lha_file("b.txt", b"123456789", 0);
     fx.write("x.lha", &[good, bad, vec![0]].concat());
     fx.scan();
     let x = fx.contents("x.lha");
@@ -956,4 +957,213 @@ fn an_archive_whose_files_all_lie_on_disk_is_reported_as_unpacked() {
     fx.scan();
     let rows = nasdedup_core::duplicates::extracted(&fx.db).unwrap();
     assert!(!rows.iter().any(|r| r.path.ends_with("done.zip")));
+}
+
+// The scan's own limit says nothing about the archive it happened to run out on.
+#[test]
+fn an_archive_cut_short_by_the_scans_limit_is_opened_by_the_next_scan() {
+    let mut fx = Fixture::new();
+    for name in ["a", "b", "c"] {
+        let inside = noise(100_000 + name.as_bytes()[0] as usize);
+        fx.write(&format!("{name}.tar"), &tar_of(&[("x.bin", &inside)]));
+    }
+    let rules = "[limits]\nscan_bytes = 150000\n";
+    let scan = |fx: &mut Fixture| {
+        // One at a time, or all three could share what there is and none get to its end.
+        let opts = ScanOptions {
+            threads: 1,
+            ..fx.options(rules)
+        };
+        run_scan(&mut fx.db, &opts).unwrap()
+    };
+    let done = "SELECT COUNT(*) FROM containers WHERE complete = 1";
+    scan(&mut fx);
+    assert!(fx.count(done) < 3);
+    for _ in 0..3 {
+        scan(&mut fx);
+    }
+    assert_eq!(fx.count(done), 3, "each scan gets further");
+    let again = scan(&mut fx);
+    assert_eq!(again.counts.containers, 0, "and then nothing is reopened");
+}
+
+fn unpacked_names(fx: &Fixture) -> Vec<String> {
+    let rows = nasdedup_core::duplicates::extracted(&fx.db).unwrap();
+    let name =
+        |r: &nasdedup_core::duplicates::ExtractedRow| r.path.rsplit('/').next().map(String::from);
+    rows.iter().filter_map(name).collect()
+}
+
+// A part of an archive that was not seen must never let it pass for unpacked: it may be the
+// only copy of something.
+#[test]
+fn members_that_share_a_name_or_state_no_size_are_not_forgotten() {
+    let mut fx = Fixture::new();
+    fx.write("out/a.txt", b"second");
+    // Two members of one name; the ZIP reader knows only the last.
+    let mut zip = zip_of(&[("a.txt", b"first!"), ("b.txt", b"second")]);
+    while let Some(at) = zip.windows(5).position(|w| w == b"b.txt") {
+        zip[at] = b'a';
+    }
+    fx.write("two.zip", &zip);
+    // The same in a cabinet, whose reader finds files by name.
+    let mut b = cab::CabinetBuilder::new();
+    for _ in 0..2 {
+        b.add_folder(cab::CompressionType::None).add_file("a.txt");
+    }
+    let mut w = b.build(Cursor::new(Vec::new())).unwrap();
+    for data in [b"second", b"first!"] {
+        w.next_file().unwrap().unwrap().write_all(data).unwrap();
+    }
+    fx.write("two.cab", &w.finish().unwrap().into_inner());
+    // And a program that names a file without its size.
+    let crc = crc32fast_of(b"second");
+    let lines = format!(
+        "{{\"type\": \"entry\", \"path\": \"a.txt\", \"size\": 6, \"crc32\": {crc}}}\n\
+         {{\"type\": \"entry\", \"path\": \"b.bin\"}}\n"
+    );
+    fx.write("x.lines", lines.as_bytes());
+    fx.scan_with(&printing("p", ""));
+
+    let zip = fx.contents("two.zip");
+    assert!(!zip.complete && zip.note.unwrap().contains("share"));
+    let cab = fx.contents("two.cab").members;
+    assert_eq!(cab.len(), 2);
+    assert!(cab[0].sha256.is_some());
+    assert_eq!(cab[1].sha256, None, "not the first one's");
+    assert_eq!(fx.contents("x.lines").members.len(), 2);
+    assert_eq!(unpacked_names(&fx), Vec::<String>::new());
+}
+
+// Whatever is cut short says so, and half a file never gets a hash.
+#[test]
+fn every_archive_that_was_cut_short_is_incomplete() {
+    let mut fx = Fixture::new();
+    let data = noise(20_000);
+    let tar = tar_of(&[("a.bin", &data)]);
+    fx.write("cut.tar", &tar[..10_000]);
+    let packed = gzip(&data);
+    fx.write("cut.gz", &packed[..packed.len() / 2]);
+    let rar = rar4_of(&[rar4_file("a.bin", &data, 0x33, 0)]);
+    fx.write("cut.rar", &rar[..10_000]);
+    let rar = rar4_of(&[rar4_file("in.tar", &tar, 0x30, 0)]);
+    fx.write("cut-inside.rar", &rar[..10_000]);
+    fx.write("cut.lha", &lha_file("a.bin", &data, 0)[..10_000]);
+    let report = fx.scan();
+    assert_eq!(report.counts.errors, 0);
+    for name in ["cut.tar", "cut.gz", "cut.rar", "cut-inside.rar", "cut.lha"] {
+        let c = fx.contents(name);
+        assert!(!c.complete && c.note.is_some(), "{name}: {:?}", c.note);
+        assert_eq!(c.members.len(), 1, "{name}");
+        assert_eq!(c.members[0].sha256, None, "{name}");
+    }
+}
+
+// gzip and tape tools pad files with zeros, and may join several streams into one file.
+#[test]
+fn joined_and_padded_compressed_files_are_read_to_their_end() {
+    let mut fx = Fixture::new();
+    let bz = |data: &[u8]| {
+        let mut w = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        w.write_all(data).unwrap();
+        w.finish().unwrap()
+    };
+    fx.write(
+        "g.gz",
+        &[gzip(b"one "), gzip(b"two"), vec![0; 700]].concat(),
+    );
+    fx.write("b.bz2", &[bz(b"one "), bz(b"two"), vec![0; 700]].concat());
+    fx.write("junk.gz", &[gzip(b"one two"), b"junk".to_vec()].concat());
+    fx.scan();
+    for name in ["g.gz", "b.bz2"] {
+        let c = fx.contents(name);
+        assert!(c.complete, "{name}: {:?} {:?}", c.note, c.members[0].note);
+        let whole = Some(crc32fast_of(b"one two"));
+        assert_eq!(
+            (c.members[0].size, c.members[0].crc32),
+            (7, whole),
+            "{name}"
+        );
+    }
+    assert!(!fx.contents("junk.gz").complete);
+}
+
+// One damaged entry costs that entry, not all that come after it.
+#[test]
+fn a_zip_with_one_bad_header_still_lists_the_rest() {
+    let mut fx = Fixture::new();
+    let mut zip = zip_of(&[("a.txt", b"alpha"), ("b.txt", b"bravo")]);
+    zip[0..4].copy_from_slice(b"PK\x05\x06");
+    fx.write("x.zip", &zip);
+    fx.scan();
+    let x = fx.contents("x.zip");
+    let paths: Vec<_> = x.members.iter().map(|m| m.path.as_str()).collect();
+    assert_eq!(paths, ["a.txt", "b.txt"]);
+    assert!(!x.complete && x.members[0].note.is_some());
+    assert_eq!(x.members[1].crc32, Some(crc32fast_of(b"bravo")));
+}
+
+// GNU tar's newer way to store files with holes: the map in front is not the file.
+#[test]
+fn a_sparse_file_in_a_tar_has_its_own_name_and_no_false_hash() {
+    let mut b = tar::Builder::new(Vec::new());
+    let sparse = [
+        ("GNU.sparse.major", &b"1"[..]),
+        ("GNU.sparse.minor", b"0"),
+        ("GNU.sparse.name", b"disk.img"),
+        ("GNU.sparse.realsize", b"1048576"),
+    ];
+    b.append_pax_extensions(sparse).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(5);
+    b.append_data(&mut h, "GNUSparseFile.7/disk.img", &b"1\n0\n\n"[..])
+        .unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_size(5);
+    b.append_data(&mut h, "after.txt", &b"after"[..]).unwrap();
+    let mut fx = Fixture::new();
+    fx.write("x.tar", &b.into_inner().unwrap());
+    fx.scan();
+    let x = fx.contents("x.tar").members;
+    assert_eq!((x[0].path.as_str(), x[0].size), ("disk.img", 1 << 20));
+    assert_eq!((&x[0].sha256, x[0].crc32), (&None, None));
+    assert!(x[0].note.as_ref().unwrap().contains("sparse"));
+    assert!(x[1].path == "after.txt" && x[1].sha256.is_some());
+}
+
+// What is decompressed only to get past it costs time like the rest, and counts like it.
+#[test]
+fn a_7z_is_decompressed_no_further_than_needed_and_within_the_limits() {
+    let seven = |files: &[(&str, &[u8])], solid: bool| {
+        let mut w = sevenz_rust2::ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+        let entry = |name: &str| sevenz_rust2::ArchiveEntry::new_file(name);
+        if solid {
+            let readers = files.iter().map(|(_, d)| Cursor::new(*d).into());
+            let entries = files.iter().map(|(n, _)| entry(n)).collect();
+            w.push_archive_entries(entries, readers.collect()).unwrap();
+        } else {
+            for (name, data) in files {
+                w.push_archive_entry(entry(name), Some(*data)).unwrap();
+            }
+        }
+        w.finish().unwrap().into_inner()
+    };
+    let big = noise(300_000);
+    let inner = zip_of(&[("deep.txt", b"deep")]);
+    let mut fx = Fixture::new();
+    // Blocks of their own: only the one with the inner archive is touched.
+    let files: [(&str, &[u8]); 3] = [("1.bin", &big), ("in.zip", &inner), ("2.bin", &big)];
+    fx.write("apart.7z", &seven(&files, false));
+    // One block: what lies before the inner archive has to be decompressed.
+    fx.write("solid.7z", &seven(&files, true));
+    let limit = "[limits]\ncontainer_bytes = 200000\n";
+    fx.scan_with(limit);
+    let apart = fx.contents("apart.7z");
+    assert!(apart.complete, "{:?}", apart.note);
+    assert!(fx
+        .paths("apart.7z")
+        .contains(&"in.zip/deep.txt".to_string()));
+    let solid = fx.contents("solid.7z");
+    assert!(!solid.complete && solid.note.unwrap().contains("one container"));
+    assert!(solid.members.iter().all(|m| !m.path.contains("deep")));
 }

@@ -65,6 +65,8 @@ pub trait IndexCtx {
     /// A temporary copy of the container under a path of its own, for a program or library that
     /// needs one. It counts against the scratch budget and is deleted when dropped.
     fn scratch_copy(&mut self, src: &mut dyn ReadSeek, name: &str) -> Result<ScratchFile>;
+    /// Count bytes that were decompressed only to get past them.
+    fn skipped(&mut self, bytes: u64) -> Result<()>;
     /// A warning about one member.
     fn note_entry(&mut self, entry: EntryId, note: &str);
     /// A warning about the container itself.
@@ -129,6 +131,13 @@ impl std::fmt::Debug for Registry {
 impl Registry {
     pub fn new(handlers: Vec<Arc<dyn Handler>>) -> Self {
         Registry(handlers)
+    }
+
+    /// These handlers, then those of `other`; for tests.
+    #[doc(hidden)]
+    pub fn joined(mut self, other: Registry) -> Self {
+        self.0.extend(other.0);
+        self
     }
 
     pub fn is_empty(&self) -> bool {

@@ -60,19 +60,19 @@ fn was_scanned(path: &Path, mount_root: &Path, rules: &Rules) -> bool {
     !excluded && platform::stat(path).is_ok()
 }
 
-/// Store one scan's figures. The extras are only looked for when the whole volume was
-/// scanned: for a folder there is no difference to explain.
+/// Store one scan's figures. The extras are only looked for when all that is mounted was scanned,
+/// and the difference is only explained when that is the whole volume, not one share of it.
 pub(crate) fn record(
     conn: &mut Connection,
     scan: i64,
     volume_id: &str,
     vol: &VolumeInfo,
-    whole: bool,
+    root: &Path,
     rules: &Rules,
     counts: &Counts,
 ) -> Result<()> {
     let mut items = Vec::new();
-    if whole {
+    if root == vol.mount_root {
         for c in platform::space_candidates(&vol.mount_root) {
             let (bytes, path, method) = match c.measure {
                 Measure::Walk(path) => {
@@ -103,7 +103,7 @@ pub(crate) fn record(
             scan,
             volume_id,
             now_secs(),
-            whole,
+            vol.is_all(root),
             vol.capacity.map(|v| v as i64),
             vol.free.map(|v| v as i64),
             (counts.bytes_unique + counts.rollup_bytes) as i64,

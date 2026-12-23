@@ -61,7 +61,8 @@ fn output_of(program: &Path, args: &[&str]) -> Result<String, String> {
         text.push('\n');
         Ok(())
     };
-    match super::run_lines(program, &args, PROGRAM_TIMEOUT, &|| false, &mut keep) {
+    let at = std::env::temp_dir();
+    match super::run_lines(program, &args, &at, PROGRAM_TIMEOUT, &|| false, &mut keep) {
         Ok(0) => Ok(text),
         Ok(_) => Err(format!("{} was refused", program.display())),
         Err(e) => Err(format!("{e:#}")),

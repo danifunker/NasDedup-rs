@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::contents::{join_notes, Engine, Found, Hash, Host, Input, Listing, Spool, TOO_LARGE};
+use crate::contents::{
+    join_notes, Engine, Found, Hash, Host, Input, Listing, Spool, SCAN_SPENT, TOO_LARGE,
+};
 use crate::handler::{ReadSeek, Registry, Reserved, ScratchFile};
 use crate::hash::{self, HashResult, SNIFF_LEN};
 use crate::helper::{Helper, Helpers};
@@ -269,14 +271,23 @@ impl Opener<'_> {
 
     /// Whether what is stored for this content is still good.
     pub fn is_listed(&self, hash: &[u8]) -> Result<bool> {
-        let stored: Option<(String, u32)> = lock(&self.conn)
+        let stored: Option<(String, u32, Option<String>, i64)> = lock(&self.conn)
             .query_row(
-                "SELECT handler_id, handler_version FROM containers WHERE content_hash = ?1",
+                "SELECT handler_id, handler_version, note, indexed_scan FROM containers
+                 WHERE content_hash = ?1",
                 params![hash],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        Ok(match stored {
+        // Cut short because an earlier scan had opened enough: this one may have room for it.
+        let cut_short =
+            |note: &Option<String>| note.as_ref().is_some_and(|n| n.contains(SCAN_SPENT));
+        if let Some((_, _, note, scan)) = &stored {
+            if *scan != self.scan && cut_short(note) {
+                return Ok(false);
+            }
+        }
+        Ok(match stored.map(|(id, version, _, _)| (id, version)) {
             None => false,
             Some((id, version)) if id == NOBODY => version == self.registry.signature(),
             // A handler this build does not have keeps its listing.
