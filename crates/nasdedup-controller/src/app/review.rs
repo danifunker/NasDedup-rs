@@ -238,7 +238,7 @@ impl Reach {
 }
 
 /// Opening one of these would run it.
-fn runs(name: &str) -> bool {
+pub(super) fn runs(name: &str) -> bool {
     const THESE: &str =
         " exe com bat cmd ps1 msi scr pif lnk js jse vbs vbe wsf hta reg cpl jar sh \
                          command app url ";

@@ -1,6 +1,8 @@
 //! Files that may be the same work beside each other, for a person who looks at them or listens
 //! before deciding: what is told of each, and what the user can say.
 
+use std::path::PathBuf;
+
 use super::alike::{length, picture, quality, shot, taken, tracks};
 use super::cleaning::key;
 use super::{name_of, AppController, Page};
@@ -204,6 +206,112 @@ impl AppController {
             facts,
             seconds,
             offered: None,
+        }
+    }
+}
+
+// --- for a desktop app ------------------------------------------------------
+
+/// Two files for the user to look at, and what can be pressed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub title: String,
+    pub files: Vec<LookFile>,
+    /// Whether the two are the same is the user's to say.
+    pub question: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookFile {
+    pub name: String,
+    pub shown: String,
+    pub best: bool,
+    pub facts: Vec<(&'static str, String)>,
+    /// Where it is, when it is reached from here; `open` when a program may be given it.
+    pub reveal: Option<PathBuf>,
+    pub open: Option<PathBuf>,
+    /// What opening does: `Play` or `Open`.
+    pub verb: &'static str,
+    pub can_pick: bool,
+}
+
+/// What the user pressed there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Looked {
+    /// Put this file on the cleanup list.
+    Pick(usize),
+    Same,
+    Different,
+}
+
+impl AppController {
+    fn chosen_beside(&self) -> Option<Beside> {
+        let row = self.selected.get(&self.listing())?;
+        self.beside(self.page, row)
+    }
+
+    pub(super) fn can_look(&self) -> bool {
+        matches!(
+            self.page,
+            Page::Songs
+                | Page::SongVersions
+                | Page::Videos
+                | Page::VideoVersions
+                | Page::Photos
+                | Page::PhotoVersions
+                | Page::SortOut
+        )
+    }
+
+    /// The best file and the selected one; of the best, the one after it.
+    fn two_to_look_at(&self) -> Option<(Beside, Vec<BesideFile>)> {
+        let row = self.selected.get(&self.listing())?;
+        let b = self.chosen_beside()?;
+        let mut files = b.files.clone().into_iter();
+        let first = files.next()?;
+        let rest: Vec<BesideFile> = files.collect();
+        let own = |f: &&BesideFile| key(&f.volume_id, &f.path) == *row;
+        let other = rest.iter().find(own).or(rest.first()).cloned();
+        Some((b, std::iter::once(first).chain(other).collect()))
+    }
+
+    pub(super) fn look(&self) -> Option<Look> {
+        let (b, files) = self.two_to_look_at()?;
+        let file = |f: BesideFile| {
+            let at = self.reached(&f.volume_id, &f.path);
+            LookFile {
+                name: f.name,
+                shown: f.shown,
+                best: f.best,
+                facts: f.facts,
+                open: at.clone().filter(|_| !super::review::runs(&f.path)),
+                reveal: at,
+                verb: match f.kind {
+                    MediaKind::Picture => "Open",
+                    _ => "Play",
+                },
+                can_pick: f.offered.is_some(),
+            }
+        };
+        Some(Look {
+            title: b.title,
+            files: files.into_iter().map(file).collect(),
+            question: b.question.is_some(),
+        })
+    }
+
+    pub(super) fn looked(&mut self, what: Looked) {
+        match what {
+            Looked::Same => self.answer_songs(true),
+            Looked::Different => self.answer_songs(false),
+            Looked::Pick(i) => {
+                let files = self.two_to_look_at();
+                let chosen = files.and_then(|(_, f)| f.into_iter().nth(i)?.offered);
+                if let Some(row) = chosen {
+                    let wanted = self.wanted(self.page, Some(&[row]));
+                    self.add_to_list(wanted);
+                }
+            }
         }
     }
 }

@@ -795,14 +795,37 @@ impl AppController {
         let first = first.map(|f| key(&f.volume_id, &f.path)).or(scattered);
         let path = first.as_ref().or(row).and_then(|key| {
             let (volume, path) = key.split_once('|')?;
-            let v = self.volume(volume).filter(|v| v.computer.is_none())?;
-            let mount = v.mount_point.as_deref()?;
-            let there = v.state == VolumeState::Connected && !path.is_empty();
-            there.then(|| super::native(&format!("{}/{path}", mount.trim_end_matches('/'))))
+            self.reached(volume, path)
         });
-        path.map(|p| AppEffect::Reveal(PathBuf::from(p)))
-            .into_iter()
-            .collect()
+        path.map(AppEffect::Reveal).into_iter().collect()
+    }
+
+    /// Where a file or folder is, when this computer can open it: on a drive of its own, or on
+    /// the NAS over the network.
+    pub(super) fn reached(&self, volume: &str, path: &str) -> Option<PathBuf> {
+        let v = self.volume(volume)?;
+        if path.is_empty() {
+            return None;
+        }
+        if v.computer.is_some() {
+            return self.on_share(path);
+        }
+        let mount = v.mount_point.as_deref()?;
+        let whole = || super::native(&format!("{}/{path}", mount.trim_end_matches('/')));
+        (v.state == VolumeState::Connected).then(|| PathBuf::from(whole()))
+    }
+
+    /// A file of the NAS as this system names it on the network.
+    fn on_share(&self, path: &str) -> Option<PathBuf> {
+        let host = self.hub.as_deref()?;
+        let naming = crate::PathNaming {
+            style: match cfg!(windows) {
+                true => crate::PathStyle::Windows,
+                false => crate::PathStyle::Mac,
+            },
+            server: host.rsplit_once(':').map_or(host, |(h, _)| h).to_string(),
+        };
+        crate::paths::named(&naming, None, path).map(PathBuf::from)
     }
 }
 

@@ -242,6 +242,8 @@ pub enum Command {
     /// What the user says about the two songs, videos or pictures of a row.
     SameSong,
     OtherSong,
+    /// Look at the files of the selected row beside each other.
+    Look,
     /// Put the selected row on the cleanup list, or all that are clearly not needed.
     PutOnList,
     PutAllOnList,
@@ -272,6 +274,7 @@ impl Command {
             Command::CompareWith => "compare-with",
             Command::SameSong => "same-song",
             Command::OtherSong => "other-song",
+            Command::Look => "look",
             Command::PutOnList => "put-on-list",
             Command::PutAllOnList => "put-all-on-list",
             Command::OpenList => "open-list",
@@ -390,6 +393,8 @@ pub enum AppAction {
     ActivateCopy,
     /// The answer to [`AppEffect::Ask`]: the place of the button, `None` when it was dismissed.
     Answer(Option<usize>),
+    /// What was pressed where two files were shown.
+    Looked(beside::Looked),
     /// The user wants the window closed.
     Close,
 }
@@ -404,6 +409,8 @@ pub enum AppEffect {
     },
     /// Show a menu at the mouse; answer with [`AppAction::Menu`].
     Menu(Vec<String>),
+    /// Show two files beside each other; answer with [`AppAction::Looked`].
+    Look(beside::Look),
     /// Open a file with the program for it. Never one that would run.
     OpenFile(PathBuf),
     /// Show a file in its folder.
@@ -885,6 +892,10 @@ impl AppController {
             | Page::Junk
             | Page::Only
             | Page::Problems => {}
+        }
+        if self.can_look() {
+            let ready = self.loading == 0 && self.selected.contains_key(&self.listing());
+            out.push(button(Command::Look, "Compare...", ready));
         }
         let cleaning = self.cleaning_buttons().into_iter();
         out.extend(cleaning.map(|(command, label, enabled)| button(command, label, enabled)));
@@ -1716,6 +1727,7 @@ impl AppController {
             Command::CompareWith => self.choose_folder(false),
             Command::SameSong => self.answer_songs(true),
             Command::OtherSong => self.answer_songs(false),
+            Command::Look => return self.look().map(AppEffect::Look).into_iter().collect(),
             Command::PutOnList => return self.put_on_list(false),
             Command::PutAllOnList => return self.put_on_list(true),
             Command::OpenList => return self.show_list(),
@@ -1969,6 +1981,7 @@ impl Controller for AppController {
             }
             AppAction::FolderPicked(Some(path)) => return self.scan_or_ask(path),
             AppAction::Answer(button) => return self.answer(button),
+            AppAction::Looked(what) => self.looked(what),
             AppAction::Close if !self.working() => return vec![AppEffect::Quit],
             AppAction::Close if self.closing => return Vec::new(),
             AppAction::Close => {

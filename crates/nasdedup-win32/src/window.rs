@@ -72,7 +72,7 @@ const ID_FULL: i32 = 442;
 const ID_COPIES: i32 = 443;
 
 /// Every command, in tab order.
-const COMMANDS: [Command; 21] = [
+const COMMANDS: [Command; 22] = [
     Command::Home,
     Command::ScanFolder,
     Command::Stop,
@@ -88,6 +88,7 @@ const COMMANDS: [Command; 21] = [
     Command::CompareWith,
     Command::SameSong,
     Command::OtherSong,
+    Command::Look,
     Command::PutOnList,
     Command::PutAllOnList,
     Command::OpenList,
@@ -639,6 +640,16 @@ impl State {
                         return;
                     }
                     self.act(AppAction::Menu(chosen));
+                }
+                AppEffect::Look(what) => {
+                    let fonts = self.fonts.get().unwrap_or_default();
+                    let said = crate::look::show(window, &what, fonts);
+                    if gone() {
+                        return;
+                    }
+                    if let Some(said) = said {
+                        self.act(AppAction::Looked(said));
+                    }
                 }
                 AppEffect::OpenFile(path) => dialogs::open_file(&path),
                 AppEffect::Reveal(path) => dialogs::reveal(&path),

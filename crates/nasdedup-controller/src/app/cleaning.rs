@@ -262,7 +262,7 @@ impl AppController {
         self.add_to_list(all);
     }
 
-    fn add_to_list(&mut self, wanted: Wanted) {
+    pub(super) fn add_to_list(&mut self, wanted: Wanted) {
         let list = self.review.list.as_ref().map(|l| l.list_id);
         self.files.apply(FilesAction::Add { list, wanted });
     }

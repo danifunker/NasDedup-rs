@@ -3,7 +3,7 @@
 //! Nothing here decides anything. It draws the controller's view with the
 //! system's own controls, turns input into actions and carries out effects.
 //! `window` is the main window, `theme` the light and dark colours, `dialogs`
-//! the system dialogs, `text` numbers and dates in the user's format.
+//! the system dialogs, `look` two files beside each other, `text` numbers and dates in the user's format.
 //!
 //! `NASDEDUP_DB` names another database, as it does for the command line, and
 //! `NASDEDUP_THEME` (`light` or `dark`) overrides the system's app theme.
@@ -12,6 +12,8 @@
 
 #[cfg(windows)]
 mod dialogs;
+#[cfg(windows)]
+mod look;
 #[cfg(windows)]
 mod text;
 #[cfg(windows)]
