@@ -206,7 +206,8 @@ impl Web {
             (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
-            (true, "/songs/answer", true) => self.answer_songs(ask),
+            (true, "/songs/answer", true) => self.answer_songs(ask, "/song-versions"),
+            (true, "/videos/answer", true) => self.answer_songs(ask, "/video-versions"),
             (true, _, _) => message(404, "There is no such page."),
             // Before anything else, whoever comes first chooses the password.
             (false, "/setup", _) if !accounts.any() => Answer::page(200, page::set_up(None)),
@@ -363,9 +364,9 @@ impl Web {
         }
     }
 
-    /// What the user says about two songs. It is stored with the hub's own index, which is not
+    /// What the user says about two songs or videos. It is stored with the hub's own index, which is not
     /// made again, and in the one that is shown.
-    fn answer_songs(&self, ask: &Ask) -> Answer {
+    fn answer_songs(&self, ask: &Ask, back: &str) -> Answer {
         let of = page::query_value(&ask.body, "of").unwrap_or_default();
         let same = page::query_value(&ask.body, "same").as_deref() == Some("yes");
         let Some((one, other)) = of.split_once('|') else {
@@ -381,7 +382,7 @@ impl Web {
             }
         }
         lock(&self.console).app.refresh();
-        Answer::go_to("/song-versions")
+        Answer::go_to(back)
     }
 
     /// Let a computer in, or clear one out.

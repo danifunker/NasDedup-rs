@@ -1,6 +1,6 @@
 //! Songs and documents that are the same work in other files (docs/PLAN.md milestone 7), and how
 //! what is known of them comes to a hub.
-#![cfg(all(feature = "music", feature = "documents"))]
+#![cfg(all(feature = "music", feature = "documents", feature = "videos"))]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,7 +8,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use nasdedup_core::songs::Relation;
-use nasdedup_core::{alike, documents, junk, run_scan, songs, sync, Db, Rules, ScanOptions};
+use nasdedup_core::{
+    alike, documents, junk, run_scan, songs, sync, videos, Db, Rules, ScanOptions,
+};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -155,6 +157,46 @@ fn what_the_user_says_about_two_songs_counts() {
     songs::answer(&fx.db, &keys[0], &keys[1], None).unwrap();
     assert_eq!(count(&fx.db), 1);
     assert!(songs::answer(&fx.db, "xyz", &keys[0], Some(true)).is_err());
+}
+
+// M7: one film as Matroska and as MP4, of another size and codec, is one; the smaller one is no extra
+// copy, since it has another language.
+#[test]
+fn a_film_is_known_in_another_size_codec_and_language() {
+    let mut fx = Fixture::new();
+    fx.write("films/a.mkv", &data("film.mkv"));
+    fx.write("new/b.mp4", &data("film.mp4"));
+    fx.write("new/again.mp4", &data("film.mp4"));
+    fx.scan();
+    let report = videos::videos(&fx.db).unwrap();
+    assert_eq!((report.files, report.films), (3, 1));
+    let versions = &report.rows[0].versions;
+    let facts = &versions[0].facts;
+    assert_eq!(
+        (facts.width, facts.height, facts.codec.as_str()),
+        (64, 48, "H.264")
+    );
+    assert_eq!(
+        (facts.languages(), facts.sounds[0].codec.as_str()),
+        (vec!["eng".into()], "AAC")
+    );
+    assert!((190_000..192_000).contains(&facts.duration_ms) && (11.0..13.0).contains(&facts.fps));
+    let second = &versions[1].facts;
+    assert_eq!(
+        (second.codec.as_str(), second.languages()),
+        ("HEVC", vec!["ita".into()])
+    );
+    let extra: Vec<bool> = versions.iter().map(|v| v.extra).collect();
+    assert_eq!(extra, [false, false, true]);
+    let folder = &report
+        .folders
+        .iter()
+        .find(|f| f.path.ends_with("new"))
+        .unwrap();
+    assert_eq!(
+        (folder.video, folder.files, folder.songs, folder.worse),
+        (true, 2, 1, 1)
+    );
 }
 
 // M7: the same text in eight formats is one family with the same words in nearly all, and another

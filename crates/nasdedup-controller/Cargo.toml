@@ -25,6 +25,7 @@ cab = ["nasdedup-handlers/cab"]
 rar = ["nasdedup-handlers/rar"]
 rb-disk = ["nasdedup-handlers/rb-disk"]
 music = ["nasdedup-handlers/music"]
+videos = ["nasdedup-handlers/videos"]
 documents = ["nasdedup-handlers/documents"]
 
 [lints]

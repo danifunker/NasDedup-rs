@@ -28,7 +28,7 @@ use crate::files::{FilesAction, FilesController};
 use crate::link::{LinkAction, LinkController, LinkEffect};
 use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
-use crate::show::{ShowAction, ShowController, ShowEffect};
+use crate::show::{ShowAction, ShowController, ShowEffect, Sorted};
 
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
@@ -36,8 +36,8 @@ use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
     DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport,
     Mark, Notify, Overview, PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport,
-    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SortedRow,
-    SpaceReport, Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
+    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SpaceReport,
+    Standing, UsageRow, Verify, VideoReport, VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -62,7 +62,9 @@ pub enum Page {
     Siblings,
     Songs,
     SongVersions,
-    MusicFolders,
+    Videos,
+    VideoVersions,
+    MediaFolders,
     SortOut,
     Documents,
     Junk,
@@ -72,7 +74,7 @@ pub enum Page {
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 16] = [
+    pub const ALL: [Page; 18] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -83,7 +85,9 @@ impl Page {
         Page::Siblings,
         Page::Songs,
         Page::SongVersions,
-        Page::MusicFolders,
+        Page::Videos,
+        Page::VideoVersions,
+        Page::MediaFolders,
         Page::SortOut,
         Page::Documents,
         Page::Junk,
@@ -102,9 +106,11 @@ impl Page {
             Page::Extracted => "Unpacked archives",
             Page::Siblings => "Nearly the same",
             Page::Songs => "Same songs",
+            Page::Videos => "Same videos",
+            Page::VideoVersions => "Video versions",
             Page::SongVersions => "Song versions",
-            Page::SortOut => "Sort out music",
-            Page::MusicFolders => "Music folders",
+            Page::SortOut => "Sort out folders",
+            Page::MediaFolders => "Music and video folders",
             Page::Documents => "Similar documents",
             Page::Junk => "Potential cleanup",
             Page::Scans => "Scans",
@@ -133,14 +139,20 @@ impl Page {
             Page::Songs => {
                 "The same recording in several files, whatever their format, quality or tags. The best comes first."
             }
-            Page::MusicFolders => {
-                "What each folder's songs are to the rest. With no song \"Only here\" or \"Only worse elsewhere\", nothing would be lost with it. Choose folders to sort out, and those to compare them with."
+            Page::MediaFolders => {
+                "What each folder has that the rest does not. With nothing \"Only here\" or \"Only worse elsewhere\", nothing would be lost with it. Choose folders to sort out, and those to compare them with."
+            }
+            Page::Videos => {
+                "One film or episode in several files, by what they show and not by their names. The best comes first. An extra copy is one that another file replaces, languages included."
+            }
+            Page::VideoVersions => {
+                "Videos that have much in common and are not of one length, or not certain. Where it is not certain, you can say: your answer counts from the next check on."
             }
             Page::SongVersions => {
                 "Cuts, remixes and other versions, which are not counted as the same song. Where that is not certain, you can say: your answer counts from the next check on."
             }
             Page::SortOut => {
-                "Every song of the folders you sort out, and whether the ones you compare with have it: as good, better, or not at all. Choose them on the page Music folders."
+                "Every song and video of the folders you sort out, and whether the ones you compare with have it: as good, better, or not at all. Choose them on the page Music and video folders."
             }
             Page::Documents => {
                 "Drafts and other documents with much the same text, whatever their format. For keeping order: they are not copies."
@@ -164,9 +176,11 @@ impl Page {
             Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
             Page::Siblings => "No archive, disk image or folder is much like another.",
             Page::Songs => "No song in several versions among the music that was read in full.",
-            Page::MusicFolders => "No music was read in full yet.",
+            Page::MediaFolders => "No music or video was read in full yet.",
+            Page::Videos => "No video in several files among those that were read in full.",
+            Page::VideoVersions => "No other versions among the videos that were read in full.",
             Page::SongVersions => "No other versions among the music that was read in full.",
-            Page::SortOut => "Choose a folder to sort out on the page Music folders.",
+            Page::SortOut => "Choose a folder to sort out on the page Music and video folders.",
             Page::Documents => "No documents much alike among those that were read in full.",
             Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
@@ -199,7 +213,7 @@ pub enum Command {
     SortOut,
     /// Compare with the selected music folder, or no longer.
     CompareWith,
-    /// What the user says about the two songs of a row.
+    /// What the user says about the two songs or videos of a row.
     SameSong,
     OtherSong,
     /// A tick box: scan names, sizes and dates only.
@@ -391,7 +405,8 @@ struct Data {
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
     songs: SongReport,
-    sorted: Vec<SortedRow>,
+    videos: VideoReport,
+    sorted: Sorted,
     documents: DocumentReport,
     junk: JunkReport,
     computers: Vec<SenderRow>,
@@ -799,14 +814,14 @@ impl AppController {
                 let confirm = known && d.unconfirmed_files > 0;
                 out.push(button(Command::ConfirmCopies, "Confirm...", confirm));
             }
-            Page::MusicFolders => {
+            Page::MediaFolders => {
                 let one = self.loading == 0 && self.chosen_folder().is_some();
                 out.push(button(Command::SortOut, "Sort out", one));
                 out.push(button(Command::CompareWith, "Compare with", one));
             }
-            Page::SongVersions => {
-                let one = self.loading == 0 && self.chosen_songs().is_some();
-                out.push(button(Command::SameSong, "Same song", one));
+            Page::SongVersions | Page::VideoVersions => {
+                let one = self.loading == 0 && self.chosen_pair().is_some();
+                out.push(button(Command::SameSong, "The same", one));
                 out.push(button(Command::OtherSong, "Not the same", one));
             }
             Page::Space
@@ -815,6 +830,7 @@ impl AppController {
             | Page::Extracted
             | Page::Siblings
             | Page::Songs
+            | Page::Videos
             | Page::SortOut
             | Page::Documents
             | Page::Junk
@@ -893,8 +909,10 @@ impl AppController {
             Page::Extracted => self.extracted_table(),
             Page::Siblings => self.siblings_table(),
             Page::Songs => self.songs_table(),
-            Page::MusicFolders => self.music_folders_table(),
+            Page::MediaFolders => self.media_folders_table(),
             Page::SongVersions => self.song_versions_table(),
+            Page::Videos => self.videos_table(),
+            Page::VideoVersions => self.video_versions_table(),
             Page::SortOut => self.sorted_table(),
             Page::Documents => self.documents_table(),
             Page::Junk => self.junk_table(),
@@ -1350,6 +1368,7 @@ impl AppController {
             limit: DUPLICATES_SHOWN,
         });
         self.ask(ShowAction::Songs);
+        self.ask(ShowAction::Videos);
         self.ask_to_sort();
         self.ask(ShowAction::Documents);
         self.ask(ShowAction::Junk);
@@ -1752,7 +1771,11 @@ impl AppController {
             ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Songs(report) => self.data.songs = report,
             ShowEffect::SortedOut(rows) => self.data.sorted = rows,
-            ShowEffect::Answered => self.ask(ShowAction::Songs),
+            ShowEffect::Videos(report) => self.data.videos = report,
+            ShowEffect::Answered => {
+                self.ask(ShowAction::Songs);
+                self.ask(ShowAction::Videos);
+            }
             ShowEffect::Documents(report) => self.data.documents = report,
             ShowEffect::Junk(report) => self.data.junk = report,
             ShowEffect::Computers(rows) => self.data.computers = rows,
@@ -1858,7 +1881,9 @@ impl Controller for AppController {
                     Page::Scans => self.command(Command::ShowProblems),
                     Page::Songs
                     | Page::SongVersions
-                    | Page::MusicFolders
+                    | Page::Videos
+                    | Page::VideoVersions
+                    | Page::MediaFolders
                     | Page::SortOut
                     | Page::Documents
                     | Page::Junk => self.show_place(),
@@ -2222,16 +2247,16 @@ mod tests {
     fn a_music_folder_is_chosen_to_be_sorted_out() {
         let mut fx = Fixture::new();
         fx.scan();
-        fx.app.data.songs.folders = vec![crate::MusicFolderRow {
+        fx.app.data.songs.folders = vec![crate::FolderRow {
             volume_id: "v".into(),
             path: "music/misc".into(),
             songs: 3,
             ..Default::default()
         }];
-        fx.app.apply(AppAction::Open(Page::MusicFolders));
+        fx.app.apply(AppAction::Open(Page::MediaFolders));
         assert!(!fx.enabled(Command::SortOut));
         fx.app.apply(AppAction::Select(Some(0)));
-        let chosen = |fx: &Fixture| match &fx.app.view().table.rows[0].cells[1] {
+        let chosen = |fx: &Fixture| match &fx.app.view().table.rows[0].cells[2] {
             Cell::Text(t) => t.to_string(),
             _ => panic!("no word for what is chosen"),
         };
@@ -2262,8 +2287,10 @@ mod tests {
             (Page::Extracted, 0),
             (Page::Siblings, 0),
             (Page::Songs, 0),
-            (Page::MusicFolders, 0),
+            (Page::MediaFolders, 0),
             (Page::SongVersions, 0),
+            (Page::Videos, 0),
+            (Page::VideoVersions, 0),
             (Page::SortOut, 0),
             (Page::Documents, 0),
             (Page::Junk, 0),

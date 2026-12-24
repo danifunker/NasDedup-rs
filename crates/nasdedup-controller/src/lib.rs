@@ -58,10 +58,15 @@ pub use nasdedup_core::reference::{
 pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::songs::{
-    Facts as SongFacts, Finding, Folder as SongFolder, FolderRow as MusicFolderRow, Kin, Related,
-    RelatedRow, Relation, SongReport, SongRow, SortedRow, Version as SongVersion,
+    Facts as SongFacts, Kin, Related, RelatedRow, Relation, SongReport, SongRow,
+    Version as SongVersion,
 };
+pub use nasdedup_core::sorting::{Finding, Folder as MediaFolder, FolderRow, SortedRow};
 pub use nasdedup_core::sync::SenderRow;
+pub use nasdedup_core::videos::{
+    Facts as VideoFacts, Kin as VideoKin, Related as RelatedVideo, RelatedRow as VideoPair,
+    Sound as VideoSound, Version as VideoVersion, VideoReport, VideoRow,
+};
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
 pub use nasdedup_core::whereabouts::{
     ending, Also, FileCopy, FileRow, Found, Group, Kept, Overview, Tally, Whereabouts,
@@ -94,7 +99,7 @@ pub(crate) fn lock(db: &std::path::Path) -> Result<nasdedup_core::db::WorkLock, 
     })
 }
 
-/// Store what the user says about two songs; it counts from the next check on.
+/// Store what the user says about two songs or videos; it counts from the next check on.
 pub fn answer_songs(
     db: &std::path::Path,
     one: &str,

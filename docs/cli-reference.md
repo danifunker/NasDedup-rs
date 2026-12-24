@@ -184,6 +184,18 @@ List the songs that are there in several files, whatever their format, quality o
 | `--against <DIR>` | With --sort-out: look only in this folder. May be given more than once |
 | `--limit <N>` | Show at most this many |
 
+### `nasdedup show videos`
+
+List the films and episodes that are there in several files, by what they show and not by their names, with the languages of each. Read are MP4, MOV, MKV and WebM. Only videos that were read in full count
+
+| Argument | Description |
+| --- | --- |
+| `--folders` | Compare each folder with videos with everything outside it |
+| `--versions` | List longer, shorter and doubtful ones instead, which are not counted as the same |
+| `--sort-out <DIR>` | Go through all videos in this folder: is each one elsewhere, and as good? May be given more than once |
+| `--against <DIR>` | With --sort-out: look only in this folder. May be given more than once |
+| `--limit <N>` | Show at most this many |
+
 ### `nasdedup show documents`
 
 List documents with much the same text, whatever their format, the newest of each group first. They are not copies and are in no other figure

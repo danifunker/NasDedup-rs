@@ -1,4 +1,4 @@
-//! The pages about songs, documents and what may be tidied up. Each row is one file, those
+//! The pages about songs, videos, documents and what may be tidied up. Each row is one file, those
 //! that belong together one after the other, the best or newest first.
 
 use std::path::PathBuf;
@@ -7,19 +7,19 @@ use super::{counted, left, name_of, right, text, AppController, AppEffect, Page}
 use crate::show::ShowAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    Care, Finding, JunkRow, Kin, Related, RelatedRow, Relation, SongFacts, SongFolder, SortedRow,
-    VolumeState,
+    Care, Finding, FolderRow, JunkRow, Kin, MediaFolder, Related, RelatedRow, RelatedVideo,
+    Relation, SongFacts, SortedRow, VideoFacts, VideoKin, VideoPair, VideoSound, VolumeState,
 };
 
 /// Files listed on one page; the status line has the figures of all.
 const SHOWN: usize = 3000;
 
-/// The music folders the user wants to sort out, and those to compare them with. With none of the
+/// The folders the user wants to sort out, and those to compare them with. With none of the
 /// second kind it is everything outside the first.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Sorting {
-    messy: Vec<SongFolder>,
-    tidy: Vec<SongFolder>,
+    messy: Vec<MediaFolder>,
+    tidy: Vec<MediaFolder>,
 }
 
 fn kin(k: Kin) -> &'static str {
@@ -37,6 +37,7 @@ fn finding(f: Finding) -> &'static str {
         Finding::AsGood => "As good there",
         Finding::TwiceHere => "Twice in these folders",
         Finding::Worse => "Only worse there",
+        Finding::OtherLanguage => "There in another language",
         Finding::Unsure => "Maybe there",
         Finding::OtherVersion => "Other version there",
         Finding::Nowhere => "Not there",
@@ -86,12 +87,61 @@ fn some(names: &[String], all: u64) -> String {
     out.join(", ")
 }
 
+/// `1080p HEVC, 2.4 Mbit/s`.
+fn picture(f: &VideoFacts) -> String {
+    let lines = [2160, 1440, 1080, 720, 576, 480, 360, 240];
+    let near = lines.into_iter().find(|l| f.lines() * 100 >= l * 92);
+    let size = near.map_or(format!("{}x{}", f.width, f.height), |l| format!("{l}p"));
+    let hdr = if f.hdr { " HDR" } else { "" };
+    let mbit = f.kbps as f64 / 1000.0;
+    format!("{size}{hdr} {}, {mbit:.1} Mbit/s", f.codec)
+}
+
+/// `eng AC-3 5.1, eng AAC stereo (Commentary)`; a track that does not say its language is `?`.
+fn tracks(f: &VideoFacts) -> String {
+    let one = |s: &VideoSound| {
+        let channels = match s.channels {
+            0 => String::new(),
+            1 => " mono".into(),
+            2 => " stereo".into(),
+            6 => " 5.1".into(),
+            8 => " 7.1".into(),
+            n => format!(" {n} channels"),
+        };
+        let title = s
+            .title
+            .as_ref()
+            .map_or(String::new(), |t| format!(" ({t})"));
+        let language = s.language.as_deref().unwrap_or("?");
+        format!("{language} {}{channels}{title}", s.codec)
+    };
+    match f.sounds.is_empty() {
+        true => "no sound".into(),
+        false => f.sounds.iter().map(one).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// The languages of the subtitles, each once.
+fn subtitles(f: &VideoFacts) -> String {
+    let mut all: Vec<&str> = Vec::new();
+    for l in f
+        .subtitles
+        .iter()
+        .map(|l| if l.is_empty() { "?" } else { l })
+    {
+        if !all.contains(&l) {
+            all.push(l);
+        }
+    }
+    all.join(", ")
+}
+
 /// Its row's key, with which [`AppController::show_place`] finds the file again.
 fn key(volume: &str, path: &str) -> String {
     format!("{volume}|{path}")
 }
 
-fn folder_of(key: &str) -> Option<SongFolder> {
+fn folder_of(key: &str) -> Option<MediaFolder> {
     let (volume, path) = key.split_once('|')?;
     Some((volume.to_string(), path.to_string()))
 }
@@ -135,8 +185,8 @@ impl AppController {
         }
     }
 
-    /// The music folder that is selected.
-    pub(super) fn chosen_folder(&self) -> Option<SongFolder> {
+    /// The folder that is selected.
+    pub(super) fn chosen_folder(&self) -> Option<MediaFolder> {
         folder_of(self.selected.get(&self.listing())?)
     }
 
@@ -170,34 +220,118 @@ impl AppController {
     pub(super) fn ask_to_sort(&mut self) {
         let Sorting { messy, tidy } = self.sorting.clone();
         match messy.is_empty() {
-            true => self.data.sorted.clear(),
+            true => self.data.sorted = Default::default(),
             false => self.ask(ShowAction::SortOut { messy, tidy }),
         }
     }
 
-    pub(super) fn chosen_songs(&self) -> Option<&RelatedRow> {
-        let key = self.selected.get(&self.listing())?;
-        let mut rows = self.data.songs.related.iter();
-        rows.find(|r| pair(r) == *key)
+    /// The two songs or videos of the selected row, by what an answer knows them by.
+    pub(super) fn chosen_pair(&self) -> Option<(String, String)> {
+        let (one, other) = self.selected.get(&self.listing())?.split_once('|')?;
+        Some((one.to_string(), other.to_string()))
     }
 
     pub(super) fn answer_songs(&mut self, same: bool) {
-        if let Some(row) = self.chosen_songs() {
-            let (one, other) = (row.one.key.clone(), row.other.key.clone());
+        if let Some((one, other)) = self.chosen_pair() {
             self.ask(ShowAction::Answer { one, other, same });
         }
     }
 
-    pub(super) fn song_versions_table(&self) -> Table {
-        let place = |r: &Related| {
-            let first = r.files.first();
-            let more = r.files.len().saturating_sub(1);
-            let at = first.map_or(String::new(), |f| self.place(&f.volume_id, &f.path));
-            match more {
-                0 => at,
-                n => format!("{at} (and {} more)", counted(n as u64, "file")),
-            }
+    pub(super) fn videos_table(&self) -> Table {
+        let all = self.data.videos.rows.iter();
+        let all = all.flat_map(|film| film.versions.iter().enumerate().map(move |v| (film, v)));
+        let row = |(film, (n, v)): (&crate::VideoRow, (usize, &crate::VideoVersion))| Row {
+            key: key(&v.file.volume_id, &v.file.path),
+            cells: vec![
+                text(film.title.clone()),
+                text(match (n, v.copy, v.extra) {
+                    (0, _, _) => "Best version",
+                    (_, true, _) => "The same file",
+                    (_, _, true) => "Extra copy",
+                    _ if v.own.is_empty() => "Better picture or sound",
+                    _ => "Has something of its own",
+                }),
+                text(v.own.join(", ")),
+                text(picture(&v.facts)),
+                text(tracks(&v.facts)),
+                text(length(v.facts.duration_ms)),
+                Cell::Size(Some(v.file.bytes)),
+                text(self.place(&v.file.volume_id, &v.file.path)),
+                text(subtitles(&v.facts)),
+            ],
         };
+        Table {
+            columns: vec![
+                left("Film or episode", 40),
+                left("Compared", 24),
+                left("Not in the best", 26),
+                left("Picture", 28),
+                left("Sound tracks", 40),
+                right("Length", 8),
+                right("Size", 11),
+                left("File", 80),
+                left("Subtitles", 30),
+            ],
+            rows: all.take(SHOWN).map(row).collect(),
+        }
+    }
+
+    pub(super) fn video_versions_table(&self) -> Table {
+        let place = |r: &RelatedVideo| self.first_of(&r.files);
+        let row = |r: &VideoPair| Row {
+            key: format!("{}|{}", r.one.key, r.other.key),
+            cells: vec![
+                text(if r.open { "Please say" } else { "" }),
+                text(match r.kin {
+                    VideoKin::Unsure => "Maybe the same",
+                    VideoKin::PartOf => "Shorter or longer",
+                    VideoKin::InPart => "Partly the same",
+                }),
+                text(place(&r.one)),
+                text(place(&r.other)),
+                text(length(r.one.facts.duration_ms)),
+                text(length(r.other.facts.duration_ms)),
+                text(format!("{}% and {}%", r.of_one, r.of_other)),
+                text(picture(&r.one.facts)),
+                text(picture(&r.other.facts)),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Question", 12),
+                left("Compared", 20),
+                left("One file", 70),
+                left("Other file", 70),
+                right("Length", 8),
+                right("Other length", 13),
+                right("In the other", 15),
+                left("Picture", 28),
+                left("Other picture", 28),
+            ],
+            rows: self
+                .data
+                .videos
+                .related
+                .iter()
+                .take(SHOWN)
+                .map(row)
+                .collect(),
+        }
+    }
+
+    /// The first of some files, and how many more there are.
+    fn first_of(&self, files: &[crate::AlikePlace]) -> String {
+        let at = files
+            .first()
+            .map_or(String::new(), |f| self.place(&f.volume_id, &f.path));
+        match files.len().saturating_sub(1) {
+            0 => at,
+            n => format!("{at} (and {} more)", counted(n as u64, "file")),
+        }
+    }
+
+    pub(super) fn song_versions_table(&self) -> Table {
+        let place = |r: &Related| self.first_of(&r.files);
         let named = |r: &Related| {
             let name = r.files.first().map_or("", |f| name_of(&f.path));
             r.facts.title.clone().unwrap_or_else(|| name.to_string())
@@ -244,49 +378,84 @@ impl AppController {
     }
 
     pub(super) fn sorted_table(&self) -> Table {
-        let row = |r: &SortedRow| {
-            let (place, facts) = r
-                .other
-                .as_ref()
-                .map_or((String::new(), None), |(f, facts)| {
-                    (self.place(&f.volume_id, &f.path), Some(facts))
-                });
+        struct Shown<'a> {
+            row: (&'a crate::AlikePlace, Finding),
+            other: Option<&'a crate::AlikePlace>,
+            quality: [String; 2],
+            ms: u64,
+        }
+        fn shown<F>(r: &SortedRow<F>, quality: fn(&F) -> String, ms: u64) -> Shown<'_> {
+            let there = r.other.as_ref();
+            Shown {
+                row: (&r.file, r.finding),
+                other: there.map(|(file, _)| file),
+                quality: [
+                    quality(&r.facts),
+                    there.map_or(String::new(), |(_, facts)| quality(facts)),
+                ],
+                ms,
+            }
+        }
+        let film = |f: &VideoFacts| format!("{}, {}", picture(f), f.languages().join(", "));
+        let sorted = &self.data.sorted;
+        let songs = sorted
+            .songs
+            .iter()
+            .map(|r| shown(r, quality, r.facts.duration_ms));
+        let videos = sorted
+            .videos
+            .iter()
+            .map(|r| shown(r, film, r.facts.duration_ms));
+        let row = |r: Shown<'_>| {
+            let (file, found) = r.row;
+            let [here, there] = r.quality;
             Row {
-                key: key(&r.file.volume_id, &r.file.path),
+                key: key(&file.volume_id, &file.path),
                 cells: vec![
-                    text(name_of(&r.file.path)),
-                    text(finding(r.finding)),
-                    text(quality(&r.facts)),
-                    text(facts.map_or(String::new(), quality)),
-                    text(length(r.facts.duration_ms)),
-                    Cell::Size(Some(r.file.bytes)),
-                    text(self.place(&r.file.volume_id, &r.file.path)),
-                    text(place),
+                    text(name_of(&file.path)),
+                    text(finding(found)),
+                    text(here),
+                    text(there),
+                    text(length(r.ms)),
+                    Cell::Size(Some(file.bytes)),
+                    text(self.place(&file.volume_id, &file.path)),
+                    text(
+                        r.other
+                            .map_or(String::new(), |f| self.place(&f.volume_id, &f.path)),
+                    ),
                 ],
             }
         };
         Table {
             columns: vec![
-                left("Song", 34),
+                left("Name", 34),
                 left("Compared", 24),
-                left("Quality", 24),
-                left("Quality there", 24),
+                left("Quality", 30),
+                left("Quality there", 30),
                 right("Length", 8),
                 right("Size", 11),
                 left("File", 66),
                 left("The other one", 66),
             ],
-            rows: self.data.sorted.iter().take(SHOWN * 4).map(row).collect(),
+            rows: songs.chain(videos).take(SHOWN * 4).map(row).collect(),
         }
     }
 
-    pub(super) fn music_folders_table(&self) -> Table {
-        let row = |f: &crate::MusicFolderRow| Row {
+    /// Those with music and those with videos, the larger first of each.
+    fn media_folders(&self) -> impl Iterator<Item = &FolderRow> {
+        let (songs, videos) = (&self.data.songs.folders, &self.data.videos.folders);
+        let half = SHOWN / 2;
+        songs.iter().take(half).chain(videos.iter().take(half))
+    }
+
+    pub(super) fn media_folders_table(&self) -> Table {
+        let row = |f: &FolderRow| Row {
             key: key(&f.volume_id, &f.path),
             cells: vec![
                 text(self.place(&f.volume_id, &f.path)),
+                text(if f.video { "Video" } else { "Music" }),
                 text({
-                    let here = |all: &[SongFolder]| {
+                    let here = |all: &[MediaFolder]| {
                         all.iter().any(|(v, p)| *v == f.volume_id && *p == f.path)
                     };
                     match (here(&self.sorting.messy), here(&self.sorting.tidy)) {
@@ -306,22 +475,16 @@ impl AppController {
         Table {
             columns: vec![
                 left("Folder", 56),
+                left("Holds", 7),
                 left("Chosen", 14),
-                right("Songs", 8),
+                right("Works", 8),
                 right("As good elsewhere", 18),
                 right("Only worse elsewhere", 20),
                 right("Only here", 10),
                 right("Size", 11),
                 left("Not as good elsewhere", 60),
             ],
-            rows: self
-                .data
-                .songs
-                .folders
-                .iter()
-                .take(SHOWN)
-                .map(row)
-                .collect(),
+            rows: self.media_folders().take(SHOWN).map(row).collect(),
         }
     }
 
@@ -418,11 +581,31 @@ impl AppController {
                 let all = counted(songs.related.len() as u64, "pair");
                 Some(format!("{all} of versions, {open} of them for you to say"))
             }
-            Page::SortOut if !self.data.sorted.is_empty() => {
+            Page::Videos if self.data.videos.files > 0 => {
+                let v = &self.data.videos;
+                Some(format!(
+                    "{} looked at. {} in several files; the extra copies take {}",
+                    counted(v.files, "video"),
+                    counted(v.films, "work"),
+                    format_size(v.extra_bytes)
+                ))
+            }
+            Page::VideoVersions if !self.data.videos.related.is_empty() => {
+                let all = &self.data.videos.related;
+                let open = all.iter().filter(|r| r.open).count();
+                let pairs = counted(all.len() as u64, "pair");
+                Some(format!(
+                    "{pairs} of versions, {open} of them for you to say"
+                ))
+            }
+            Page::SortOut if !self.sorting.messy.is_empty() => {
                 let mut sums: std::collections::BTreeMap<Finding, (u64, u64)> = Default::default();
-                for r in &self.data.sorted {
-                    let sum = sums.entry(r.finding).or_default();
-                    *sum = (sum.0 + 1, sum.1 + r.file.bytes);
+                let sorted = &self.data.sorted;
+                let songs = sorted.songs.iter().map(|r| (r.finding, r.file.bytes));
+                let videos = sorted.videos.iter().map(|r| (r.finding, r.file.bytes));
+                for (finding, bytes) in songs.chain(videos) {
+                    let sum = sums.entry(finding).or_default();
+                    *sum = (sum.0 + 1, sum.1 + bytes);
                 }
                 let one = |(f, (n, bytes)): (&Finding, &(u64, u64))| {
                     format!("{}: {n} ({})", finding(*f), format_size(*bytes))
@@ -453,10 +636,22 @@ impl AppController {
     /// A double click shows the file or folder where it is, when that is on this computer.
     pub(super) fn show_place(&self) -> Vec<AppEffect> {
         let row = self.selected.get(&self.listing());
-        let songs = self.chosen_songs().and_then(|r| r.one.files.first());
-        let songs = songs.filter(|_| self.page == Page::SongVersions);
-        let song = songs.map(|f| key(&f.volume_id, &f.path));
-        let path = song.as_ref().or(row).and_then(|key| {
+        // Of two songs or videos the first is shown.
+        let pair = |one: &str, other: &str, key: &str| format!("{one}|{other}") == *key;
+        let (songs, videos) = (&self.data.songs.related, &self.data.videos.related);
+        let first = row.and_then(|key| match self.page {
+            Page::SongVersions => {
+                let found = songs.iter().find(|r| pair(&r.one.key, &r.other.key, key));
+                found.and_then(|r| r.one.files.first())
+            }
+            Page::VideoVersions => {
+                let found = videos.iter().find(|r| pair(&r.one.key, &r.other.key, key));
+                found.and_then(|r| r.one.files.first())
+            }
+            _ => None,
+        });
+        let first = first.map(|f| key(&f.volume_id, &f.path));
+        let path = first.as_ref().or(row).and_then(|key| {
             let (volume, path) = key.split_once('|')?;
             let v = self.volume(volume).filter(|v| v.computer.is_none())?;
             let mount = v.mount_point.as_deref()?;

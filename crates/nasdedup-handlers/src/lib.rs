@@ -43,6 +43,8 @@ mod image_disk;
 
 #[cfg(feature = "music")]
 mod media_music;
+#[cfg(feature = "videos")]
+mod media_video;
 #[cfg(feature = "disc")]
 mod udf;
 
@@ -54,6 +56,8 @@ pub fn registry(externals: &[ExternalDef]) -> Registry {
         Arc::new(document::Document),
         #[cfg(feature = "music")]
         Arc::new(media_music::Music),
+        #[cfg(feature = "videos")]
+        Arc::new(media_video::Video),
         #[cfg(feature = "zip")]
         Arc::new(archive_zip::Zip),
         #[cfg(feature = "sevenz")]
@@ -202,6 +206,7 @@ pub fn compiled_features() -> Vec<&'static str> {
         ("chd", cfg!(feature = "chd")),
         ("disc", cfg!(feature = "disc")),
         ("music", cfg!(feature = "music")),
+        ("videos", cfg!(feature = "videos")),
         ("documents", cfg!(feature = "documents")),
         ("rar-list", true),
         ("rar", cfg!(feature = "rar")),

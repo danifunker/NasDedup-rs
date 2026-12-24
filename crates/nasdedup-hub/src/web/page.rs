@@ -66,7 +66,9 @@ pub fn name(page: Page) -> &'static str {
         Page::Songs => "songs",
         Page::SongVersions => "song-versions",
         Page::SortOut => "sort-out",
-        Page::MusicFolders => "music-folders",
+        Page::Videos => "videos",
+        Page::VideoVersions => "video-versions",
+        Page::MediaFolders => "media-folders",
         Page::Documents => "documents",
         Page::Junk => "cleanup",
         Page::Scans => "scans",
@@ -801,8 +803,13 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
         return framed(f, here, view.page.title(), &out);
     }
     // Two ticks before each folder, and two buttons before each pair of songs.
-    let folders = view.page == Page::MusicFolders;
-    let songs = view.page == Page::SongVersions;
+    let folders = view.page == Page::MediaFolders;
+    let songs = matches!(view.page, Page::SongVersions | Page::VideoVersions);
+    let answers = if view.page == Page::VideoVersions {
+        "videos"
+    } else {
+        "songs"
+    };
     if folders {
         out.push_str(
             "<form method=\"get\" action=\"/sort-out\"><p>Tick the folders to sort out, and the ones to \
@@ -857,7 +864,7 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
         if songs {
             let _ = write!(
                 out,
-                "<td><form method=\"post\" action=\"/songs/answer\">\
+                "<td><form method=\"post\" action=\"/{answers}/answer\">\
                  <input type=\"hidden\" name=\"of\" value=\"{key}\">\
                  <button name=\"same\" value=\"yes\">Same</button> \
                  <button name=\"same\" value=\"no\">Different</button></form></td>"

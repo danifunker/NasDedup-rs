@@ -35,10 +35,12 @@ pub mod rules;
 pub mod scan;
 pub mod siblings;
 pub mod songs;
+pub mod sorting;
 pub mod space;
 mod store;
 pub mod sync;
 mod tree;
+pub mod videos;
 pub mod volumes;
 pub mod whereabouts;
 

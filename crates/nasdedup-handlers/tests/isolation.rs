@@ -433,6 +433,8 @@ fn the_readers_of_disks_and_rar_work_confined() {
         "text.pdf",
         "text.doc",
         "text.docx",
+        "film.mkv",
+        "film.mp4",
     ] {
         fx.write(name, &data(name));
     }
@@ -443,7 +445,7 @@ fn the_readers_of_disks_and_rar_work_confined() {
     let looks = "SELECT COUNT(*) FROM looks WHERE LENGTH(print) > 0";
     let looks: i64 = fx.db.conn.query_row(looks, [], |r| r.get(0)).unwrap();
     assert_eq!(
-        looks, 7,
+        looks, 9,
         "songs were not listened to, or documents not read"
     );
     for name in all {

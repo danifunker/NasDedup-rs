@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::alike::{known, stored, Groups, Known, Place};
 use crate::db::Db;
 use crate::handler::print_from;
+use crate::sorting::{sorted, Akin, Folder, FolderRow, Folders, Graded, SortedRow};
 
 mod compare;
 use compare::{compare, Likeness, Verdict};
@@ -93,7 +94,7 @@ impl Facts {
         tags.or_else(|| mix_in(name_of(path)))
     }
 
-    /// Larger is better.
+    /// Larger is better: whether it is without loss, then how much is left.
     fn quality(&self) -> (bool, u64) {
         let worth = match self.codec.as_str() {
             "Opus" => 16,
@@ -105,6 +106,13 @@ impl Facts {
             true => (true, of_lossless),
             false => (false, self.kbps as u64 * worth),
         }
+    }
+}
+
+impl Graded for Facts {
+    fn rank(&self) -> (u64, u64) {
+        let (lossless, worth) = self.quality();
+        (lossless.into(), worth)
     }
 
     /// As good as another, or better. Bitrates that are nearly the same count as the same.
@@ -251,25 +259,6 @@ pub struct SongRow {
     pub extra_bytes: u64,
 }
 
-/// What a folder's songs are to the rest of the index.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FolderRow {
-    pub volume_id: String,
-    pub path: String,
-    pub files: u64,
-    pub bytes: u64,
-    /// Songs, however many files each has in the folder.
-    pub songs: u64,
-    /// Elsewhere as good or better.
-    pub covered: u64,
-    /// Elsewhere, but only worse.
-    pub worse: u64,
-    /// Nowhere else.
-    pub only_here: u64,
-    /// The first of those that are not elsewhere as good.
-    pub not_covered: Vec<String>,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SongReport {
     pub rows: Vec<SongRow>,
@@ -312,8 +301,6 @@ const DECODED: &[&str] = &[
 
 /// Rows kept.
 const SONGS: usize = 50_000;
-const FOLDERS: usize = 5_000;
-const NAMED: usize = 100;
 
 /// What the last scan's refresh found.
 pub fn songs(db: &Db) -> Result<SongReport> {
@@ -355,7 +342,7 @@ pub fn answer(db: &Db, one: &str, other: &str, same: Option<bool>) -> Result<()>
     crate::alike::outdated(&db.conn)
 }
 
-fn key_of(hex: &str) -> Result<Vec<u8>> {
+pub(crate) fn key_of(hex: &str) -> Result<Vec<u8>> {
     let byte = |i| {
         hex.get(i..i + 2)
             .and_then(|b| u8::from_str_radix(b, 16).ok())
@@ -392,9 +379,9 @@ pub fn copy_answers(from: &Db, into: &mut Db) -> Result<()> {
 }
 
 /// Two contents, and whether they are the same song.
-type Answers = HashMap<(Vec<u8>, Vec<u8>), bool>;
+pub(crate) type Answers = HashMap<(Vec<u8>, Vec<u8>), bool>;
 
-fn answers(db: &Db) -> Result<Answers> {
+pub(crate) fn answers(db: &Db) -> Result<Answers> {
     let mut stmt = db
         .conn
         .prepare("SELECT one, other, same FROM song_answers")?;
@@ -521,13 +508,13 @@ fn candidates(
 }
 
 /// Groups in which some must not come together, since the user said so.
-struct Judged {
-    groups: Groups,
-    apart: Vec<(usize, usize)>,
+pub(crate) struct Judged {
+    pub groups: Groups,
+    pub apart: Vec<(usize, usize)>,
 }
 
 impl Judged {
-    fn told_apart(&mut self, a: usize, b: usize) -> bool {
+    pub fn told_apart(&mut self, a: usize, b: usize) -> bool {
         let (a, b) = (self.groups.of(a), self.groups.of(b));
         let groups = &mut self.groups;
         self.apart.iter().any(|(x, y)| {
@@ -536,7 +523,7 @@ impl Judged {
         })
     }
 
-    fn join(&mut self, a: usize, b: usize) {
+    pub fn join(&mut self, a: usize, b: usize) {
         if !self.told_apart(a, b) {
             self.groups.join(a, b);
         }
@@ -753,138 +740,33 @@ fn related(
     out
 }
 
-/// What a file in a folder that is sorted out is to the folders it is compared with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Finding {
-    /// There in better quality.
-    Better,
-    AsGood,
-    /// Not there, but a better or the same one is in the folders that are sorted out.
-    TwiceHere,
-    /// There, but only in worse quality.
-    Worse,
-    /// It may be there: a question that is not answered.
-    Unsure,
-    /// Only another version of it is there.
-    OtherVersion,
-    Nowhere,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SortedRow {
-    pub file: Place,
-    pub facts: Facts,
-    pub finding: Finding,
-    /// The best file there that says so.
-    pub other: Option<(Place, Facts)>,
-}
-
-/// A folder on a volume.
-pub type Folder = (String, String);
-
-/// The folder of the index that is at a path now.
-pub fn folder_at(db: &Db, path: &std::path::Path) -> Result<Folder> {
-    let missing = |why: String| crate::error::not_found(format!("{}: {why}", path.display()));
-    let real = crate::platform::canonical(path).map_err(|e| missing(e.to_string()))?;
-    let volume = crate::platform::volume_info(&real)?;
-    let stored = volume.relative(&real);
-    // By the ID the volume was scanned under, which the user may have chosen.
-    let sql = "SELECT d.volume_id FROM dirs d JOIN volumes v ON v.volume_id = d.volume_id
-               WHERE d.path = ?1 AND (v.detected_id = ?2 OR (v.detected_id IS NULL AND ?2 IS NULL))";
-    let id = db
-        .conn
-        .query_row(sql, params![stored, volume.volume_id], |r| r.get(0));
-    let id = id
-        .optional()?
-        .ok_or_else(|| missing("not in the index".into()))?;
-    Ok((id, stored))
-}
-
-fn within(folders: &[Folder], file: &Place) -> bool {
-    folders.iter().any(|(volume, path)| {
-        let below = || file.path.strip_prefix(path.as_str());
-        *volume == file.volume_id
-            && (path.is_empty() || below().is_some_and(|r| r.starts_with('/')))
-    })
-}
-
 /// Go through all music in some folders: is it in the others, and is it as good there? With no
 /// other folders it is compared with everything outside them.
-pub fn sort_out(db: &Db, messy: &[Folder], tidy: &[Folder]) -> Result<Vec<SortedRow>> {
+pub fn sort_out(db: &Db, messy: &[Folder], tidy: &[Folder]) -> Result<Vec<SortedRow<Facts>>> {
     let report = songs(db)?;
     let all: Vec<Known<Facts>> = known(&db.conn, "music", false)?;
-    Ok(sorted(&report, &all, messy, tidy))
+    Ok(sort_songs(&report, &all, messy, tidy))
 }
 
-fn sorted(
+fn sort_songs(
     report: &SongReport,
     all: &[Known<Facts>],
     messy: &[Folder],
     tidy: &[Folder],
-) -> Vec<SortedRow> {
-    let is_messy = |f: &Place| within(messy, f);
-    let is_tidy = |f: &Place| !is_messy(f) && (tidy.is_empty() || within(tidy, f));
-    let mut groups: HashMap<&Place, &SongRow> = HashMap::new();
-    for row in &report.rows {
-        groups.extend(row.versions.iter().map(|v| (&v.file, row)));
-    }
-    // Of every file, the songs that have something to do with it and are in the tidy folders.
-    let mut kin: HashMap<&Place, (Kin, &Related, &Place)> = HashMap::new();
-    for row in report.related.iter().filter(|r| r.kin != Kin::OtherName) {
-        let how = if row.kin == Kin::Unsure && !row.open {
-            Kin::OtherMix
-        } else {
-            row.kin
-        };
-        for (one, other) in [(&row.one, &row.other), (&row.other, &row.one)] {
-            let Some(there) = other.files.iter().find(|f| is_tidy(f)) else {
-                continue;
-            };
-            for file in &one.files {
-                let known = kin.entry(file).or_insert((how, other, there));
-                if how < known.0 {
-                    *known = (how, other, there);
-                }
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for (k, file) in all.iter().flat_map(|k| k.files.iter().map(move |f| (k, f))) {
-        if !is_messy(file) {
-            continue;
-        }
-        let versions = groups.get(file).map_or(&[][..], |g| &g.versions);
-        let better = versions.iter().find(|v| is_tidy(&v.file));
-        // They are sorted, so what comes before this file is as good or better.
-        let mut before = versions.iter().take_while(|v| v.file != *file);
-        let of = |v: &Version| Some((v.file.clone(), v.facts.clone()));
-        let (finding, other) = if let Some(v) = better {
-            let finding = match (v.facts.as_good_as(&k.facts), k.facts.as_good_as(&v.facts)) {
-                (true, true) => Finding::AsGood,
-                (true, false) => Finding::Better,
-                _ => Finding::Worse,
-            };
-            (finding, of(v))
-        } else if let Some(v) = before.find(|v| is_messy(&v.file)) {
-            (Finding::TwiceHere, of(v))
-        } else if let Some((how, other, place)) = kin.get(file) {
-            let finding = match how {
-                Kin::Unsure => Finding::Unsure,
-                _ => Finding::OtherVersion,
-            };
-            (finding, Some(((*place).clone(), other.facts.clone())))
-        } else {
-            (Finding::Nowhere, None)
-        };
-        out.push(SortedRow {
-            file: file.clone(),
-            facts: k.facts.clone(),
-            finding,
-            other,
-        });
-    }
-    out.sort_by(|a, b| (a.finding, &a.file.path).cmp(&(b.finding, &b.file.path)));
-    out
+) -> Vec<SortedRow<Facts>> {
+    let rows = report.rows.iter();
+    let groups: Vec<_> = rows
+        .map(|r| r.versions.iter().map(|v| (&v.file, &v.facts)).collect())
+        .collect();
+    let other = report.related.iter().filter(|r| r.kin != Kin::OtherName);
+    let akin: Vec<_> = other
+        .map(|r| Akin {
+            unsure: r.kin == Kin::Unsure && r.open,
+            one: (&r.one.files, &r.one.facts),
+            other: (&r.other.files, &r.other.facts),
+        })
+        .collect();
+    sorted(&groups, &akin, all, messy, tidy)
 }
 
 fn name_of(path: &str) -> &str {
@@ -948,74 +830,6 @@ fn song(all: &[Known<Facts>], group: &[usize]) -> SongRow {
         artist,
         extra_bytes: versions[1..].iter().map(|v| v.file.bytes).sum(),
         versions,
-    }
-}
-
-#[derive(Default)]
-struct Folders(HashMap<(String, String), FolderRow>);
-
-impl Folders {
-    fn add(&mut self, all: &[Known<Facts>], group: &[usize]) {
-        let files: Vec<(&Place, &Facts)> = group
-            .iter()
-            .flat_map(|i| all[*i].files.iter().map(|f| (f, &all[*i].facts)))
-            .collect();
-        // Every folder one of them is in, at any depth.
-        let mut inside: BTreeMap<(&str, &str), Vec<usize>> = BTreeMap::new();
-        for (n, (file, _)) in files.iter().enumerate() {
-            let mut path = file.path.as_str();
-            while let Some((folder, _)) = path.rsplit_once('/') {
-                inside.entry((&file.volume_id, folder)).or_default().push(n);
-                path = folder;
-            }
-        }
-        for ((volume, folder), here) in inside {
-            let row = self.0.entry((volume.to_string(), folder.to_string()));
-            let row = row.or_insert_with(|| FolderRow {
-                volume_id: volume.to_string(),
-                path: folder.to_string(),
-                ..FolderRow::default()
-            });
-            row.files += here.len() as u64;
-            row.bytes += here.iter().map(|n| files[*n].0.bytes).sum::<u64>();
-            row.songs += 1;
-            let best = here.iter().map(|n| files[*n].1).max_by_key(|f| f.quality());
-            let best = best.expect("a folder is listed for a file in it");
-            let mut others = (0..files.len()).filter(|n| !here.contains(n)).peekable();
-            if others.peek().is_none() {
-                row.only_here += 1;
-            } else if others.any(|n| files[n].1.as_good_as(best)) {
-                row.covered += 1;
-                continue;
-            } else {
-                row.worse += 1;
-            }
-            if row.not_covered.len() < NAMED {
-                let path = &files[here[0]].0.path;
-                let below = path.strip_prefix(folder).unwrap_or(path);
-                row.not_covered
-                    .push(below.trim_start_matches('/').to_string());
-            }
-        }
-    }
-
-    fn rows(self) -> Vec<FolderRow> {
-        let mut rows: Vec<FolderRow> = self.0.into_values().collect();
-        rows.sort_by(|a, b| {
-            let key = |r: &FolderRow| (std::cmp::Reverse(r.songs), r.path.len());
-            key(a).cmp(&key(b)).then_with(|| a.path.cmp(&b.path))
-        });
-        // A folder that has nothing but another one would say the same twice.
-        let mut seen: HashSet<(String, u64, u64)> = HashSet::new();
-        let mut kept = Vec::new();
-        for row in rows.into_iter().rev() {
-            if seen.insert((row.volume_id.clone(), row.files, row.bytes)) {
-                kept.push(row);
-            }
-        }
-        kept.reverse();
-        kept.truncate(FOLDERS);
-        kept
     }
 }
 
@@ -1114,12 +928,12 @@ mod tests {
         let all = collection();
         let of = |answers: &[(usize, usize, bool)], tidy: &str| -> BTreeMap<String, Finding> {
             let folder = |path: &str| vec![("v".to_string(), path.to_string())];
-            let rows = sorted(&work(&all, answers), &all, &folder("misc"), &folder(tidy));
+            let rows = sort_songs(&work(&all, answers), &all, &folder("misc"), &folder(tidy));
             let name = |p: &Place| name_of(&p.path).to_string();
             rows.iter().map(|r| (name(&r.file), r.finding)).collect()
         };
         let found = of(&[], "music");
-        use Finding::*;
+        use crate::sorting::Finding::{self, *};
         let want = [
             ("a", Better),
             ("a maybe", Unsure),

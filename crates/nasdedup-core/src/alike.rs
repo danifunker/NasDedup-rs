@@ -1,6 +1,6 @@
 //! What is worked out after a scan about songs ([`crate::songs`]), documents
-//! ([`crate::documents`]) and what may be tidied up ([`crate::junk`]), and kept in `results`
-//! until the index changes. The three share how they are kept and how files are read.
+//! ([`crate::documents`]), videos ([`crate::videos`]) and what may be tidied up ([`crate::junk`]), and kept in `results`
+//! until the index changes. They share how they are kept and how files are read.
 
 use std::collections::HashMap;
 
@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::db::Db;
 use crate::handler::print_from;
 use crate::tree::join;
-use crate::{documents, junk, songs};
+use crate::{documents, junk, songs, videos};
 
 /// In `meta` while the results are older than the index.
 const OUTDATED: &str = "alike_outdated";
@@ -51,7 +51,7 @@ fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
-/// Work all three out anew, for whoever has the right to fill the database, when a scan has ended.
+/// Work them all out anew, for whoever has the right to fill the database, when a scan has ended.
 /// `changed` is whether it found anything new. Stopped, it keeps what was there.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
     let known = stored::<serde_json::Value>(db, junk::NAME)?.is_some();
@@ -70,6 +70,10 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
             return Ok(false);
         };
         keep(db, documents::NAME, &documents)?;
+        let Some(videos) = videos::work_out(db, stopped)? else {
+            return Ok(false);
+        };
+        keep(db, videos::NAME, &videos)?;
         // Last: that it is there says that all are.
         keep(db, junk::NAME, &junk::work_out(db)?)?;
         anyhow::Ok(true)

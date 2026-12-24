@@ -329,7 +329,7 @@ pub fn containers(db: &Db) -> Result<Vec<ContainerRow>> {
         "SELECT e.volume_id, d.path, e.name, c.handler_id, c.members, c.complete, c.note
          FROM containers c JOIN entries e ON e.content_hash = c.content_hash
          JOIN dirs d ON d.dir_id = e.dir_id
-         WHERE e.deleted_in_scan IS NULL AND c.handler_id NOT IN ('none', 'music', 'document')
+         WHERE e.deleted_in_scan IS NULL AND c.handler_id NOT IN ('none', 'music', 'document', 'video')
          ORDER BY c.complete, e.volume_id, d.path, e.name",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -394,7 +394,7 @@ pub fn contents(db: &Db, file: &Path) -> Result<Contents> {
         .conn
         .query_row(
             "SELECT handler_id, complete, note FROM containers
-             WHERE content_hash = ?1 AND handler_id NOT IN ('none', 'music', 'document')",
+             WHERE content_hash = ?1 AND handler_id NOT IN ('none', 'music', 'document', 'video')",
             params![hash],
             |r| {
                 Ok(Contents {
@@ -424,7 +424,7 @@ fn list_members(
             "SELECT m.path, m.kind, m.size, m.crc32, m.content_hash, m.note,
                     c.content_hash IS NOT NULL
              FROM members m LEFT JOIN containers c
-                 ON c.content_hash = m.content_hash AND c.handler_id NOT IN ('none', 'music', 'document')
+                 ON c.content_hash = m.content_hash AND c.handler_id NOT IN ('none', 'music', 'document', 'video')
              WHERE m.container_hash = ?1 ORDER BY m.member_id",
         )?;
         let rows = stmt.query_map(params![open.last()], |r| {

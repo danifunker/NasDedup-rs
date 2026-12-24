@@ -7,9 +7,10 @@ use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
-    ErrorRow, ExtractedRow, Finding, FlagRow, Group, ItemKind, JunkReport, Kin, Overview,
-    ReferenceQuery, ReferenceReport, Related, Relation, Role, ScanRow, SenderRow, SiblingReport,
-    Side, SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
+    ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Group, ItemKind, JunkReport, Kin,
+    Overview, ReferenceQuery, ReferenceReport, Related, RelatedVideo, Relation, Role, ScanRow,
+    SenderRow, SiblingReport, Side, SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow,
+    VideoKin, VideoReport, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -107,6 +108,28 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// List the films and episodes that are there in several files, by what they
+    /// show and not by their names, with the languages of each. Read are MP4, MOV,
+    /// MKV and WebM. Only videos that were read in full count.
+    Videos {
+        /// Compare each folder with videos with everything outside it.
+        #[arg(long)]
+        folders: bool,
+        /// List longer, shorter and doubtful ones instead, which are not counted as
+        /// the same.
+        #[arg(long, conflicts_with = "folders")]
+        versions: bool,
+        /// Go through all videos in this folder: is each one elsewhere, and as good?
+        /// May be given more than once.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["folders", "versions"])]
+        sort_out: Vec<PathBuf>,
+        /// With --sort-out: look only in this folder. May be given more than once.
+        #[arg(long, value_name = "DIR", requires = "sort_out")]
+        against: Vec<PathBuf>,
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
     /// List documents with much the same text, whatever their format, the newest
     /// of each group first. They are not copies and are in no other figure.
     Documents {
@@ -139,9 +162,14 @@ pub enum ShowCommand {
 }
 
 pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
-    let versions = matches!(&cmd, ShowCommand::Songs { versions: true, .. });
+    let versions = matches!(
+        &cmd,
+        ShowCommand::Songs { versions: true, .. } | ShowCommand::Videos { versions: true, .. }
+    );
+    let of_videos = matches!(&cmd, ShowCommand::Videos { .. });
     let (folders, limit) = match &cmd {
         ShowCommand::Songs { folders, limit, .. } => (*folders, *limit),
+        ShowCommand::Videos { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Documents { limit } | ShowCommand::Junk { limit } => (false, *limit),
         _ => (false, 0),
     };
@@ -168,6 +196,13 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
             tidy: against,
         },
         ShowCommand::Songs { .. } => ShowAction::Songs,
+        ShowCommand::Videos {
+            sort_out, against, ..
+        } if !sort_out.is_empty() => ShowAction::SortOutPaths {
+            messy: sort_out,
+            tidy: against,
+        },
+        ShowCommand::Videos { .. } => ShowAction::Videos,
         ShowCommand::Documents { .. } => ShowAction::Documents,
         ShowCommand::Junk { .. } => ShowAction::Junk,
         ShowCommand::Computers => ShowAction::Computers,
@@ -206,19 +241,36 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
             r.related.truncate(limit);
             match json {
                 true => emit_envelope(&r, exit::SUCCESS)?,
-                false if folders => print_music_folders(&r),
+                false if folders => print_folders(&r.folders),
                 false if versions => print_song_versions(&r),
                 false => print_songs(&r),
             }
         }
-        ShowEffect::SortedOut(mut r) => {
-            let all = r.clone();
-            r.truncate(limit);
+        ShowEffect::Videos(mut r) => {
+            r.rows.truncate(limit);
+            r.folders.truncate(limit);
+            r.related.truncate(limit);
             match json {
                 true => emit_envelope(&r, exit::SUCCESS)?,
-                false => print_sorted(&r, &all),
+                false if folders => print_folders(&r.folders),
+                false if versions => print_video_versions(&r),
+                false => print_videos(&r),
             }
         }
+        ShowEffect::SortedOut(r) if json && of_videos => {
+            emit_envelope(
+                &r.videos.iter().take(limit).collect::<Vec<_>>(),
+                exit::SUCCESS,
+            )?;
+        }
+        ShowEffect::SortedOut(r) if json => {
+            emit_envelope(
+                &r.songs.iter().take(limit).collect::<Vec<_>>(),
+                exit::SUCCESS,
+            )?;
+        }
+        ShowEffect::SortedOut(r) if of_videos => print_sorted(&r.videos, limit),
+        ShowEffect::SortedOut(r) => print_sorted(&r.songs, limit),
         ShowEffect::Answered => {}
         ShowEffect::Documents(mut r) => {
             r.rows.truncate(limit);
@@ -630,9 +682,9 @@ fn print_songs(report: &SongReport) {
     );
 }
 
-fn print_music_folders(report: &SongReport) {
-    println!("  songs  as good  worse  only here  folder (elsewhere means outside it)");
-    for f in &report.folders {
+fn print_folders(folders: &[FolderRow]) {
+    println!("  works  as good  worse  only here  folder (elsewhere means outside it)");
+    for f in folders {
         println!(
             "{:>7} {:>8} {:>6} {:>10}  {} [{}]",
             f.songs, f.covered, f.worse, f.only_here, f.path, f.volume_id
@@ -661,17 +713,18 @@ fn print_song_versions(report: &SongReport) {
     }
 }
 
-fn print_sorted(rows: &[SortedRow], all: &[SortedRow]) {
+fn print_sorted<F>(all: &[SortedRow<F>], limit: usize) {
     let word = |f: Finding| match f {
         Finding::Better => "better there",
         Finding::AsGood => "as good there",
         Finding::TwiceHere => "twice here",
         Finding::Worse => "only worse there",
+        Finding::OtherLanguage => "in another language",
         Finding::Unsure => "maybe there",
         Finding::OtherVersion => "other version there",
         Finding::Nowhere => "not there",
     };
-    for r in rows {
+    for r in all.iter().take(limit) {
         println!("{:<20} {}", word(r.finding), r.file.path);
         if let Some((f, _)) = &r.other {
             println!("{:<20} {}", "", f.path);
@@ -682,6 +735,7 @@ fn print_sorted(rows: &[SortedRow], all: &[SortedRow]) {
         Finding::AsGood,
         Finding::TwiceHere,
         Finding::Worse,
+        Finding::OtherLanguage,
         Finding::Unsure,
         Finding::OtherVersion,
         Finding::Nowhere,
@@ -693,6 +747,56 @@ fn print_sorted(rows: &[SortedRow], all: &[SortedRow]) {
             word(f),
             of().count(),
             format_size(bytes)
+        );
+    }
+}
+
+fn print_videos(report: &VideoReport) {
+    for film in &report.rows {
+        println!("{}", film.title);
+        for (n, v) in film.versions.iter().enumerate() {
+            let how = match (n, v.copy, v.extra) {
+                (0, _, _) => "best",
+                (_, true, _) => "same file",
+                (_, _, true) => "extra copy",
+                _ => "has its own",
+            };
+            let f = &v.facts;
+            let size = format!("{}x{}", f.width, f.height);
+            let spoken = f.languages().join(",");
+            let place = &v.file.path;
+            println!(
+                "  {how:<11} {size:>9} {:<6} {:>6} kbps {spoken:<8} {place}",
+                f.codec, f.kbps
+            );
+            if !v.own.is_empty() {
+                println!("  {:<11} {}", "", v.own.join(", "));
+            }
+        }
+    }
+    println!(
+        "{} videos, {} works in several files, {} in extra copies",
+        report.files,
+        report.films,
+        format_size(report.extra_bytes)
+    );
+}
+
+fn print_video_versions(report: &VideoReport) {
+    for r in &report.related {
+        let how = match r.kin {
+            VideoKin::Unsure => "maybe the same",
+            VideoKin::PartOf => "shorter or longer",
+            VideoKin::InPart => "partly the same",
+        };
+        let file = |r: &RelatedVideo| r.files.first().map_or(String::new(), |f| f.path.clone());
+        let ask = if r.open { "? " } else { "  " };
+        println!("{ask}{how:<18} {}", file(&r.one));
+        println!(
+            "  {:>3}% and {:>3}%      {}",
+            r.of_one,
+            r.of_other,
+            file(&r.other)
         );
     }
 }

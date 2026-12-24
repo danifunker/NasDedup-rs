@@ -11,3 +11,4 @@ the same few files (a line of text, the numbers from 1 to 3000, a tar of the fir
 | `text.*`, `sheet.*`, `slides.*` | LibreOffice 24, all from one page of "Alice in Wonderland", which is in the public domain |
 | `song.*`, `retagged.mp3` | ffmpeg, from notes that a script picked at random; the last one is `song.mp3` with other tags |
 | `gdi.chd`, `gdi01.bin`, `gdi02.raw`, `gdi03.bin` | A made-up Dreamcast disc as the tracks of a GDI, and the CHD that MAME's `chdman createcd` makes of them |
+| `film.*` | ffmpeg, from test pictures of random kind and length: H.264 with English sound, and that again as a smaller HEVC marked as Italian |

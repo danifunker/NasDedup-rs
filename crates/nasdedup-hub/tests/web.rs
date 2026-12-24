@@ -100,7 +100,7 @@ fn set_password(tmp: &Path, password: &str) {
     assert!(child.wait().unwrap().success());
 }
 
-const PAGES: [&str; 19] = [
+const PAGES: [&str; 21] = [
     "/",
     "/figures",
     "/between",
@@ -114,7 +114,9 @@ const PAGES: [&str; 19] = [
     "/unpacked",
     "/songs",
     "/song-versions",
-    "/music-folders",
+    "/media-folders",
+    "/videos",
+    "/video-versions",
     "/sort-out",
     "/documents",
     "/cleanup",

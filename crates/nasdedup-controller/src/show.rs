@@ -4,17 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nasdedup_core::{
-    db, documents, duplicates, junk, query, reference, siblings, songs, sync, volumes, whereabouts,
-    Db, Rules,
+    db, documents, duplicates, junk, query, reference, siblings, songs, sorting, sync, videos,
+    volumes, whereabouts, Db, Rules,
 };
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, Overview, ReferenceQuery,
-    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFolder, SongReport, SortedRow,
-    SpaceReport, UsageRow, VolumeStatus,
+    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, MediaFolder, Overview, ReferenceQuery,
+    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFacts, SongReport, SortedRow,
+    SpaceReport, UsageRow, VideoFacts, VideoReport, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,10 +51,12 @@ pub enum ShowAction {
     },
     /// Songs that are there in several versions, and what each music folder has of its own.
     Songs,
-    /// Every song of some folders, and whether others have it.
+    /// Films and episodes in several files.
+    Videos,
+    /// Every song and video of some folders, and whether others have it.
     SortOut {
-        messy: Vec<SongFolder>,
-        tidy: Vec<SongFolder>,
+        messy: Vec<MediaFolder>,
+        tidy: Vec<MediaFolder>,
     },
     /// The same by where the folders are now.
     SortOutPaths {
@@ -102,7 +104,8 @@ pub enum ShowEffect {
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
     Songs(SongReport),
-    SortedOut(Vec<SortedRow>),
+    Videos(VideoReport),
+    SortedOut(Sorted),
     /// It is stored, and the songs are to be read again.
     Answered,
     Documents(DocumentReport),
@@ -170,6 +173,20 @@ fn open(path: &Path) -> Result<Db, Failure> {
     Ok(Db::open(path)?)
 }
 
+/// The files of folders that are sorted out.
+#[derive(Debug, Clone, Default)]
+pub struct Sorted {
+    pub songs: Vec<SortedRow<SongFacts>>,
+    pub videos: Vec<SortedRow<VideoFacts>>,
+}
+
+fn sort_out(db: &Db, messy: &[MediaFolder], tidy: &[MediaFolder]) -> anyhow::Result<Sorted> {
+    Ok(Sorted {
+        songs: songs::sort_out(db, messy, tidy)?,
+        videos: videos::sort_out(db, messy, tidy)?,
+    })
+}
+
 impl Controller for ShowController {
     type Action = ShowAction;
     type Effect = ShowEffect;
@@ -217,15 +234,16 @@ impl Controller for ShowController {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
             ShowAction::Songs => self.query(|db| Ok(ShowEffect::Songs(songs::songs(db)?))),
+            ShowAction::Videos => self.query(|db| Ok(ShowEffect::Videos(videos::videos(db)?))),
             ShowAction::SortOut { messy, tidy } => {
-                self.query(move |db| Ok(ShowEffect::SortedOut(songs::sort_out(db, &messy, &tidy)?)))
+                self.query(move |db| Ok(ShowEffect::SortedOut(sort_out(db, &messy, &tidy)?)))
             }
             ShowAction::SortOutPaths { messy, tidy } => self.query(move |db| {
-                let of = |all: &[PathBuf]| -> anyhow::Result<Vec<SongFolder>> {
-                    all.iter().map(|p| songs::folder_at(db, p)).collect()
+                let of = |all: &[PathBuf]| -> anyhow::Result<Vec<MediaFolder>> {
+                    all.iter().map(|p| sorting::folder_at(db, p)).collect()
                 };
                 let (messy, tidy) = (of(&messy)?, of(&tidy)?);
-                Ok(ShowEffect::SortedOut(songs::sort_out(db, &messy, &tidy)?))
+                Ok(ShowEffect::SortedOut(sort_out(db, &messy, &tidy)?))
             }),
             ShowAction::Answer { one, other, same } => self.query(move |db| {
                 songs::answer(db, &one, &other, Some(same))?;

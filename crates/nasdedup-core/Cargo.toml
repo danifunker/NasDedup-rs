@@ -23,6 +23,8 @@ sha2.workspace = true
 crc32fast.workspace = true
 file-format.workspace = true
 rusqlite.workspace = true
+# Lays the rhythms of two videos over each other. Pure Rust.
+realfft = "3.5"
 # Scratch copies of archives inside archives, deleted by the system on close.
 tempfile.workspace = true
 

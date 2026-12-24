@@ -756,7 +756,7 @@ pub fn extracted(db: &Db) -> Result<Vec<ExtractedRow>> {
                 v.filesystem, COALESCE(e.nlink, 1)
          FROM containers c JOIN entries e ON e.content_hash = c.content_hash
          JOIN dirs d ON d.dir_id = e.dir_id JOIN volumes v ON v.volume_id = e.volume_id
-         WHERE c.handler_id NOT IN ('none', 'music', 'document') AND c.complete = 1 AND e.kind = 'file'
+         WHERE c.handler_id NOT IN ('none', 'music', 'document', 'video') AND c.complete = 1 AND e.kind = 'file'
            AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL
            AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.entry_id)
          ORDER BY e.volume_id, d.path, e.name",
@@ -818,7 +818,7 @@ fn unpacked(db: &Db, hash: &[u8], around: &mut Vec<Vec<u8>>) -> Result<Option<Un
         let mut stmt = db.conn.prepare_cached(&format!(
             "SELECT CASE WHEN c.content_hash IS NOT NULL THEN m.content_hash END
              FROM members m LEFT JOIN containers c ON c.content_hash = m.content_hash
-                 AND c.handler_id NOT IN ('none', 'music', 'document') AND c.complete = 1
+                 AND c.handler_id NOT IN ('none', 'music', 'document', 'video') AND c.complete = 1
              WHERE m.container_hash = ?1 AND {LOOKED_FOR}
                AND NOT EXISTS (SELECT 1 FROM entries f WHERE {SAME_FILE})
              ORDER BY c.content_hash IS NOT NULL"

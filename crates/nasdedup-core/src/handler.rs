@@ -57,6 +57,7 @@ pub struct EntryMeta {
 pub enum LookKind {
     Music,
     Document,
+    Video,
 }
 
 impl LookKind {
@@ -64,6 +65,7 @@ impl LookKind {
         match self {
             LookKind::Music => "music",
             LookKind::Document => "document",
+            LookKind::Video => "video",
         }
     }
 }
@@ -83,6 +85,7 @@ impl Look {
     pub(crate) fn is_sound(&self) -> bool {
         let facts = match self.kind {
             LookKind::Music => serde_json::from_str::<crate::songs::Facts>(&self.facts).is_ok(),
+            LookKind::Video => serde_json::from_str::<crate::videos::Facts>(&self.facts).is_ok(),
             LookKind::Document => {
                 serde_json::from_str::<crate::documents::Facts>(&self.facts).is_ok()
             }

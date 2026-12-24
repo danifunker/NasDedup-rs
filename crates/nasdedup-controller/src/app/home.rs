@@ -493,6 +493,19 @@ impl AppController {
                 Page::Songs,
             );
         }
+        let videos = &self.data.videos;
+        if videos.films > 0 {
+            let detail = match videos.films {
+                1 => "1 film or episode".to_string(),
+                n => format!("{n} films or episodes"),
+            };
+            look(
+                "The same video in several files",
+                detail,
+                Some(videos.extra_bytes),
+                Page::Videos,
+            );
+        }
         if documents.families > 0 {
             let detail = format!(
                 "{} in {}",

@@ -18,7 +18,7 @@ A cross-platform Rust tool that indexes files across a home network (computers a
 | 0: Rollup | Total bytes and file count per folder |
 | 1: Metadata | Path, size, times, file ID, owner, detected type |
 | 2: Hash | Level 1 plus SHA-256 and CRC32 of the whole file |
-| 3: Contents | Level 2 plus what is inside archives, discs and disk images, what a song sounds like, and the text of a document |
+| 3: Contents | Level 2 plus what is inside archives, discs and disk images, what a song sounds like, what a video shows, and the text of a document |
 
 A repeat scan is a delta: only new and changed files are read, renames and hard links keep their hash, and files that are gone are marked deleted without removing their rows. A folder that cannot be read is marked incomplete and nothing under it is marked deleted.
 
@@ -29,6 +29,7 @@ nasdedup scan --path D:\Media\Films --verify          # re-hash to catch silent 
 nasdedup show scans
 nasdedup show errors 3
 nasdedup show songs --sort-out D:\Misc --against D:\Music  # is my misc music there already, as good?
+nasdedup show videos                                  # one film in several files, with languages
 nasdedup show documents                               # drafts and other versions of a text
 nasdedup show junk                                    # build output, caches, large logs
 nasdedup show rules > rules.toml                      # edit, then: scan --rules rules.toml
