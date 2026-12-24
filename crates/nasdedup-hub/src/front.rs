@@ -91,7 +91,24 @@ mod apart {
         Ok(to.write_all(&text)?)
     }
 
+    /// An answer's bytes follow its text.
+    fn put_answer(to: &mut UnixStream, answer: &Answer) -> Result<()> {
+        put(to, answer)?;
+        to.write_all(&u32::try_from(answer.raw.len())?.to_le_bytes())?;
+        Ok(to.write_all(&answer.raw)?)
+    }
+
+    fn get_answer(from: &mut UnixStream) -> Result<Answer> {
+        let mut answer: Answer = get(from, ANSWER_LIMIT)?;
+        answer.raw = get_bytes(from, ANSWER_LIMIT)?;
+        Ok(answer)
+    }
+
     fn get<T: DeserializeOwned>(from: &mut UnixStream, limit: usize) -> Result<T> {
+        Ok(serde_json::from_slice(&get_bytes(from, limit)?)?)
+    }
+
+    fn get_bytes(from: &mut UnixStream, limit: usize) -> Result<Vec<u8>> {
         let mut len = [0; 4];
         from.read_exact(&mut len)?;
         let len = u32::from_le_bytes(len) as usize;
@@ -100,7 +117,7 @@ mod apart {
         }
         let mut text = Vec::new();
         from.take(len as u64).read_to_end(&mut text)?;
-        Ok(serde_json::from_slice(&text)?)
+        Ok(text)
     }
 
     // --- the hub's side -----------------------------------------------------
@@ -129,7 +146,7 @@ mod apart {
             for mut channel in ours {
                 s.spawn(move || {
                     while let Ok(ask) = get::<Ask>(&mut channel, ASK_LIMIT) {
-                        if put(&mut channel, &web.answer(&ask)).is_err() {
+                        if put_answer(&mut channel, &web.answer(&ask)).is_err() {
                             return;
                         }
                     }
@@ -191,7 +208,7 @@ mod apart {
         let workers = channels.into_iter().map(|mut channel| {
             move |ask: Ask| {
                 let asked = put(&mut channel, &ask);
-                let answer: Result<Answer> = asked.and_then(|()| get(&mut channel, ANSWER_LIMIT));
+                let answer: Result<Answer> = asked.and_then(|()| get_answer(&mut channel));
                 // Without the hub there is nothing to say, and a new front takes over.
                 Some(answer.unwrap_or_else(|_| std::process::exit(0)))
             }

@@ -14,7 +14,9 @@
 //! console, which shows the index and sees none of the disks.
 
 mod alike;
+pub mod beside;
 mod cleaning;
+pub mod finding;
 mod home;
 mod review;
 
@@ -35,11 +37,11 @@ use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
-    DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport,
-    Mark, Notify, Overview, PathNaming, PathStyle, PhotoReport, ReferenceItem, ReferenceQuery,
-    ReferenceReport, Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side,
-    SongReport, SpaceReport, Standing, UsageRow, Verify, VideoReport, VolumeFigures, VolumeState,
-    VolumeStatus,
+    DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Found, Group, ItemKind,
+    JunkReport, Mark, Notify, OnlyReport, Overview, PathNaming, PathStyle, PhotoReport,
+    ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SenderRow,
+    SiblingReport, SiblingRow, Side, SongReport, SpaceReport, Standing, UsageRow, Verify,
+    VideoReport, VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -72,13 +74,15 @@ pub enum Page {
     SortOut,
     Documents,
     Junk,
+    /// What is on one disk only.
+    Only,
     Scans,
     Problems,
 }
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 21] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -97,6 +101,7 @@ impl Page {
         Page::SortOut,
         Page::Documents,
         Page::Junk,
+        Page::Only,
         Page::Scans,
         Page::Problems,
     ];
@@ -121,6 +126,7 @@ impl Page {
             Page::MediaFolders => "Media folders",
             Page::Documents => "Similar documents",
             Page::Junk => "Potential cleanup",
+            Page::Only => "On one disk only",
             Page::Scans => "Scans",
             Page::Problems => "Problems",
         }
@@ -174,6 +180,9 @@ impl Page {
             Page::Junk => {
                 "Build output, caches, logs and the like, by their names. Put what you do not need on a cleanup list; a script you run then removes it."
             }
+            Page::Only => {
+                "Files whose copies are all on one disk, so they would be gone with it. This is what to back up. Junk is left out, and another version of a song or picture does not count as a copy."
+            }
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
         }
@@ -198,6 +207,7 @@ impl Page {
             Page::SongVersions => "No other versions among the music that was read in full.",
             Page::SortOut => "Choose a folder to sort out on the page Media folders.",
             Page::Documents => "No documents much alike among those that were read in full.",
+            Page::Only => "Every file that was found is on two disks at least.",
             Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
             Page::Problems => "The scan read everything it visited.",
@@ -305,6 +315,8 @@ pub enum Listing {
     Review(Group),
     /// What is on a cleanup list.
     Cleanup,
+    /// What a search found.
+    Search,
 }
 
 /// Everything a shell draws.
@@ -433,6 +445,7 @@ struct Data {
     sorted: Sorted,
     documents: DocumentReport,
     junk: JunkReport,
+    only: OnlyReport,
     computers: Vec<SenderRow>,
     known: Overview,
     /// The scan whose problems are listed, and the list.
@@ -479,6 +492,10 @@ pub struct AppController {
     page: Page,
     data: Data,
     sorting: alike::Sorting,
+    /// What is searched for, whether in archives too, and what was found.
+    wanted: String,
+    inside: bool,
+    found: Option<Found>,
     /// The scan to list the problems of; the newest one with any until the user picks.
     problems_of: Option<i64>,
     selected: HashMap<Listing, String>,
@@ -525,6 +542,9 @@ impl AppController {
             page: Page::Volumes,
             data: Data::default(),
             sorting: alike::Sorting::default(),
+            wanted: String::new(),
+            inside: false,
+            found: None,
             problems_of: None,
             selected: HashMap::new(),
             sorts: HashMap::new(),
@@ -565,6 +585,8 @@ impl AppController {
                 ""
             } else if self.listing() == Listing::Cleanup {
                 "Nothing is on this list. Pick files where they are listed."
+            } else if self.listing() == Listing::Search {
+                "What is found will be here."
             } else if matches!(self.listing(), Listing::Review(_)) {
                 "No file passes the filters."
             } else if self.viewer && self.page == Page::Volumes {
@@ -861,6 +883,7 @@ impl AppController {
             | Page::SortOut
             | Page::Documents
             | Page::Junk
+            | Page::Only
             | Page::Problems => {}
         }
         let cleaning = self.cleaning_buttons().into_iter();
@@ -947,12 +970,14 @@ impl AppController {
             Page::SortOut => self.sorted_table(),
             Page::Documents => self.documents_table(),
             Page::Junk => self.junk_table(),
+            Page::Only => self.only_table(),
             Page::Scans => self.scans_table(),
             Page::Problems => self.problems_table(),
         };
         let mut table = match self.listing() {
             Listing::Review(group) => self.files_columns(group),
             Listing::Cleanup => self.cleanup_table(&self.review.items),
+            Listing::Search => self.search_table(self.found.as_ref().unwrap_or(&Found::default())),
             Listing::Page(_) => of_page(),
         };
         if let Some(sort) = self.sorts.get(&self.listing()) {
@@ -1404,6 +1429,7 @@ impl AppController {
         self.ask_to_sort();
         self.ask(ShowAction::Documents);
         self.ask(ShowAction::Junk);
+        self.ask(ShowAction::Only);
         self.ask_about_copies();
     }
 
@@ -1819,6 +1845,8 @@ impl AppController {
             }
             ShowEffect::Documents(report) => self.data.documents = report,
             ShowEffect::Junk(report) => self.data.junk = report,
+            ShowEffect::Only(report) => self.data.only = report,
+            ShowEffect::Found(found) => self.found = Some(found),
             ShowEffect::Computers(rows) => self.data.computers = rows,
             ShowEffect::Whereabouts(known) => self.data.known = known,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
@@ -1862,6 +1890,7 @@ impl Controller for AppController {
                 match self.home.step {
                     Step::List => self.list_name(text),
                     Step::Prefix(_) => self.review.prefix = text,
+                    Step::Search => self.wanted = text,
                     _ => self.typed(text),
                 }
                 return Vec::new();
@@ -1929,6 +1958,7 @@ impl Controller for AppController {
                     | Page::MediaFolders
                     | Page::SortOut
                     | Page::Documents
+                    | Page::Only
                     | Page::Junk => self.show_place(),
                     _ => Vec::new(),
                 };

@@ -272,6 +272,10 @@ pub(crate) fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Option<Pho
     Ok(Some(report))
 }
 
+pub(crate) fn tiny_bmp(print: &[u32]) -> Option<Vec<u8>> {
+    Small::from_print(print).map(|s| s.bmp())
+}
+
 fn small_of(db: &Db, hash: &[u8]) -> Result<Option<Small>> {
     let sql = "SELECT print FROM looks WHERE content_hash = ?1";
     let mut stmt = db.conn.prepare_cached(sql)?;

@@ -658,3 +658,55 @@ fn a_cleanup_list_takes_versions_and_junk_and_never_more_than_was_meant() {
         assert!(cleanup::add(&mut pc.db, list, &[bad]).is_err());
     }
 }
+
+// M7: every copy of something is found by any of its names, on every computer, and in archives.
+#[test]
+fn a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only() {
+    use nasdedup_core::{only, search::search};
+    let mut pc = Machine::new("pc");
+    pc.write("docs/Letter to \u{c9}mile.txt", b"dear friend");
+    pc.write("docs/other name.txt", b"dear friend");
+    pc.write("mine/only here.bin", &[9; 900]);
+    pc.write("mine/100%_sure.txt", b"percent");
+    pc.write("app/node_modules/x/only.js", &[1; 77]);
+    pc.scan(2);
+    let mut nas = Machine::new("nas");
+    nas.write("backup/friend.txt", b"dear friend");
+    nas.write("same size.bin", &[8; 900]);
+    nas.scan(2);
+    let mut hub = Db::open_in_memory().unwrap();
+    let carried = RefCell::new(Vec::new());
+    pc.sync(&mut hub, &carried);
+    nas.sync(&mut hub, &carried);
+
+    let found = search(&hub, "letter \u{e9}mile", false, 50).unwrap();
+    assert_eq!(found.hits.len(), 1, "{found:?}");
+    let mut places: Vec<&str> = found.hits[0]
+        .copies
+        .iter()
+        .map(|c| c.volume_id.as_str())
+        .collect();
+    places.dedup();
+    assert_eq!((found.hits[0].count, places.len()), (3, 2));
+    // By its contents, and by its folder; and a sign that means anything means itself.
+    let by_hash = search(&hub, found.hits[0].sha256.as_ref().unwrap(), false, 50).unwrap();
+    assert_eq!(by_hash.hits[0].copies, found.hits[0].copies);
+    assert_eq!(search(&hub, "mine bin", false, 50).unwrap().hits.len(), 1);
+    assert_eq!(search(&hub, "100%_", false, 50).unwrap().hits.len(), 1);
+    assert_eq!(search(&hub, "1_0%", false, 50).unwrap().hits.len(), 0);
+    assert!(search(&hub, "txt", false, 1).unwrap().more);
+    assert!(search(&hub, "  ", false, 50).unwrap().hits.is_empty());
+
+    let mut alone = Vec::new();
+    only::files(&hub, &mut |f| {
+        assert!(f.certain);
+        alone.push(f.path.rsplit('/').next().unwrap().to_string());
+        Ok(true)
+    })
+    .unwrap();
+    alone.sort_unstable();
+    // Nobody backs up what a package manager brings.
+    assert_eq!(alone, ["100%_sure.txt", "only here.bin", "same size.bin"]);
+    let report = only::only(&hub).unwrap();
+    assert_eq!((report.certain.files, report.maybe.files), (3, 0));
+}

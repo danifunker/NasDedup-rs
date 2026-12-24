@@ -17,7 +17,7 @@ use super::{
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    local_time_at, paths, Also, Found, Group, Kept, PathNaming, PathStyle, Tally, Whereabouts,
+    local_time_at, paths, Also, FoundFolder, Group, Kept, PathNaming, PathStyle, Tally, Whereabouts,
 };
 
 const DAY: i64 = 24 * 60 * 60;
@@ -107,6 +107,10 @@ pub enum Act {
     WriteScript,
     TakeOff,
     DeleteList,
+    /// Find every copy of something.
+    Search,
+    SearchNow,
+    SearchInside,
     FullCheck,
     /// What is on two computers and not on the hub.
     Between,
@@ -134,6 +138,7 @@ pub(super) enum Step {
     List,
     Script,
     Prefix(usize),
+    Search,
     Kept,
 }
 
@@ -372,6 +377,7 @@ impl AppController {
             Step::Lists => self.lists_screen(),
             Step::List => self.list_screen(),
             Step::Script => self.script_screen(),
+            Step::Search => self.search_screen(),
             Step::Prefix(at) => self.prefix_screen(at),
             Step::Kept => self.kept_screen(),
         })
@@ -525,6 +531,7 @@ impl AppController {
                 press("Full check...", Act::FullCheck),
             ],
         };
+        main.push(press("Search", Act::Search));
         main.push(press("Settings", Act::Settings));
         main.push(press("Advanced", Act::Advanced));
         Screen {
@@ -582,6 +589,16 @@ impl AppController {
                 counted(documents.families, "group")
             );
             look("Similar documents", detail, None, Page::Documents);
+        }
+        let only = &self.data.only;
+        // Of one computer alone its own group says it already.
+        if self.viewer && only.certain.files > 0 {
+            look(
+                "On one disk only, so not backed up",
+                counted(only.certain.files, "file"),
+                Some(only.certain.bytes),
+                Page::Only,
+            );
         }
         if junk.bytes() > 0 {
             let detail = "Build output, caches, logs and the like".to_string();
@@ -751,8 +768,8 @@ impl AppController {
         self.found_table(Group::Elsewhere, rows.into_iter())
     }
 
-    fn found_table<'a>(&self, group: Group, found: impl Iterator<Item = &'a Found>) -> Table {
-        let row = |f: &Found| {
+    fn found_table<'a>(&self, group: Group, found: impl Iterator<Item = &'a FoundFolder>) -> Table {
+        let row = |f: &FoundFolder| {
             let mut cells = vec![
                 text(self.whole(&f.volume_id, &f.path)),
                 Cell::Count(f.tally.files),
@@ -911,6 +928,9 @@ impl AppController {
                 out.extend(self.save());
             }
             Act::WriteScript => self.write_script(),
+            Act::Search => self.open_search(),
+            Act::SearchNow => self.search_now(),
+            Act::SearchInside => self.inside = !self.inside,
             Act::TakeOff => self.take_off(),
             Act::DeleteList => out.extend(self.delete_list()),
             Act::Stop => self.stop(),
@@ -1070,6 +1090,7 @@ impl AppController {
         match self.home.step {
             Step::Review(group) if !self.home.advanced => Listing::Review(group),
             Step::List if !self.home.advanced => Listing::Cleanup,
+            Step::Search if !self.home.advanced => Listing::Search,
             _ => Listing::Page(self.page),
         }
     }

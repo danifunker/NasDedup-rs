@@ -417,5 +417,19 @@ mod tests {
         check(tmp.path(), &run("--yes"));
         assert!(tmp.path().join("#recycle/target/a/b.o").exists());
         assert!(tmp.path().join("#recycle/gone.txt").exists());
+
+        // Without that bin, files go for good when it was asked for.
+        let tmp = tempfile::tempdir().unwrap();
+        let steps = scene(tmp.path(), &|n| tmp.path().join(n).display().to_string());
+        let script = tmp.path().join("run.sh");
+        std::fs::write(&script, write(Shell::Bash, "Test", "now", &steps, true).0).unwrap();
+        let mut run = std::process::Command::new("bash");
+        // A trash of its own, wherever this runs.
+        run.arg(&script).arg("--yes").env("HOME", tmp.path());
+        run.env("XDG_DATA_HOME", tmp.path().join("data"));
+        check(
+            tmp.path(),
+            &String::from_utf8(run.output().unwrap().stdout).unwrap(),
+        );
     }
 }

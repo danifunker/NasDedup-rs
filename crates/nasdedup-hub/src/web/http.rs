@@ -12,16 +12,17 @@ use tiny_http::{Header, Method, Request, Response, Server};
 /// Requests answered at the same time.
 pub const WORKERS: usize = 4;
 
-/// A form of ours is far smaller.
-const BODY_LIMIT: u64 = 4096;
+/// A form with every box of a long page ticked is no longer.
+const BODY_LIMIT: u64 = 512 << 10;
 
 /// The headers anything is decided by; no other is passed on.
-const HEADERS: [&str; 5] = [
+const HEADERS: [&str; 6] = [
     "Host",
     "Cookie",
     "Origin",
     "Sec-Fetch-Site",
     "X-Forwarded-Host",
+    "Range",
 ];
 
 /// One request.
@@ -56,15 +57,26 @@ pub struct Answer {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    /// In place of the body, for what is no text. It travels beside the rest.
+    #[serde(skip)]
+    pub raw: Vec<u8>,
 }
 
 impl Answer {
+    pub fn bytes(status: u16, kind: &str, raw: Vec<u8>) -> Self {
+        Answer {
+            raw,
+            ..Self::new(status, kind, String::new())
+        }
+    }
+
     pub fn new(status: u16, kind: &str, body: String) -> Self {
         let headers = vec![("Content-Type".to_string(), kind.to_string())];
         Answer {
             status,
             headers,
             body,
+            raw: Vec::new(),
         }
     }
 
@@ -125,8 +137,14 @@ where
                 let Some(answer) = answer(read(&mut request)) else {
                     return;
                 };
-                let mut response =
-                    Response::from_string(answer.body).with_status_code(answer.status);
+                let body = match answer.raw.is_empty() {
+                    true => answer.body.into_bytes(),
+                    false => answer.raw,
+                };
+                let mut response = Response::from_data(body)
+                    .with_status_code(answer.status)
+                    // A player wants to know how much comes.
+                    .with_chunked_threshold(usize::MAX);
                 for (name, value) in answer.headers {
                     if let Ok(h) = Header::from_bytes(name, value) {
                         response.add_header(h);

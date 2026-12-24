@@ -34,7 +34,7 @@ th { white-space: nowrap; font-size: .85rem; }
 th a { color: var(--soft); text-decoration: none; }
 th a:hover { color: var(--ink); }
 .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-td:first-child:not(.n) { min-width: 11rem; }
+td:first-child:not(.n):not(.pick) { min-width: 11rem; }
 .t { white-space: nowrap; }
 .path { overflow-wrap: anywhere; min-width: 16rem; }
 .whole { white-space: nowrap; }
@@ -74,3 +74,11 @@ pre { background: var(--card); border: 1px solid var(--line); border-radius: 6px
 .tick:first-child { border-top: 0; }
 .tick small { color: var(--soft); }
 input[type=checkbox] { display: inline-block; width: 1.05rem; height: 1.05rem; margin: 0; flex: none; accent-color: var(--accent); }
+.beside { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1rem; }
+.beside section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .75rem 1rem; min-width: 0; }
+.beside h2 { margin-top: 0; }
+.beside img, .beside video { display: block; max-width: 100%; max-height: 60vh; margin: 0 auto; }
+.beside img.tiny { width: 16rem; height: auto; }
+.beside audio { width: 100%; }
+.beside dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; }
+.beside dd { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }

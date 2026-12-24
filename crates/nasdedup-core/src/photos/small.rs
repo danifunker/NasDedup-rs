@@ -125,6 +125,44 @@ impl Small {
         })
     }
 
+    /// The whole copy as a BMP, which is no more than its pixels.
+    pub(super) fn bmp(&self) -> Vec<u8> {
+        let side = SIDE as u32;
+        let pixels = side * side * 3;
+        let mut out = b"BM".to_vec();
+        for n in [
+            54 + pixels,
+            0,
+            54,
+            40,
+            side,
+            side,
+            1 | 24 << 16,
+            0,
+            pixels,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            out.extend(n.to_le_bytes());
+        }
+        // From the bottom up; 96 bytes a row need no filling.
+        for row in (0..SIDE).rev() {
+            for column in 0..SIDE {
+                let y = self.bright[row * SIDE + column] as f32;
+                let wide = SIDE / COLOUR;
+                let at = row / wide * COLOUR + column / wide;
+                let [b, r] = [0, 1].map(|i| self.colour[i][at] as f32 - 128.0);
+                let blue = y + b / 0.564;
+                let red = y + r / 0.713;
+                let green = (y - 0.299 * red - 0.114 * blue) / 0.587;
+                out.extend([blue, green, red].map(|v| v.round().clamp(0.0, 255.0) as u8));
+            }
+        }
+        out
+    }
+
     fn halved(&self) -> Vec<f32> {
         let four = |n: usize| {
             let at = n / HALF * 2 * SIDE + n % HALF * 2;
@@ -294,6 +332,19 @@ pub mod tests {
             assert!(one.likeness(&other).detail < 0.7);
             assert!(!one.sketch().may_match(&other.sketch()));
         }
+    }
+
+    #[test]
+    fn a_small_copy_can_be_looked_at() {
+        let red = Small::of(64, vec![[200u8, 30, 40]; 64 * 64].into_iter());
+        let bmp = red.bmp();
+        assert_eq!((&bmp[..2], bmp.len()), (&b"BM"[..], 54 + 32 * 32 * 3));
+        let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+        assert!(
+            near(bmp[54], 40) && near(bmp[55], 30) && near(bmp[56], 200),
+            "{:?}",
+            &bmp[54..57]
+        );
     }
 
     #[test]

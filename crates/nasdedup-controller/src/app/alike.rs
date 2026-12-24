@@ -47,7 +47,7 @@ fn finding(f: Finding) -> &'static str {
 }
 
 /// `FLAC, 44.1 kHz, 16 bits` or `MP3, about 192 kbps`.
-fn quality(f: &SongFacts) -> String {
+pub(super) fn quality(f: &SongFacts) -> String {
     let khz = f.sample_rate as f64 / 1000.0;
     if f.lossless {
         let bits = f.bits.map_or(String::new(), |b| format!(", {b} bits"));
@@ -61,7 +61,7 @@ fn quality(f: &SongFacts) -> String {
     format!("{}, {about}{} kbps{low}", f.codec, f.kbps)
 }
 
-fn length(ms: u64) -> String {
+pub(super) fn length(ms: u64) -> String {
     let s = (ms + 500) / 1000;
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),
@@ -90,7 +90,7 @@ fn some(names: &[String], all: u64) -> String {
 }
 
 /// `1080p HEVC, 2.4 Mbit/s`.
-fn picture(f: &VideoFacts) -> String {
+pub(super) fn picture(f: &VideoFacts) -> String {
     let lines = [2160, 1440, 1080, 720, 576, 480, 360, 240];
     let near = lines.into_iter().find(|l| f.lines() * 100 >= l * 92);
     let size = near.map_or(format!("{}x{}", f.width, f.height), |l| format!("{l}p"));
@@ -100,7 +100,7 @@ fn picture(f: &VideoFacts) -> String {
 }
 
 /// `eng AC-3 5.1, eng AAC stereo (Commentary)`; a track that does not say its language is `?`.
-fn tracks(f: &VideoFacts) -> String {
+pub(super) fn tracks(f: &VideoFacts) -> String {
     let one = |s: &VideoSound| {
         let channels = match s.channels {
             0 => String::new(),
@@ -124,7 +124,7 @@ fn tracks(f: &VideoFacts) -> String {
 }
 
 /// `4032 x 3024 HEIC`, with what else says how good it is.
-fn shot(f: &PhotoFacts) -> String {
+pub(super) fn shot(f: &PhotoFacts) -> String {
     let mut out = format!("{} x {} {}", f.width, f.height, f.format);
     if let Some(quality) = f.quality {
         out.push_str(&format!(" {quality}%"));
@@ -136,7 +136,7 @@ fn shot(f: &PhotoFacts) -> String {
 }
 
 /// By the camera's own clock.
-fn taken(f: &PhotoFacts) -> String {
+pub(super) fn taken(f: &PhotoFacts) -> String {
     f.taken_at().unwrap_or_default()
 }
 
@@ -760,6 +760,7 @@ impl AppController {
                     kinds.map(|(k, bytes, _)| format!("{} {}", k.title(), format_size(*bytes)));
                 Some(kinds.collect::<Vec<_>>().join(", "))
             }
+            Page::Only => self.only_status(),
             _ => None,
         }
     }

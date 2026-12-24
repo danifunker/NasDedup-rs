@@ -61,7 +61,7 @@ const ID_LINES: i32 = 300;
 const ID_FIELD: i32 = 400;
 const ID_FOOT: i32 = 410;
 /// As many lines as fit; a longer screen has its last ones cut off.
-const LINES: usize = 14;
+const LINES: usize = 24;
 const FOOT: usize = 5;
 /// Around the list of files: a tick box for each type, the filters, and the copies of one file.
 const ID_KINDS: i32 = 420;
@@ -72,7 +72,7 @@ const ID_FULL: i32 = 442;
 const ID_COPIES: i32 = 443;
 
 /// Every command, in tab order.
-const COMMANDS: [Command; 14] = [
+const COMMANDS: [Command; 21] = [
     Command::Home,
     Command::ScanFolder,
     Command::Stop,
@@ -84,6 +84,13 @@ const COMMANDS: [Command; 14] = [
     Command::FindCopies,
     Command::ConfirmCopies,
     Command::SyncHub,
+    Command::SortOut,
+    Command::CompareWith,
+    Command::SameSong,
+    Command::OtherSong,
+    Command::PutOnList,
+    Command::PutAllOnList,
+    Command::OpenList,
     Command::Refresh,
     Command::Quick,
     Command::FullSpeed,
@@ -110,6 +117,7 @@ fn glyph(page: Page) -> char {
         Page::SortOut => '\u{E9D9}',
         Page::Documents => '\u{E8A5}',
         Page::Junk => '\u{E74D}',
+        Page::Only => '\u{E72E}',
         Page::Scans => '\u{E81C}',
         Page::Problems => '\u{E7BA}',
     }

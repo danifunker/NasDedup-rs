@@ -26,7 +26,9 @@ pub mod files;
 pub mod helper;
 pub mod job;
 pub mod link;
+pub mod lists;
 mod paths;
+pub mod peek;
 mod report;
 pub mod scan;
 pub mod script;
@@ -48,6 +50,7 @@ pub use nasdedup_core::duplicates::{
     ItemKind, Place, Role,
 };
 pub use nasdedup_core::junk::{Care, JunkKind, JunkReport, JunkRow};
+pub use nasdedup_core::only::{OnlyFolder, OnlyReport};
 pub use nasdedup_core::photos::{
     Facts as PhotoFacts, Kin as PhotoKin, PhotoReport, PhotoRow, Related as RelatedPhoto,
     RelatedRow as PhotoPair, Version as PhotoVersion,
@@ -60,6 +63,7 @@ pub use nasdedup_core::reference::{
     Amount, MarkedFolder, ReferenceItem, ReferenceQuery, ReferenceReport, Standing, VolumeFigures,
 };
 pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
+pub use nasdedup_core::search::{Copy as FoundCopy, Found, Hit};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::songs::{
     Facts as SongFacts, Kin, Related, RelatedRow, Relation, SongReport, SongRow,
@@ -73,7 +77,8 @@ pub use nasdedup_core::videos::{
 };
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
 pub use nasdedup_core::whereabouts::{
-    ending, Also, FileCopy, FileRow, Found, Group, Kept, Overview, Tally, Whereabouts,
+    ending, Also, FileCopy, FileRow, Found as FoundFolder, Group, Kept, Overview, Tally,
+    Whereabouts,
 };
 
 /// The shape every controller shares.
@@ -112,6 +117,17 @@ pub fn answer_songs(
 ) -> Result<(), Failure> {
     let db = nasdedup_core::Db::open(db)?;
     Ok(nasdedup_core::songs::answer(&db, one, other, Some(same))?)
+}
+
+/// Every copy of what has these words in its name or folder, for a shell that waits for it.
+pub fn search(
+    db: &std::path::Path,
+    text: &str,
+    inside: bool,
+    limit: usize,
+) -> Result<Found, Failure> {
+    let db = nasdedup_core::Db::open(db)?;
+    Ok(nasdedup_core::search::search(&db, text, inside, limit)?)
 }
 
 /// Where this user's agent keeps its database when nothing else is asked for.

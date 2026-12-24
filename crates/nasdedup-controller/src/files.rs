@@ -28,6 +28,10 @@ pub struct Wanted {
 }
 
 impl Wanted {
+    pub fn is_empty(&self) -> bool {
+        self.picks.is_empty() && self.scattered.is_empty() && self.folders.is_empty()
+    }
+
     /// Every single file or whole folder of it, looked up in `index`.
     pub fn picks(self, index: &Db) -> anyhow::Result<Vec<Pick>> {
         let mut out = self.picks;

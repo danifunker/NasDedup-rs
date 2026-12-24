@@ -26,7 +26,9 @@ pub mod helper;
 pub mod junk;
 #[allow(unsafe_code)]
 pub mod lend;
+pub mod only;
 mod opener;
+pub mod peek;
 pub mod photos;
 #[allow(unsafe_code)]
 pub mod platform;
@@ -34,6 +36,7 @@ pub mod query;
 pub mod reference;
 pub mod rules;
 pub mod scan;
+pub mod search;
 pub mod siblings;
 pub mod songs;
 pub mod sorting;

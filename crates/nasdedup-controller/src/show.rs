@@ -4,17 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nasdedup_core::{
-    db, documents, duplicates, junk, photos, query, reference, siblings, songs, sorting, sync,
-    videos, volumes, whereabouts, Db, Rules,
+    db, documents, duplicates, junk, only, photos, query, reference, search, siblings, songs,
+    sorting, sync, videos, volumes, whereabouts, Db, Rules,
 };
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, MediaFolder, Overview, PhotoFacts,
-    PhotoReport, ReferenceQuery, ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFacts,
-    SongReport, SortedRow, SpaceReport, UsageRow, VideoFacts, VideoReport, VolumeStatus,
+    ExtractedRow, Failure, FailureKind, FlagRow, Found, JunkReport, MediaFolder, OnlyReport,
+    Overview, PhotoFacts, PhotoReport, ReferenceQuery, ReferenceReport, ScanRow, SenderRow,
+    SiblingReport, SongFacts, SongReport, SortedRow, SpaceReport, UsageRow, VideoFacts,
+    VideoReport, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,14 @@ pub enum ShowAction {
     Documents,
     /// What may be tidied up.
     Junk,
+    /// Files whose copies are all on one disk.
+    Only,
+    /// Every copy of what has these words in its name or folder.
+    Search {
+        text: String,
+        inside: bool,
+        limit: usize,
+    },
     /// The computers that send their index here.
     Computers,
     /// Where else the files of each computer are.
@@ -113,6 +122,8 @@ pub enum ShowEffect {
     Answered,
     Documents(DocumentReport),
     Junk(JunkReport),
+    Only(OnlyReport),
+    Found(Found),
     Computers(Vec<SenderRow>),
     Whereabouts(Overview),
     Containers(Vec<ContainerRow>),
@@ -259,6 +270,13 @@ impl Controller for ShowController {
                 self.query(|db| Ok(ShowEffect::Documents(documents::documents(db)?)));
             }
             ShowAction::Junk => self.query(|db| Ok(ShowEffect::Junk(junk::junk(db)?))),
+            ShowAction::Only => self.query(|db| Ok(ShowEffect::Only(only::only(db)?))),
+            ShowAction::Search {
+                text,
+                inside,
+                limit,
+            } => self
+                .query(move |db| Ok(ShowEffect::Found(search::search(db, &text, inside, limit)?))),
             ShowAction::Computers => {
                 self.query(|db| Ok(ShowEffect::Computers(sync::senders(db)?)));
             }

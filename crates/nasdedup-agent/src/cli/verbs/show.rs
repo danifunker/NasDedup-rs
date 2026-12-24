@@ -7,10 +7,11 @@ use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
-    ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Group, ItemKind, JunkReport, Kin,
-    Overview, PhotoKin, PhotoReport, ReferenceQuery, ReferenceReport, Related, RelatedPhoto,
-    RelatedVideo, Relation, Role, ScanRow, SenderRow, SiblingReport, Side, SongReport, SortedRow,
-    SpaceReport, Standing, Tally, UsageRow, VideoKin, VideoReport, VolumeStatus,
+    ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Found, Group, ItemKind, JunkReport, Kin,
+    OnlyReport, Overview, PhotoKin, PhotoReport, ReferenceQuery, ReferenceReport, Related,
+    RelatedPhoto, RelatedVideo, Relation, Role, ScanRow, SenderRow, SiblingReport, Side,
+    SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow, VideoKin, VideoReport,
+    VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -167,6 +168,26 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// Find every copy of something by words of its name or folder, whatever the
+    /// other copies are called. A SHA-256 finds that content.
+    Search {
+        /// Words that all have to be there, in any order and case.
+        #[arg(required = true)]
+        words: Vec<String>,
+        /// Look inside archives and disk images too.
+        #[arg(long)]
+        inside: bool,
+        /// Show at most this many files.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
+    /// Sum up by folder which files are on one disk only, and so not backed up.
+    /// Folders of junk are left out.
+    Only {
+        /// Show at most this many folders.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
     /// On a hub: list the computers that send their index here, and when they last did.
     Computers,
     /// Sum up where else the files of each computer are: on the hub, twice on one drive, on another
@@ -197,7 +218,9 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowCommand::Songs { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Videos { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Photos { folders, limit, .. } => (*folders, *limit),
-        ShowCommand::Documents { limit } | ShowCommand::Junk { limit } => (false, *limit),
+        ShowCommand::Documents { limit }
+        | ShowCommand::Junk { limit }
+        | ShowCommand::Only { limit } => (false, *limit),
         _ => (false, 0),
     };
     let action = match cmd {
@@ -239,6 +262,16 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowCommand::Photos { .. } => ShowAction::Photos,
         ShowCommand::Documents { .. } => ShowAction::Documents,
         ShowCommand::Junk { .. } => ShowAction::Junk,
+        ShowCommand::Search {
+            words,
+            inside,
+            limit,
+        } => ShowAction::Search {
+            text: words.join(" "),
+            inside,
+            limit,
+        },
+        ShowCommand::Only { .. } => ShowAction::Only,
         ShowCommand::Computers => ShowAction::Computers,
         ShowCommand::Whereabouts => ShowAction::Whereabouts,
         ShowCommand::Contents { file: None } => ShowAction::Containers,
@@ -336,6 +369,15 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
                 false => print_junk(&r),
             }
         }
+        ShowEffect::Only(mut r) => {
+            r.folders.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false => print_only(&r),
+            }
+        }
+        ShowEffect::Found(found) if json => emit_envelope(&found, exit::SUCCESS)?,
+        ShowEffect::Found(found) => print_found(&found),
         ShowEffect::Siblings(r) if json => emit_envelope(&r, exit::SUCCESS)?,
         ShowEffect::Siblings(r) => print_siblings(&r),
         ShowEffect::Computers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
@@ -353,6 +395,46 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Failed(failure) => return Err(exit::from_failure(failure)),
     }
     Ok(exit::SUCCESS)
+}
+
+fn print_only(r: &OnlyReport) {
+    println!(
+        "{:>11} {:>9}  {:>12}  FOLDER",
+        "ONLY HERE", "FILES", "NOT COMPARED"
+    );
+    for f in &r.folders {
+        println!(
+            "{:>11} {:>9}  {:>12}  {}/{}",
+            format_size(f.certain.bytes),
+            f.certain.files,
+            format_size(f.maybe.bytes),
+            f.volume_id,
+            f.path
+        );
+    }
+    println!(
+        "{} files, {} are on one disk only; {} files were not compared yet",
+        r.certain.files,
+        format_size(r.certain.bytes),
+        r.maybe.files
+    );
+}
+
+fn print_found(found: &Found) {
+    for h in &found.hits {
+        println!("{}  {}  {} copies", h.name, format_size(h.bytes), h.count);
+        for c in &h.copies {
+            println!("  {}/{}", c.volume_id, c.path);
+        }
+        for (c, path) in &h.inside {
+            println!("  {}/{} -> {path}", c.volume_id, c.path);
+        }
+    }
+    if found.hits.is_empty() {
+        println!("Nothing by that name is in the index");
+    } else if found.more {
+        println!("There are more; use more words, or --limit");
+    }
 }
 
 fn print_whereabouts(known: &Overview) {

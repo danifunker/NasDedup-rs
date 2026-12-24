@@ -17,14 +17,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use nasdedup_controller::app::finding::HITS;
 use nasdedup_controller::app::{AppController, AppEffect, Page};
 use nasdedup_controller::control::{Control, Overnight};
+use nasdedup_controller::lists::Lists;
 use nasdedup_controller::service::TimeOfDay;
 use nasdedup_controller::table::Sort;
-use nasdedup_controller::{Controller, NoNotify, PathNaming, PathStyle};
+use nasdedup_controller::{Controller, Failure, FailureKind, NoNotify, PathNaming, PathStyle};
 
 pub mod accounts;
+mod clean;
 pub mod http;
+mod media;
 mod page;
 
 use crate::agents::Hub;
@@ -33,6 +37,9 @@ use http::{Answer, Ask};
 
 /// How old the figures may be before they are read again.
 const FRESH: Duration = Duration::from_secs(15);
+
+/// Rows of a spreadsheet; no program opens many more.
+const CSV_ROWS: usize = 500_000;
 
 /// How long the first page waits for them.
 const FIRST_READ: Duration = Duration::from_secs(3);
@@ -172,7 +179,7 @@ impl Web {
             .with("X-Content-Type-Options", "nosniff".into())
             .with(
                 "Content-Security-Policy",
-                "default-src 'none'; style-src 'self'; form-action 'self'; \
+                "default-src 'none'; style-src 'self'; img-src 'self'; media-src 'self'; form-action 'self'; \
                  base-uri 'none'; frame-ancestors 'none'"
                     .into(),
             )
@@ -206,6 +213,7 @@ impl Web {
             (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
+            (true, _, true) if path.starts_with("/lists/") => self.change_lists(ask, path),
             (true, "/songs/answer", true) => self.answer_songs(ask, "/song-versions"),
             (true, "/photos/answer", true) => self.answer_songs(ask, "/photo-versions"),
             (true, "/videos/answer", true) => self.answer_songs(ask, "/video-versions"),
@@ -420,6 +428,87 @@ impl Web {
         Answer::go_to("/computers")
     }
 
+    fn lists(&self, ask: &Ask) -> Lists {
+        let store = &self.options.hub.store;
+        Lists::new(store.own(), store.shown(), &self.naming(ask).server)
+    }
+
+    /// Put files on a cleanup list or take them off, or make a script of one.
+    fn change_lists(&self, ask: &Ask, path: &str) -> Answer {
+        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+        let lists = self.lists(ask);
+        let list: i64 = field("of").parse().unwrap_or(0);
+        let to = |id: i64| Answer::go_to(&format!("/list?of={id}"));
+        let done = match path {
+            "/lists/new" => lists.create().map(to),
+            "/lists/add" => {
+                let console = lock(&self.console);
+                let Some(which) = page::named(&field("page")) else {
+                    return message(404, "There is no such page.");
+                };
+                let keys = console.app.offered_on(which);
+                let ticked = clean::ticked(&ask.body, keys.keys());
+                let all = field("all") == "1";
+                let wanted = console.app.wanted(which, (!all).then_some(&ticked[..]));
+                drop(console);
+                if wanted.is_empty() {
+                    return message(
+                        400,
+                        "Tick something first. If you did, the page is old by now.",
+                    );
+                }
+                clean::add(&lists, wanted).map(to)
+            }
+            "/lists/copies" => {
+                let ticks = page::query_values(&ask.body, "n");
+                let which: Vec<usize> = ticks.iter().filter_map(|n| n.parse().ok()).collect();
+                let wanted = lock(&self.console).app.wanted_copies(&field("of"), &which);
+                if wanted.is_empty() {
+                    return message(
+                        400,
+                        "Tick something first. If you did, the page is old by now.",
+                    );
+                }
+                clean::add(&lists, wanted).map(to)
+            }
+            "/lists/change" => match field("do").as_str() {
+                "rename" if field("name").trim().is_empty() => Ok(to(list)),
+                "rename" => lists.rename(list, field("name").trim()).map(|()| to(list)),
+                "delete" => lists.remove(list).map(|()| Answer::go_to("/lists")),
+                "off" => lists.one(list).and_then(|(_, items)| {
+                    let key = |i: &nasdedup_controller::CleanupItem| {
+                        format!("{}|{}", i.volume_id, i.path)
+                    };
+                    let keys: Vec<String> = items.iter().map(key).collect();
+                    let ticked = clean::ticked(&ask.body, keys.iter());
+                    let place = |k: &String| {
+                        let (volume, path) = k.split_once('|')?;
+                        Some((volume.to_string(), path.to_string()))
+                    };
+                    let places: Vec<_> = ticked.iter().filter_map(place).collect();
+                    lists.take_off(list, &places).map(|()| to(list))
+                }),
+                _ => return message(404, "There is no such page."),
+            },
+            "/lists/script" => {
+                let run = field("run");
+                let show = || format!("/list?of={list}&run={}", page::encode(&run));
+                // The names are of the place that was shown, not of one just chosen.
+                let keep = match field("do").as_str() {
+                    "make" => lists.call(&run, &clean::names(&ask.body)),
+                    _ => return Answer::go_to(&show()),
+                };
+                keep.and_then(|()| lists.script(list, &run, field("good") == "1"))
+                    .map(|s| {
+                        Answer::new(200, "application/octet-stream", s.text.clone())
+                            .with("Content-Disposition", clean::attachment(&s))
+                    })
+            }
+            _ => return message(404, "There is no such page."),
+        };
+        done.unwrap_or_else(refused)
+    }
+
     fn show(&self, ask: &Ask, path: &str, query: &str) -> Answer {
         if let Some((control, given)) = &self.options.scans {
             // The setup goes on where it was left.
@@ -435,6 +524,12 @@ impl Web {
                     Err(f) => message(500, &format!("The folders: {}", f.message)),
                 };
             }
+        }
+        let index = self.options.hub.store.shown();
+        match path {
+            "/file" => return media::file(index, ask, query),
+            "/tiny" => return media::tiny(index, query),
+            _ => {}
         }
         let mut console = lock(&self.console);
         let scans = self.options.scans.as_ref();
@@ -478,6 +573,74 @@ impl Web {
         }
         if path == "/figures" {
             return Answer::page(200, page::overview(&frame, &console.app.overview()));
+        }
+        if path == "/search" {
+            let asked = page::query_value(query, "q").unwrap_or_default();
+            let inside = page::query_value(query, "inside").is_some();
+            // Reading every name takes a while: others go first meanwhile.
+            drop(console);
+            let found = match asked.trim() {
+                "" => Ok(None),
+                text => nasdedup_controller::search(index, text, inside, HITS).map(Some),
+            };
+            return match found {
+                Ok(found) => {
+                    let console = lock(&self.console);
+                    let said = found.as_ref().map(|f| console.app.found_words(f));
+                    let table = console.app.search_table(&found.unwrap_or_default());
+                    drop(console);
+                    let page = page::search(&frame, &asked, inside, said.as_deref(), &table);
+                    Answer::page(200, page)
+                }
+                Err(f) => refused(f),
+            };
+        }
+        if path == "/one-disk.csv" {
+            return match console.app.only_csv(CSV_ROWS) {
+                Ok(text) => Answer::new(200, "text/csv; charset=utf-8", text).with(
+                    "Content-Disposition",
+                    "attachment; filename=\"on-one-disk-only.csv\"".into(),
+                ),
+                Err(f) => refused(f),
+            };
+        }
+        if path == "/lists" {
+            drop(console);
+            return match self.lists(ask).all() {
+                Ok(all) => Answer::page(200, clean::lists(&frame, &all)),
+                Err(f) => refused(f),
+            };
+        }
+        if path == "/list" {
+            let of = page::query_value(query, "of").and_then(|v| v.parse().ok());
+            let run = page::query_value(query, "run").unwrap_or_default();
+            let lists = self.lists(ask);
+            let found = lists.one(of.unwrap_or(0)).and_then(|(list, items)| {
+                let script = lists.outlook(&items, &run)?;
+                let table = console.app.cleanup_table(&items);
+                Ok(clean::list(&frame, &list, &items, &table, &script))
+            });
+            return found.map_or_else(refused, |page| Answer::page(200, page));
+        }
+        if path == "/beside" || path == "/play" {
+            let key = page::query_value(query, "of").unwrap_or_default();
+            let which = page::query_value(query, "page").and_then(|p| page::named(&p));
+            let found = which.and_then(|w| Some((w, console.app.beside(w, &key)?)));
+            drop(console);
+            let Some((which, b)) = found else {
+                return message(404, "This is not in the index any more.");
+            };
+            if path == "/play" {
+                let (v, p) = ["v", "p"].map(|n| page::query_value(query, n)).into();
+                let mut all = b.files.iter();
+                let file =
+                    all.find(|f| Some(&f.volume_id) == v.as_ref() && Some(&f.path) == p.as_ref());
+                return match file {
+                    Some(f) => media::playlist(&f.shown),
+                    None => message(404, "This is not in the index any more."),
+                };
+            }
+            return Answer::page(200, media::beside(&frame, index, which, &key, &b));
         }
         if path == "/between" {
             let table = console.app.hub_between();
@@ -538,10 +701,9 @@ impl Web {
             let key = page::query_value(query, "of").unwrap_or_default();
             let places = console.app.places(&key);
             let status = if places.is_empty() { 404 } else { 200 };
-            return Answer::page(status, page::places(&frame, &places));
+            return Answer::page(status, page::places(&frame, &key, &places));
         }
-        let mut all = Page::ALL.into_iter();
-        let Some(which) = all.find(|p| path.strip_prefix('/') == Some(page::name(*p))) else {
+        let Some(which) = path.strip_prefix('/').and_then(page::named) else {
             return message(404, "There is no such page.");
         };
         let number = page::query_value(query, "sort").and_then(|v| v.parse().ok());
@@ -550,9 +712,22 @@ impl Web {
             descending: page::query_value(query, "down").is_some(),
         });
         let view = console.app.view_of(which, sort);
+        let offered = console.app.offered();
         // Drawing a long table is slow enough to let others go first.
         drop(console);
-        Answer::page(200, page::table(&frame, &view))
+        Answer::page(200, page::table(&frame, &view, &offered))
+    }
+}
+
+/// What went wrong, in the user's words when it is theirs to mend.
+fn refused(f: Failure) -> Answer {
+    match f.kind {
+        FailureKind::NotFound => message(404, &f.message),
+        FailureKind::BadRequest => message(400, &f.message),
+        _ => {
+            log::error!("a cleanup list: {}", f.message);
+            message(500, "That did not work. The log says why.")
+        }
     }
 }
 

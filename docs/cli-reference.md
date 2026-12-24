@@ -224,6 +224,24 @@ List what may be tidied up, by name: build output, caches, temporary files, larg
 | --- | --- |
 | `--limit <N>` | Show at most this many |
 
+### `nasdedup show search`
+
+Find every copy of something by words of its name or folder, whatever the other copies are called. A SHA-256 finds that content
+
+| Argument | Description |
+| --- | --- |
+| `<WORDS>` | Words that all have to be there, in any order and case Required. |
+| `--inside` | Look inside archives and disk images too |
+| `--limit <N>` | Show at most this many files |
+
+### `nasdedup show only`
+
+Sum up by folder which files are on one disk only, and so not backed up. Folders of junk are left out
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many folders |
+
 ### `nasdedup show computers`
 
 On a hub: list the computers that send their index here, and when they last did

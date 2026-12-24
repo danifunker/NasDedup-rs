@@ -127,7 +127,7 @@ fn picture(level: u32) -> Vec<u8> {
     out
 }
 
-const PAGES: [&str; 23] = [
+const PAGES: [&str; 27] = [
     "/",
     "/figures",
     "/between",
@@ -149,6 +149,10 @@ const PAGES: [&str; 23] = [
     "/sort-out",
     "/documents",
     "/cleanup",
+    "/one-disk",
+    "/one-disk.csv",
+    "/search",
+    "/lists",
     "/scans",
     "/problems",
 ];
@@ -247,6 +251,10 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     for page in PAGES {
         let answer = web.ask(&format!("GET {page}"), &[&cookie], "");
         let expected = if page.contains('?') { "404" } else { "200" };
+        if page.ends_with(".csv") {
+            assert_eq!(status(&answer), expected, "{page}");
+            continue;
+        }
         assert_eq!(status(&answer), expected, "{page}");
         assert!(answer.contains("default-src 'none'"));
         assert!(!answer.contains("<script"));
@@ -272,6 +280,128 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     let places = web.ask(&format!("GET {link}"), &[&cookie], "");
     assert_eq!(status(&places), "200", "{places}");
     assert_eq!(places.matches("class=\"path\"").count(), 2);
+
+    // Whatever a copy is called, it is found by a word of its name or folder.
+    let found = web.ask("GET /search?q=r%26D+bin", &[&cookie], "");
+    assert!(found.contains("1 file in 2 places"), "{found}");
+    let alone = web.ask("GET /one-disk.csv", &[&cookie], "");
+    assert!(alone.contains("own.txt"), "{alone}");
+
+    // The two pictures beside each other, and the files themselves, only for who is signed in.
+    let photos = web.ask("GET /photos", &[&cookie], "");
+    let part = |page: &str, from: &str| {
+        let at = page
+            .find(from)
+            .unwrap_or_else(|| panic!("{from} in {page}"));
+        page[at..].split('"').next().unwrap().replace("&amp;", "&")
+    };
+    let link = part(&photos, "/beside?page=photos");
+    let both = web.ask(&format!("GET {link}"), &[&cookie], "");
+    assert_eq!(both.matches("<img src=\"/file?").count(), 2, "{both}");
+    let link = part(&both, "/file?v=");
+    assert_eq!(status(&web.ask(&format!("GET {link}"), &[], "")), "303");
+    let bytes = |headers: &[&str], link: &str| {
+        let mut s = TcpStream::connect(&web.address).unwrap();
+        let headers: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+        write!(
+            s,
+            "GET {link} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\r\n"
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        (
+            String::from_utf8(out[..end].to_vec()).unwrap(),
+            out[end + 4..].to_vec(),
+        )
+    };
+    let (head, body) = bytes(&[&cookie], &link);
+    assert!(
+        head.contains("image/png") && head.contains("nosniff"),
+        "{head}"
+    );
+    assert!([picture(0), picture(9)].contains(&body), "{head}");
+    let (head, piece) = bytes(&[&cookie, "Range: bytes=1-3"], &link);
+    assert!(
+        head.contains("206") && head.contains("bytes 1-3/"),
+        "{head}"
+    );
+    assert_eq!(piece, b"PNG");
+    let (_, small) = bytes(&[&cookie], &link.replace("/file?", "/tiny?"));
+    assert_eq!((&small[..2], small.len()), (&b"BM"[..], 3126));
+    // Nothing that is not in the index, whatever its path, and nothing a browser would run.
+    let volume = link.split('&').next().unwrap();
+    for bad in [
+        "..%2F..%2Fdata%2Fhub.db",
+        "%2Fetc%2Fpasswd.png",
+        "own.txt",
+        "",
+    ] {
+        let answer = web.ask(&format!("GET {volume}&p={bad}"), &[&cookie], "");
+        assert!(["404", "415"].contains(&status(&answer)), "{bad}: {answer}");
+    }
+
+    // One is not needed: it goes on a list, and the list becomes a script for another computer.
+    let put = |form: &str| web.ask("POST /lists/add", &[&cookie], form);
+    assert_eq!(
+        status(&web.ask("POST /lists/add", &[], "page=photos&all=1")),
+        "404"
+    );
+    assert_eq!(status(&put("page=photos")), "400");
+    let answer = put("page=photos&all=1");
+    assert!(answer.contains("Location: /list?of=1"), "{answer}");
+    let list = web.ask("GET /list?of=1", &[&cookie], "");
+    assert!(list.contains("1 on the list, 1 ready"), "{list}");
+    assert!(list.contains("Another version stays"), "{list}");
+    let run = "computer/powershell/another Windows PC";
+    let shown = web.ask(
+        &format!("GET /list?of=1&run={}", run.replace(' ', "%20")),
+        &[&cookie],
+        "",
+    );
+    let root = part(&shown, "name=\"r0\" value=\"");
+    assert!(root.is_empty() || !root.contains('<'));
+    let root = shown
+        .split("name=\"r0\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let form = format!(
+        "of=1&run={}&r0={}&p0=M%3A&do=make",
+        run.replace(' ', "+"),
+        root.replace('&', "%26").replace('|', "%7C")
+    );
+    let script = web.ask("POST /lists/script", &[&cookie], &form);
+    assert!(
+        script.contains("attachment; filename=\"Cleanup.ps1\""),
+        "{script}"
+    );
+    assert!(
+        script.contains("Path = 'M:\\") && script.contains("What = 'alike'"),
+        "{script}"
+    );
+    // And taken off again, by what the page says of it.
+    let tick = list.split("name=\"k\" value=\"").nth(1).unwrap();
+    let form = format!("of=1&do=off&k={}", tick.split('"').next().unwrap());
+    assert_eq!(
+        status(&web.ask("POST /lists/change", &[&cookie], &form)),
+        "303"
+    );
+    let list = web.ask("GET /list?of=1", &[&cookie], "");
+    assert!(list.contains("Nothing is on this list"), "{list}");
+    // Copies are chosen one by one.
+    let key = part(&copies, "/duplicates/places?of=");
+    let key = key.split("of=").nth(1).unwrap();
+    let answer = web.ask("POST /lists/copies", &[&cookie], &format!("of={key}&n=1"));
+    assert_eq!(status(&answer), "303", "{answer}");
+    let list = web.ask("GET /list?of=1", &[&cookie], "");
+    assert!(list.contains("An identical copy stays"), "{list}");
+    let answer = web.ask("POST /lists/change", &[&cookie], "of=1&do=delete");
+    assert!(answer.contains("Location: /lists\r\n"), "{answer}");
+    assert_eq!(status(&web.ask("GET /list?of=1", &[&cookie], "")), "404");
 
     // How paths are written is remembered by the browser, and leads back to our own pages only.
     for (back, to) in [

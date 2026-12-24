@@ -10,8 +10,8 @@ use crate::script::places::LeftOut;
 use crate::script::{Owner, Plan, Root, Runner};
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    AlikePlace, Care, CleanupItem, Controller, FileCopy, Finding, JunkKind, JunkRow, Obstacle,
-    Pick, Reason, Relation, SortedRow,
+    AlikePlace, Care, CleanupItem, Controller, FileCopy, Finding, ItemKind, JunkKind, JunkRow,
+    Obstacle, Pick, Reason, Relation, SortedRow,
 };
 
 /// One row that may go on a list.
@@ -125,9 +125,9 @@ fn state(i: &CleanupItem) -> &'static str {
 
 impl AppController {
     /// What a page offers for a cleanup list.
-    fn offers(&self) -> Vec<Offer> {
+    fn offers(&self, page: Page) -> Vec<Offer> {
         let d = &self.data;
-        match self.page {
+        match page {
             Page::Songs => {
                 let all = d.songs.rows.iter().flat_map(|s| {
                     let best = &s.versions[0];
@@ -168,18 +168,41 @@ impl AppController {
     /// Which rows of the page may go on a cleanup list, by their keys, and whether each is one that
     /// is clearly not needed.
     pub fn offered(&self) -> HashMap<String, bool> {
-        let all = self.offers().into_iter();
+        self.offered_on(self.page)
+    }
+
+    pub fn offered_on(&self, page: Page) -> HashMap<String, bool> {
+        let all = self.offers(page).into_iter();
         all.map(|o| (o.key, o.clear)).collect()
     }
 
     /// What to put on a list for these rows of the page; for `None`, all that are clearly not needed.
-    pub fn wanted(&self, keys: Option<&[String]>) -> Wanted {
-        let all = self.offers().into_iter();
+    pub fn wanted(&self, page: Page, keys: Option<&[String]>) -> Wanted {
+        let all = self.offers(page).into_iter();
         wanted(all.filter(|o| match keys {
             Some(keys) => keys.contains(&o.key),
             None => o.clear,
         }))
         .0
+    }
+
+    /// The same for copies of one row of the duplicates page, by their places among all.
+    pub fn wanted_copies(&self, row: &str, which: &[usize]) -> Wanted {
+        let mut out = Wanted::default();
+        let mut all = self.data.duplicates.items.iter();
+        if let Some(item) = all.find(|i| super::copies_key(i) == row) {
+            for c in which.iter().filter_map(|n| item.paths.get(*n)) {
+                let place = (c.volume_id.clone(), c.path.clone());
+                match item.kind {
+                    ItemKind::Folder => out.folders.push(place),
+                    ItemKind::File => out.picks.push(Pick {
+                        place,
+                        ..Pick::default()
+                    }),
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn can_be_cleaned(&self) -> bool {
@@ -191,14 +214,14 @@ impl AppController {
 
     pub(super) fn selected_is_offered(&self) -> bool {
         let key = self.selected.get(&self.listing());
-        key.is_some_and(|key| self.offers().iter().any(|o| o.key == *key))
+        key.is_some_and(|key| self.offers(self.page).iter().any(|o| o.key == *key))
     }
 
     /// The selected row goes on the list, or all that are clearly not needed after a question.
     pub(super) fn put_on_list(&mut self, all: bool) -> Vec<AppEffect> {
         let (picks, bytes) = match (all, self.selected.get(&self.listing())) {
-            (true, _) => wanted(self.offers().into_iter().filter(|o| o.clear)),
-            (_, Some(key)) => wanted(self.offers().into_iter().filter(|o| o.key == *key)),
+            (true, _) => wanted(self.offers(self.page).into_iter().filter(|o| o.clear)),
+            (_, Some(key)) => wanted(self.offers(self.page).into_iter().filter(|o| o.key == *key)),
             _ => return Vec::new(),
         };
         let n = picks.picks.len() + picks.scattered.len();
@@ -235,7 +258,7 @@ impl AppController {
     }
 
     pub(super) fn put_all(&mut self) {
-        let all = self.wanted(None);
+        let all = self.wanted(self.page, None);
         self.add_to_list(all);
     }
 
@@ -454,7 +477,7 @@ impl AppController {
             (
                 Command::PutAllOnList,
                 all,
-                ready && self.offers().iter().any(|o| o.clear),
+                ready && self.offers(self.page).iter().any(|o| o.clear),
             ),
             (Command::OpenList, "Open cleanup list", true),
         ]

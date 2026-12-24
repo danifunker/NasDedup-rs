@@ -1,6 +1,7 @@
 //! The console's pages as HTML. Every piece of text goes through [`escape`]: names come from
 //! the scanned disks and may hold anything.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use nasdedup_controller::app::{Act, Control as Kind, CopyPlace, Line, Page, View};
@@ -12,6 +13,7 @@ use nasdedup_controller::{local_time_at, Group, PathStyle, SenderRow};
 pub const STYLE: &str = include_str!("style.css");
 
 use super::accounts::SHORTEST;
+use super::clean;
 use crate::computers::{Computer, Waiting};
 
 /// What is around every page.
@@ -32,7 +34,7 @@ pub struct Frame<'a> {
     pub loading: bool,
 }
 
-struct Plain;
+pub struct Plain;
 
 impl Locale for Plain {
     fn count(&self, n: u64) -> String {
@@ -73,9 +75,15 @@ pub fn name(page: Page) -> &'static str {
         Page::MediaFolders => "media-folders",
         Page::Documents => "documents",
         Page::Junk => "cleanup",
+        Page::Only => "one-disk",
         Page::Scans => "scans",
         Page::Problems => "problems",
     }
+}
+
+/// The page of that name in an address.
+pub fn named(wanted: &str) -> Option<Page> {
+    Page::ALL.into_iter().find(|p| name(*p) == wanted)
 }
 
 pub fn escape(text: &str) -> String {
@@ -97,7 +105,7 @@ pub fn escape(text: &str) -> String {
 
 /// Text that may hold paths: a line may end after a separator, so that names stay whole where
 /// there is room, but never inside `\\\\nas\\`, `//nas/` or `smb://nas/`.
-fn path(text: &str) -> String {
+pub fn path(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -132,7 +140,7 @@ fn path(text: &str) -> String {
 }
 
 /// For a value in an address.
-fn encode(text: &str) -> String {
+pub fn encode(text: &str) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -254,7 +262,7 @@ pub fn set_up(why: Option<&str>) -> String {
     document("Setup", "", &body)
 }
 
-fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
+pub fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
     let link = |place: &str, text: &str| {
         let now = if place == here {
             " aria-current=\"page\""
@@ -279,6 +287,8 @@ fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
         if f.scans {
             nav.push_str(&link("settings", "Settings"));
         }
+        nav.push_str(&link("search", "Search"));
+        nav.push_str(&link("lists", "Cleanup lists"));
         nav.push_str(&link("figures", "Advanced"));
     }
     let mut notes = String::new();
@@ -618,7 +628,8 @@ pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
     }
     out.push_str(
         "</div><p class=\"soft\">Sizes are what the extra copies take on disk. Freeing them may give \
-         less where files share space. Nothing is ever deleted from here.</p>",
+         less where files share space. Nothing is ever deleted from here: a cleanup list \
+         becomes a script that you run yourself.</p>",
     );
     framed(f, "", "Overview", &out)
 }
@@ -634,6 +645,13 @@ pub fn review(f: &Frame<'_>, title: &str, about: &str, table: &Table) -> String 
         return framed(f, "review", title, &out);
     }
     out.push_str(&path_choice(f));
+    out.push_str(&plain_table(table));
+    framed(f, "review", title, &out)
+}
+
+/// A table one only reads.
+fn plain_table(table: &Table) -> String {
+    let mut out = String::new();
     out.push_str("<div class=\"wide\"><table><thead><tr>");
     for c in &table.columns {
         let class = if c.right { " class=\"n\"" } else { "" };
@@ -653,7 +671,34 @@ pub fn review(f: &Frame<'_>, title: &str, about: &str, table: &Table) -> String 
         out.push_str("</tr>");
     }
     out.push_str("</tbody></table></div>");
-    framed(f, "review", title, &out)
+    out
+}
+
+/// Every copy of something, found by its name.
+pub fn search(
+    f: &Frame<'_>,
+    asked: &str,
+    inside: bool,
+    said: Option<&str>,
+    table: &Table,
+) -> String {
+    let mut out = format!(
+        "<p class=\"soft\">Finds every copy of something on every computer, whatever the other copies \
+         are called.</p><form class=\"choice\" method=\"get\" action=\"/search\">\
+         <label>Words of its name or folder <input type=\"search\" name=\"q\" value=\"{}\" required \
+         autofocus></label><label class=\"tick\"><input type=\"checkbox\" name=\"inside\" value=\"1\"{}>\
+         Inside archives and disk images too</label><button>Search</button></form>",
+        escape(asked),
+        if inside { " checked" } else { "" }
+    );
+    if let Some(said) = said {
+        let _ = write!(out, "<p>{}</p>", escape(said));
+    }
+    if !table.rows.is_empty() {
+        out.push_str(&path_choice(f));
+        out.push_str(&plain_table(table));
+    }
+    framed(f, "search", "Search", &out)
 }
 
 /// The computers that send their index, those that ask to, and how to add one.
@@ -715,7 +760,7 @@ pub fn computers(
 }
 
 /// The pulldown for how paths are written. It has a button, since the pages have no script.
-fn path_choice(f: &Frame<'_>) -> String {
+pub fn path_choice(f: &Frame<'_>) -> String {
     let mut out = format!(
         "<form class=\"choice\" method=\"post\" action=\"/paths\">\
          <input type=\"hidden\" name=\"back\" value=\"{}\">\
@@ -762,16 +807,24 @@ pub fn overview(f: &Frame<'_>, figures: &[(&'static str, String)]) -> String {
     framed(f, "figures", "Figures", &out)
 }
 
-pub fn places(f: &Frame<'_>, places: &[CopyPlace]) -> String {
+pub fn places(f: &Frame<'_>, key: &str, places: &[CopyPlace]) -> String {
     let mut out = String::from("<p><a href=\"/duplicates\">Back to all duplicates</a></p>");
     if places.is_empty() {
         out.push_str("<p>This is not in the index any more.</p>");
         return framed(f, "duplicates", "Copies", &out);
     }
+    let _ = write!(
+        out,
+        "<form method=\"post\" action=\"/lists/copies\"><input type=\"hidden\" name=\"of\" \
+         value=\"{}\"><p class=\"choice\">Tick the copies you do not need: <button>Put on the \
+         cleanup list</button></p>",
+        escape(key)
+    );
     for (n, place) in places.iter().enumerate() {
         let _ = write!(
             out,
-            "<h2>Copy {} <small>{}</small></h2><div class=\"wide\"><table>",
+            "<h2><label class=\"tick\"><input type=\"checkbox\" name=\"n\" value=\"{n}\">Copy {} \
+             <small>{}</small></label></h2><div class=\"wide\"><table>",
             n + 1,
             place.role
         );
@@ -785,17 +838,20 @@ pub fn places(f: &Frame<'_>, places: &[CopyPlace]) -> String {
         out.push_str("</table></div>");
     }
     out.push_str(
-        "<p class=\"soft\">Any of them may be the one that stays. Look into a \
+        "</form><p class=\"soft\">Any of them may be the one that stays. Look into a \
          folder before removing it: files the rules exclude are not in the index.</p>",
     );
     framed(f, "duplicates", "Copies", &out)
 }
 
-pub fn table(f: &Frame<'_>, view: &View) -> String {
+pub fn table(f: &Frame<'_>, view: &View, offered: &HashMap<String, bool>) -> String {
     let here = name(view.page);
     let mut out = format!("<p class=\"soft\">{}</p>", escape(view.about));
     if !view.status.is_empty() {
         let _ = write!(out, "<p>{}</p>", escape(&view.status));
+    }
+    if view.page == Page::Only && !view.table.rows.is_empty() {
+        out.push_str("<p><a href=\"/one-disk.csv\">Every file, for a spreadsheet</a></p>");
     }
     let has_paths = !matches!(view.page, Page::Volumes | Page::Space | Page::Usage);
     if has_paths && !view.table.rows.is_empty() {
@@ -820,7 +876,23 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
              compare them with (none for everything else): <button>Compare</button></p>",
         );
     }
+    // A tick before each file that may go, and a look at songs, videos and pictures.
+    let picks = !offered.is_empty();
+    if picks {
+        out.push_str(&clean::form(view.page, offered));
+    }
+    let looks = songs
+        || matches!(
+            view.page,
+            Page::Songs | Page::Videos | Page::Photos | Page::SortOut
+        );
     out.push_str("<div class=\"wide\"><table><thead><tr>");
+    if picks {
+        out.push_str("<th>Not needed</th>");
+    }
+    if looks {
+        out.push_str("<th>Look</th>");
+    }
     if folders {
         out.push_str("<th>Sort out</th><th>Compare with</th>");
     }
@@ -851,6 +923,19 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
     for row in &view.table.rows {
         out.push_str("<tr>");
         let key = escape(&row.key);
+        if picks {
+            out.push_str(&match offered.contains_key(&row.key) {
+                true => clean::tick(&row.key),
+                false => "<td class=\"pick\"></td>".into(),
+            });
+        }
+        if looks {
+            let of = encode(&row.key);
+            let _ = write!(
+                out,
+                "<td><a href=\"/beside?page={here}&amp;of={of}\">Compare</a></td>"
+            );
+        }
         if folders {
             for name in ["m", "t"] {
                 let _ = write!(
@@ -900,7 +985,7 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
         out.push_str("</tr>");
     }
     out.push_str("</tbody></table></div>");
-    if folders {
+    if folders || picks {
         out.push_str("</form>");
     }
     framed(f, here, view.page.title(), &out)
@@ -935,9 +1020,10 @@ mod tests {
             loading: false,
         };
         let bad = "<img src=x onerror=alert(1)>\"'\u{202e}gpj.exe".to_string();
-        let ways = vec![("Path", bad)];
+        let ways = vec![("Path", bad.clone())];
         let page = places(
             &frame,
+            &bad,
             &[CopyPlace {
                 role: "Extra",
                 ways,

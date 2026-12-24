@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::db::Db;
 use crate::handler::print_from;
 use crate::tree::join;
-use crate::{documents, junk, photos, songs, videos};
+use crate::{documents, junk, only, photos, songs, videos};
 
 /// In `meta` while the results are older than the index.
 const OUTDATED: &str = "alike_outdated";
@@ -67,7 +67,7 @@ fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
 /// Work them all out anew, for whoever has the right to fill the database, when a scan has ended.
 /// `changed` is whether it found anything new. Stopped, it keeps what was there.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
-    let known = stored::<serde_json::Value>(db, junk::NAME)?.is_some();
+    let known = stored::<serde_json::Value>(db, only::NAME)?.is_some();
     if !changed && known && db.meta(OUTDATED)?.is_none() {
         return Ok(());
     }
@@ -91,8 +91,9 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
             return Ok(false);
         };
         keep(db, photos::NAME, &photos)?;
-        // Last: that it is there says that all are.
         keep(db, junk::NAME, &junk::work_out(db)?)?;
+        // Last: that it is there says that all are. It leaves out what is junk.
+        keep(db, only::NAME, &only::work_out(db)?)?;
         anyhow::Ok(true)
     })();
     if !matches!(done, Ok(true)) {
