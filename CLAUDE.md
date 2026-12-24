@@ -81,6 +81,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `lend.rs` - hands a borrowed reader to crates that want an owned one.
   - `whereabouts.rs` - where else the files of each computer are, one group per file; what the home screens show. Worked out after a scan and kept in `results`; the hub sends each computer its own part.
   - `cleanup.rs` - lists of files the user wants to be rid of, and which copy stays for each. Each goes for a `Reason`: an identical copy stays, another version does, or it is junk. Touches no file; `nasdedup_controller::script` makes a script of a list that the user runs, in PowerShell or bash, and `script/places.rs` says what each folder is called where it runs.
+  - `recheck.rs` - reads a share of all files again every night and reports those the disk damaged (table `damage`). It never repairs one.
   - `search.rs` finds every copy of something by its name, `only.rs` what is on one disk only, and `peek.rs` opens one file of the index for a person to look at.
   - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one.
   - `hash.rs` - SHA-256 + CRC32 + content sniff in one streaming pass.

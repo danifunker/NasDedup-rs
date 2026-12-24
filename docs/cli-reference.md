@@ -44,6 +44,16 @@ Find copies without reading everything: files that have the same size as another
 | `--threads <N>` | Reading threads. Default: the CPU count, at most 4. More can help with a network share |
 | `--full-speed` | Compete with other programs for the CPU and the disk |
 
+## `nasdedup recheck`
+
+Read files again whose contents are known, to find those that were damaged on the disk: changed though nobody wrote to them, or unreadable. Reports only
+
+| Argument | Description |
+| --- | --- |
+| `--days <DAYS>` | Read only the share of one day, when all files are to come by in this many. Those not read for the longest come first. Without it all are read now |
+| `--threads <N>` | Reading threads. Default: the CPU count, at most 4 |
+| `--full-speed` | Compete with other programs for the CPU and the disk |
+
 ## `nasdedup mark`
 
 Say whether a volume is always connected (permanent) or comes and goes (removable, the default), and which volumes or folders are the reference set, where the copies that count are kept. Changes the agent's database only
@@ -68,6 +78,7 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--everything` | And then all other files, over as many rounds as it takes, so that whatever comes later can be compared for certain at once |
 | `--until <HH:MM>` | Read no further file in full after this time; the next round goes on. Files being read are finished, and a scan is never stopped |
 | `--min-size <MIB>` | Leave files smaller than this many MiB out of the comparison |
+| `--recheck <DAYS>` | Read files again at night, so that all come by once in this many days, and report those that were damaged on the disk. 0 for never. The hub with its web pages does it in 30 days unless told otherwise, all else only when told |
 | `--report <DIR>` | Write report.html and duplicates.csv into this folder after each round. It cannot be inside a folder that is scanned |
 | `--rules <FILE>` | Rules file, as for `scan` |
 | `--exclude <NAME|PATH>` | Leave this folder or file out, besides what the rules leave out. Give it once for each. A name or part of a path (cache, homes/*/tmp) is left out wherever it is, a full path only there. `*` and `?` stand for any characters of one name. What was recorded of it leaves the reports; no file is touched |
@@ -258,6 +269,10 @@ Find every copy of something by words of its name or folder, whatever the other 
 | `<WORDS>` | Words that all have to be there, in any order and case Required. |
 | `--inside` | Look inside archives and disk images too |
 | `--limit <N>` | Show at most this many files |
+
+### `nasdedup show damaged`
+
+List the files that were damaged on the disk, as `recheck` and the hub's nightly rounds found them, and where a good copy is
 
 ### `nasdedup show only`
 

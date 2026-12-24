@@ -14,6 +14,14 @@ pub const STYLE: &str = include_str!("style.css");
 
 use super::accounts::SHORTEST;
 use super::clean;
+
+/// How often every file is read again, in days, and what that is called.
+pub const RECHECK_CHOICES: [(u32, &str); 4] = [
+    (30, "Every month"),
+    (90, "Every three months"),
+    (180, "Every six months"),
+    (0, "Never"),
+];
 use crate::computers::{Computer, Waiting};
 
 /// What is around every page.
@@ -76,6 +84,7 @@ pub fn name(page: Page) -> &'static str {
         Page::Documents => "documents",
         Page::Junk => "cleanup",
         Page::Only => "one-disk",
+        Page::Damaged => "damaged",
         Page::Scans => "scans",
         Page::Problems => "problems",
     }
@@ -469,6 +478,49 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
             )
         );
     }
+    let days = control.recheck();
+    out.push_str(
+        "<h2>Damaged files</h2><p class=\"soft\">A disk can damage a file without anybody noticing. So \
+         a share of all files is read again every night, and compared with what they were when they \
+         were first read. It begins after the nightly check, and no file after the time above, or \
+         07:00. A damaged file is only reported, with where a good copy is.</p>",
+    );
+    if let Some(s) = control.rechecked().ok().filter(|s| s.files > 0 && days > 0) {
+        let _ = write!(
+            out,
+            "<p>{} of {} files, {} of {}, were read within the last {days} days.</p>",
+            Plain.count(s.fresh_files),
+            Plain.count(s.files),
+            format_size(s.fresh_bytes),
+            format_size(s.bytes)
+        );
+    }
+    let unread = control.unread().unwrap_or_default();
+    if days > 0 && unread.0 > 0 {
+        let _ = write!(
+            out,
+            "<p class=\"soft\">{} more files, {}, were never read from beginning to end, so there is \
+             nothing yet to compare them with. A full check or reading everything overnight does \
+             that.</p>",
+            Plain.count(unread.0),
+            format_size(unread.1)
+        );
+    }
+    out.push_str(
+        "<form class=\"choice\" method=\"post\" action=\"/scan/recheck\"><label>Read every file \
+         again <select name=\"days\">",
+    );
+    let mut choices = RECHECK_CHOICES.to_vec();
+    if !choices.iter().any(|c| c.0 == days) {
+        // From the command line.
+        choices.push((days, "As the command says"));
+    }
+    for (n, text) in choices {
+        let now = if n == days { " selected" } else { "" };
+        let _ = write!(out, "<option value=\"{n}\"{now}>{text}</option>");
+    }
+    out.push_str("</select></label><button>Save</button></form>");
+
     out.push_str("<h2>Log</h2>");
     let lines = control.lines();
     if lines.is_empty() {

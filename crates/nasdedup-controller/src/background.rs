@@ -314,6 +314,8 @@ fn request(db: &Path, version: &str, all: &Map<String, Value>) -> ServiceRequest
             low_priority: !full_speed,
             ..CompareOptions::default()
         }),
+        // The NAS comes first; `nasdedup recheck` does it here on request.
+        recheck: None,
         report: None,
         control: None,
         after_round: None,

@@ -120,6 +120,7 @@ fn glyph(page: Page) -> char {
         Page::Documents => '\u{E8A5}',
         Page::Junk => '\u{E74D}',
         Page::Only => '\u{E72E}',
+        Page::Damaged => '\u{EA39}',
         Page::Scans => '\u{E81C}',
         Page::Problems => '\u{E7BA}',
     }

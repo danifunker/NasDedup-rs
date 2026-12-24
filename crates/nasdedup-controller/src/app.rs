@@ -37,7 +37,7 @@ use crate::show::{ShowAction, ShowController, ShowEffect, Sorted};
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
-    CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
+    CompareOptions, CompareReport, Controller, CopyRow, DamagedFile, DocumentReport, DuplicateItem,
     DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Found, Group, ItemKind,
     JunkReport, Mark, Notify, OnlyReport, Overview, PathNaming, PathStyle, PhotoReport,
     ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SenderRow,
@@ -77,13 +77,15 @@ pub enum Page {
     Junk,
     /// What is on one disk only.
     Only,
+    /// What the disk damaged.
+    Damaged,
     Scans,
     Problems,
 }
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 21] = [
+    pub const ALL: [Page; 22] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -103,6 +105,7 @@ impl Page {
         Page::Documents,
         Page::Junk,
         Page::Only,
+        Page::Damaged,
         Page::Scans,
         Page::Problems,
     ];
@@ -128,6 +131,7 @@ impl Page {
             Page::Documents => "Similar documents",
             Page::Junk => "Potential cleanup",
             Page::Only => "On one disk only",
+            Page::Damaged => "Damaged files",
             Page::Scans => "Scans",
             Page::Problems => "Problems",
         }
@@ -181,6 +185,9 @@ impl Page {
             Page::Junk => {
                 "Build output, caches, logs and the like, by their names. Put what you do not need on a cleanup list; a script you run then removes it."
             }
+            Page::Damaged => {
+                "Files whose contents changed on the disk though nobody wrote to them, or that cannot be read any more. Nothing is repaired: copy the good one back yourself, or look for it in a snapshot or backup."
+            }
             Page::Only => {
                 "Files whose copies are all on one disk, so they would be gone with it. This is what to back up. Junk is left out, and another version of a song or picture does not count as a copy."
             }
@@ -208,6 +215,7 @@ impl Page {
             Page::SongVersions => "No other versions among the music that was read in full.",
             Page::SortOut => "Choose a folder to sort out on the page Media folders.",
             Page::Documents => "No documents much alike among those that were read in full.",
+            Page::Damaged => "No damaged file was found among those that were read again.",
             Page::Only => "Every file that was found is on two disks at least.",
             Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
@@ -457,6 +465,7 @@ struct Data {
     documents: DocumentReport,
     junk: JunkReport,
     only: OnlyReport,
+    damaged: Vec<DamagedFile>,
     computers: Vec<SenderRow>,
     known: Overview,
     /// The scan whose problems are listed, and the list.
@@ -904,6 +913,7 @@ impl AppController {
             | Page::Documents
             | Page::Junk
             | Page::Only
+            | Page::Damaged
             | Page::Problems => {}
         }
         if self.can_look() {
@@ -1003,6 +1013,7 @@ impl AppController {
             Page::Documents => self.documents_table(),
             Page::Junk => self.junk_table(),
             Page::Only => self.only_table(),
+            Page::Damaged => self.damaged_table(),
             Page::Scans => self.scans_table(),
             Page::Problems => self.problems_table(),
         };
@@ -1462,6 +1473,7 @@ impl AppController {
         self.ask(ShowAction::Documents);
         self.ask(ShowAction::Junk);
         self.ask(ShowAction::Only);
+        self.ask(ShowAction::Damaged);
         self.ask_about_copies();
     }
 
@@ -1564,7 +1576,8 @@ impl AppController {
                         text: f.message,
                     });
                 }
-                CompareEffect::AlreadyRunning => {}
+                // The app does not start one.
+                CompareEffect::AlreadyRunning | CompareEffect::Rechecked(_) => {}
             }
             if self.closing && !self.working() {
                 return vec![AppEffect::Quit];
@@ -1887,6 +1900,7 @@ impl AppController {
             ShowEffect::Documents(report) => self.data.documents = report,
             ShowEffect::Junk(report) => self.data.junk = report,
             ShowEffect::Only(report) => self.data.only = report,
+            ShowEffect::Damaged(all) => self.data.damaged = all,
             ShowEffect::Found(found) => self.found = Some(found),
             ShowEffect::Computers(rows) => self.data.computers = rows,
             ShowEffect::Whereabouts(known) => self.data.known = known,
@@ -2000,6 +2014,7 @@ impl Controller for AppController {
                     | Page::SortOut
                     | Page::Documents
                     | Page::Only
+                    | Page::Damaged
                     | Page::Junk => self.show_place(),
                     _ => Vec::new(),
                 };

@@ -61,6 +61,9 @@ pub use nasdedup_core::platform::{local_time, local_time_at, LocalTime, SyncRoot
 pub use nasdedup_core::query::{
     ContainerRow, Contents, ErrorRow, FlagRow, MemberRow, ScanRow, SpaceItem, SpaceReport, UsageRow,
 };
+pub use nasdedup_core::recheck::{
+    DamagedFile, RecheckOptions, RecheckReport, Standing as Rechecked,
+};
 pub use nasdedup_core::reference::{
     Amount, MarkedFolder, ReferenceItem, ReferenceQuery, ReferenceReport, Standing, VolumeFigures,
 };

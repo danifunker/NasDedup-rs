@@ -365,6 +365,11 @@ fn every(index: &Db, with: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Fi
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Every live file with these contents.
+pub(crate) fn with_contents(index: &Db, hash: &[u8]) -> Result<Vec<FileCopy>> {
+    every(index, "e.content_hash = ?1", &[&hash])
+}
+
 fn one(index: &Db, entry_id: i64) -> Result<Option<FileCopy>> {
     Ok(every(index, "e.entry_id = ?1", &[&entry_id])?.pop())
 }

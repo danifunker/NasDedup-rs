@@ -127,7 +127,7 @@ fn picture(level: u32) -> Vec<u8> {
     out
 }
 
-const PAGES: [&str; 27] = [
+const PAGES: [&str; 28] = [
     "/",
     "/figures",
     "/between",
@@ -150,6 +150,7 @@ const PAGES: [&str; 27] = [
     "/documents",
     "/cleanup",
     "/one-disk",
+    "/damaged",
     "/one-disk.csv",
     "/search",
     "/lists",
@@ -548,6 +549,12 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     assert!(page.contains("Every day at 02:00"), "{page}");
 
     let order = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
+    // Every file is read again once a month, unless the user wants it otherwise.
+    assert!(page.contains("<option value=\"30\" selected>"), "{page}");
+    assert_eq!(status(&order("/scan/recheck", "days=7")), "400");
+    assert_eq!(status(&order("/scan/recheck", "days=90")), "303");
+    let page = web.ask("GET /settings", &[&cookie], "");
+    assert!(page.contains("<option value=\"90\" selected>"), "{page}");
     assert_eq!(
         status(&order("/scan/schedule", "when=daily&at=25%3A00")),
         "400"

@@ -326,6 +326,17 @@ impl Web {
                     return message(500, "Your choice could not be stored. The log says why.");
                 }
             }
+            "/scan/recheck" => {
+                let days = page::query_value(&ask.body, "days").and_then(|d| d.parse().ok());
+                let Some(days) = days.filter(|d| page::RECHECK_CHOICES.iter().any(|c| c.0 == *d))
+                else {
+                    return message(400, "Choose how often.");
+                };
+                if let Err(f) = control.set_recheck(days) {
+                    log::error!("the choice could not be stored: {}", f.message);
+                    return message(500, "Your choice could not be stored. The log says why.");
+                }
+            }
             "/scan/stop" => control.stop(),
             "/scan/schedule" => {
                 let field = |name| page::query_value(&ask.body, name).unwrap_or_default();

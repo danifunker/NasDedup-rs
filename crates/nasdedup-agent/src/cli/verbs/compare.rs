@@ -72,7 +72,9 @@ pub fn run(globals: &GlobalFlags, args: CompareArgs) -> Result<i32> {
             Ok(code)
         }
         CompareEffect::Failed(failure) => Err(exit::from_failure(failure)),
-        CompareEffect::AlreadyRunning => unreachable!("this process starts one run"),
+        CompareEffect::AlreadyRunning | CompareEffect::Rechecked(_) => {
+            unreachable!("this process starts one run")
+        }
     }
 }
 

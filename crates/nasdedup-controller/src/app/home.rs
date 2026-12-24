@@ -566,6 +566,11 @@ impl AppController {
             one.amount = bytes.map(format_size).unwrap_or_default();
             lines.push(one.with(Control::Button("Look"), Act::See(page)));
         };
+        let damaged = &self.data.damaged;
+        if !damaged.is_empty() {
+            let detail = counted(damaged.len() as u64, "file");
+            look("Damaged on the disk", detail, None, Page::Damaged);
+        }
         if songs.songs > 0 {
             let detail = counted(songs.songs, "song");
             look(

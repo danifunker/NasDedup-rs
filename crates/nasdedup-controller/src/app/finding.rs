@@ -96,6 +96,42 @@ impl AppController {
         }
     }
 
+    pub(super) fn damaged_table(&self) -> Table {
+        let row = |d: &crate::DamagedFile| {
+            let good: Vec<String> = d
+                .good
+                .iter()
+                .map(|c| self.place(&c.volume_id, &c.path))
+                .collect();
+            Row {
+                key: super::cleaning::key(&d.volume_id, &d.path),
+                cells: vec![
+                    text(self.place(&d.volume_id, &d.path)),
+                    text(match d.readable {
+                        true => "Its contents changed",
+                        false => "Cannot be read",
+                    }),
+                    Cell::Time(Some(d.found_at)),
+                    Cell::Size(Some(d.bytes)),
+                    text(match good.is_empty() {
+                        true => "None known".to_string(),
+                        false => good.join("; "),
+                    }),
+                ],
+            }
+        };
+        Table {
+            columns: vec![
+                left("File", 70),
+                left("What is wrong", 22),
+                left("Found", 18),
+                right("Size", 11),
+                left("A good copy", 80),
+            ],
+            rows: self.data.damaged.iter().map(row).collect(),
+        }
+    }
+
     pub(super) fn only_status(&self) -> Option<String> {
         let r = &self.data.only;
         let mut out = format!(

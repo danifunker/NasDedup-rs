@@ -41,6 +41,12 @@ Paths can be shown as you would type them on the NAS itself, on Windows, a Mac o
 
 Nothing on them changes your files. They speak plain HTTP, so what crosses your network can be read there: do not forward the port to the internet. Away from home, use a VPN. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add its address to the command: `--url=https://nas.example`.
 
+### Damaged files
+
+A disk can damage a file without anybody noticing. So a share of all files is read again every night, after the check, until all came by once a month; **Settings** has other choices, and `--recheck=DAYS` does the same in the command. No file is begun after the time set for reading overnight, or 07:00. A file whose contents changed though nobody wrote to it, or that cannot be read any more, is listed under **Damaged files** with where a good copy is. Nothing is repaired: copy the good one back yourself, or take it from a snapshot or backup.
+
+Only files that were read from beginning to end once can be checked, so choose **Everything** under **Reading overnight** if all are to be. Where a shared folder has data checksums turned on, DSM's own data scrubbing finds damage too, and may repair it.
+
 ### Cleaning up
 
 Tick what you do not need on the pages of what was found, and it goes on a list under **Cleanup lists**. **Compare** shows the files beside each other first: pictures, and sound and video to play. A list becomes a script for whichever computer you want to run it on: PowerShell, Git Bash or WSL on Windows, a terminal on a Mac or Linux, or the NAS itself over SSH. For each shared folder you can say what it is called there, such as `M:\` or `/mnt/nas/media`.

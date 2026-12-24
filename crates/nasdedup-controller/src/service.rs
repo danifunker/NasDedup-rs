@@ -32,6 +32,7 @@ use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
 use nasdedup_core::platform::LocalTime;
+use nasdedup_core::recheck::{recheck, RecheckOptions};
 use nasdedup_core::reference::{reference, ReferenceQuery};
 use nasdedup_core::{platform, volumes, Db, ScanMonitor};
 
@@ -127,6 +128,9 @@ pub struct ServiceRequest {
     pub once: bool,
     /// Look for likely copies after the scans.
     pub compare: Option<CompareOptions>,
+    /// Read files again to find damaged ones, so that all come by once in so many days; 0 for
+    /// never. What was chosen on the hub's pages goes before it.
+    pub recheck: Option<u32>,
     /// A folder of our own for the report.
     pub report: Option<PathBuf>,
     /// Through which another shell gives orders and looks on.
@@ -581,6 +585,9 @@ impl<'a> Service<'a> {
                 self.trouble(format!("the comparison failed: {}", f.message));
             }
         }
+        if let Err(f) = self.recheck() {
+            self.trouble(format!("no files were read again: {}", f.message));
+        }
         self.siblings(changed);
         self.sync();
         if let Some(AfterRound(after)) = &self.req.after_round {
@@ -598,6 +605,69 @@ impl<'a> Service<'a> {
             self.say(format!("the report is in {}", folder.display()));
         }
         Ok(true)
+    }
+
+    /// Read a night's share of all files again, to find those that were damaged.
+    fn recheck(&mut self) -> Result<(), Failure> {
+        let control = self.req.control.as_ref();
+        let days = control.map_or(self.req.recheck.unwrap_or(0), |c| c.recheck());
+        // It is for the night, and not for somebody who waits for a check they asked for.
+        if days == 0 || self.stopped() || !self.req.db.exists() || self.by_hand && !self.req.once {
+            return Ok(());
+        }
+        let until = control.and_then(|c| c.overnight()).map(|o| o.1);
+        let usual = || control.map(|_| "07:00".parse().expect("a time"));
+        let until = until.or(self.req.until).or_else(usual);
+        let left = match (self.at(), until) {
+            (Some(at), Some(until)) if !self.req.once => Some(at.left_until(until, wall_now())),
+            _ => None,
+        };
+        if left.is_some_and(|left| left <= 0) {
+            self.say("no files are read again now: the night is over".into());
+            return Ok(());
+        }
+        let end = left.map(|left| Instant::now() + Duration::from_secs(left as u64));
+        let what = "reading files again, to find damaged ones";
+        self.step(what.into());
+        let mut db = Db::open(&self.req.db)?;
+        let options = RecheckOptions {
+            days,
+            low_priority: !self
+                .req
+                .scans
+                .iter()
+                .chain(&self.req.shares)
+                .any(|s| s.full_speed),
+            ..RecheckOptions::default()
+        };
+        let r = recheck(&mut db, &options, &self.watch(what.into(), end))?;
+        let rest = if r.completed {
+            ""
+        } else {
+            "; the next night goes on"
+        };
+        self.say(format!(
+            "{} files read again, {}{rest}",
+            r.files,
+            format_size(r.bytes)
+        ));
+        for (volume, path) in r.damaged.iter().take(20) {
+            self.trouble(format!("{path} on {volume} is damaged"));
+        }
+        if r.damaged.len() > 20 {
+            self.trouble(format!(
+                "and {} more files are damaged",
+                r.damaged.len() - 20
+            ));
+        }
+        if let Some(first) = r.first_errors.first() {
+            let more = r.errors;
+            self.trouble(format!(
+                "{more} files could not be read again; {}: {}",
+                first.path, first.message
+            ));
+        }
+        Ok(())
     }
 
     fn siblings(&mut self, changed: bool) {
@@ -879,6 +949,7 @@ mod tests {
             until: None,
             once: true,
             compare: Some(CompareOptions::default()),
+            recheck: None,
             report: Some(tmp.join("data/report")),
             control: None,
             after_round: None,
@@ -971,6 +1042,47 @@ mod tests {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    // Asked for on 2026-12-24: a share of all files is read again at night, and one that was damaged is
+    // a warning in the log and in the report.
+    #[test]
+    fn a_round_finds_a_damaged_file_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.scans.remove(1);
+        // Only what was read in full once can be compared.
+        req.compare = Some(CompareOptions {
+            confirm: true,
+            ..CompareOptions::default()
+        });
+        run(req.clone(), "");
+        let file = tmp.path().join("Media/same.iso");
+        let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let mut open = std::fs::File::options().write(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut open, b"rot").unwrap();
+        open.set_times(std::fs::FileTimes::new().set_modified(before))
+            .unwrap();
+        drop(open);
+        // As the disk would have done it, a month after the scan: the file system knows of nothing.
+        let ctime = platform::stat(&file).unwrap().ctime_ns.unwrap_or(0);
+        let sql = format!(
+            "UPDATE entries SET ctime_ns = {ctime} WHERE ctime_ns IS NOT NULL AND name = 'same.iso'
+                 AND dir_id IN (SELECT dir_id FROM dirs WHERE path LIKE '%Media');
+             UPDATE scans SET started_at = started_at - 2592000;"
+        );
+        Db::open(&req.db).unwrap().conn.execute_batch(&sql).unwrap();
+        req.recheck = Some(1);
+        let (said, _) = run(req.clone(), "");
+        let has = |what: &str| said.iter().any(|l| l.contains(what));
+        assert!(has("4 files read again"), "{said:?}");
+        assert!(has("Media/same.iso on ") && has("is damaged"), "{said:?}");
+        let report = std::fs::read_to_string(tmp.path().join("data/report/report.html")).unwrap();
+        assert!(report.contains("is damaged"));
+        // Without being told to, it reads nothing again.
+        req.recheck = None;
+        let (said, _) = run(req, "");
+        assert!(!said.iter().any(|l| l.contains("read again")), "{said:?}");
     }
 
     #[test]

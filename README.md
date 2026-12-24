@@ -35,6 +35,7 @@ nasdedup show documents                               # drafts and other version
 nasdedup show junk                                    # build output, caches, large logs
 nasdedup show search holiday 2019                     # every copy, whatever the others are called
 nasdedup show only                                    # what is on one disk only, so not backed up
+nasdedup recheck                                      # read all again, to find files the disk damaged
 nasdedup background on --path D:\Photos               # check every day, also when nothing is open
 nasdedup show rules > rules.toml                      # edit, then: scan --rules rules.toml
 ```

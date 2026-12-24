@@ -148,6 +148,33 @@ pub fn open_read(path: &Path) -> std::io::Result<std::fs::File> {
     imp::open_read(path)
 }
 
+/// Have the next read of a file come from the disk and not from memory, where a system can be asked
+/// for that by a program without rights.
+pub fn forget_cached(path: &Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(file) = open_read(path) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: an open file of ours; it only gives advice.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = path;
+}
+
+/// Whether reading failed because of the disk or what is on it, and not since somebody has the
+/// file locked or it may not be read.
+pub fn is_disk_error(e: &std::io::Error) -> bool {
+    match e.raw_os_error() {
+        // EIO, which is also what a file system says whose checksum does not fit.
+        #[cfg(unix)]
+        Some(code) => code == libc::EIO,
+        // CRC, SECTOR_NOT_FOUND, DATA_CHECKSUM_ERROR, IO_DEVICE, FILE_CORRUPT, DISK_CORRUPT.
+        #[cfg(windows)]
+        Some(code) => matches!(code, 23 | 27 | 323 | 1117 | 1392 | 1393),
+        _ => false,
+    }
+}
+
 /// Put the calling thread, and only it, behind everything else the machine is doing, for
 /// CPU and for disk. There is no way back on some systems, so use a thread of the scan's own.
 pub fn lower_thread_priority() -> std::io::Result<()> {

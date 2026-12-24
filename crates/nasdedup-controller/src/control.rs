@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use nasdedup_core::recheck::{standing, Standing};
 use nasdedup_core::{platform, Db};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,10 @@ const LEFT_OUT: &str = "service_left_out";
 
 /// And what is read overnight, and until when.
 const OVERNIGHT: &str = "service_overnight";
+
+/// In how many days every file is read again, to find damaged ones; 0 for never.
+const RECHECK: &str = "service_recheck";
+pub const RECHECK_DAYS: u32 = 30;
 
 /// Lines of the log a shell can ask for.
 const LINES: usize = 200;
@@ -83,6 +88,9 @@ struct State {
     /// The round that was asked for reads every file in full.
     full: bool,
     overnight: Option<(Overnight, TimeOfDay)>,
+    recheck: Option<u32>,
+    /// What the command line says of it.
+    recheck_given: Option<u32>,
     running: Option<Running>,
     /// Rounds that ended, however they did.
     ended: u64,
@@ -112,7 +120,7 @@ impl Control {
     pub fn new(db: PathBuf) -> Self {
         let read = || -> anyhow::Result<_> {
             if !db.exists() {
-                return Ok((None, None, None, false));
+                return Ok((None, None, None, None, false));
             }
             let db = Db::open(&db)?;
             let older = db.meta(crate::service::LAST_ROUND)?.is_some();
@@ -120,12 +128,13 @@ impl Control {
                 db.meta(SCHEDULE)?,
                 db.meta(LEFT_OUT)?,
                 db.meta(OVERNIGHT)?,
+                db.meta(RECHECK)?,
                 older,
             ))
         };
-        let (kept, left_out, overnight, older) = read().unwrap_or_else(|e| {
+        let (kept, left_out, overnight, recheck, older) = read().unwrap_or_else(|e| {
             log::warn!("what was chosen on the web pages could not be read: {e:#}");
-            (None, None, None, false)
+            (None, None, None, None, false)
         });
         let left_out = left_out.and_then(|t| serde_json::from_str(&t).ok());
         let overnight = overnight.and_then(|t: String| {
@@ -145,6 +154,7 @@ impl Control {
                 schedule,
                 left_out,
                 overnight,
+                recheck: recheck.and_then(|t: String| t.parse().ok()),
                 older,
                 ..State::default()
             }),
@@ -253,6 +263,33 @@ impl Control {
         Db::open(&self.db)?.set_meta(OVERNIGHT, &text)?;
         self.lock().overnight = Some((what, until));
         Ok(())
+    }
+
+    /// In how many days every file is read again to find damaged ones; 0 for never.
+    pub fn recheck(&self) -> u32 {
+        let state = self.lock();
+        let given = state.recheck.or(state.recheck_given);
+        given.unwrap_or(RECHECK_DAYS)
+    }
+
+    pub fn set_recheck(&self, days: u32) -> Result<(), Failure> {
+        Db::open(&self.db)?.set_meta(RECHECK, &days.to_string())?;
+        self.lock().recheck = Some(days);
+        Ok(())
+    }
+
+    /// What the command line says, which a choice on the pages goes before.
+    pub fn give_recheck(&self, days: u32) {
+        self.lock().recheck_given = Some(days);
+    }
+
+    /// How many of all files were read within that time.
+    pub fn rechecked(&self) -> Result<Standing, Failure> {
+        if !self.db.exists() {
+            return Ok(Standing::default());
+        }
+        let days = self.recheck().max(1);
+        Ok(standing(&Db::open(&self.db)?, days)?)
     }
 
     /// Files that were never read in full, and their size.

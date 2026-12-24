@@ -56,6 +56,7 @@ What each one must not lose from the brief:
 | Every computer sees everything | Each keeps a copy of the hub's combined index, unless the hub's user turns that off for it. | Milestone 7 |
 | In the background | Per user, started at sign-in, with the app's own database and hub. Not a system service: that would have another user's rights, files and pairing. | Milestone 8 |
 | Windows installer | Inno Setup for one user, as rusty-backup has it, in place of an MSI. | Milestone 8 |
+| Damaged files | Every file is read again once a month, a share of them each night after the round, on the hub first. A damaged one is only reported, with where a good copy is; nothing repairs it. | Milestone 7 |
 | Set aside | Recommendations to convert files (ISO to CHD, WAV to FLAC, H.264 to H.265). | Later |
 
 Still open: the privilege model in [docs/security.md](security.md) has not been tried on the NAS.
@@ -233,6 +234,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [x] **Looking before deciding** (same day): files beside each other, pictures shown and sound and video played on the hub's pages, previews and the user's own player in the Windows app. *(`controller::app::beside`, `hub/src/web/media.rs`, `win32/src/look.rs`)*
 - [x] **Search, and what is on one disk only** (same day). *(`sync::a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only`)*
 - [x] **All computers in the app** (same day): the hub's index is copied to each computer in blocks, as soon as it changes. *(`share::only_what_changed_travels_and_the_copy_is_the_same`, `hub/tests/computers.rs`)*
+- [x] **Files the disk damaged are found and reported** (same day), by reading a share of them again every night. *(`core/tests/recheck.rs`, `service::a_round_finds_a_damaged_file_and_says_so`)*
 - [ ] Every milestone 6 report browsable; CSV and JSON export.
 - [ ] Scan status per agent, with every unreadable path listed.
 

@@ -55,7 +55,7 @@ pub(crate) fn stored<T: DeserializeOwned>(db: &Db, name: &str) -> Result<Option<
     Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
 }
 
-fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
+pub(crate) fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
     db.conn.execute(
         "INSERT INTO results (name, body, made_at) VALUES (?1, ?2, ?3)
          ON CONFLICT (name) DO UPDATE SET body = excluded.body, made_at = excluded.made_at",

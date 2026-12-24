@@ -18,7 +18,7 @@ use nasdedup_controller::share;
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::sync::Others;
-use nasdedup_core::{alike, siblings, songs, sync, whereabouts, Db, ScanMonitor};
+use nasdedup_core::{alike, recheck, siblings, songs, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
@@ -231,6 +231,7 @@ impl Store {
 
     fn bring_together(&self) -> Result<()> {
         let mut all = Db::open(&self.all)?;
+        let mut read_own = None;
         if self.own.exists() {
             let mut own = Db::open(&self.own)?;
             let me = own.machine_id(nasdedup_agent::cli::APP_VERSION)?;
@@ -239,6 +240,7 @@ impl Store {
             sync::want(&mut own, &sync::wanted(&all, &me)?)?;
             // They are given on the pages, and kept where they are not made again.
             songs::copy_answers(&own, &mut all)?;
+            read_own = Some(own);
         }
         for machine in self.known()? {
             // One that is no good must not keep the others out.
@@ -251,6 +253,10 @@ impl Store {
                 }
                 log::warn!("a computer's index was left out: {e:#}");
             }
+        }
+        // With the good copies the computers have, which are in there only now.
+        if let Some(own) = &read_own {
+            recheck::bring(own, &all)?;
         }
         siblings::refresh(&all, false, &|| false)?;
         alike::refresh(&all, false, &|| false)?;
@@ -422,5 +428,76 @@ mod tests {
         store.clear(PC).unwrap();
         assert_eq!(store.shown(), store.own());
         assert!(!store.of(PC).unwrap().exists());
+    }
+
+    // Asked for on 2026-12-24: the hub's damaged file is shown with the good copy another computer
+    // has, and stays shown when the pages are worked out anew.
+    #[test]
+    fn a_damaged_file_is_shown_with_the_good_copy_of_another_computer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("own.db"), tmp.path().join("hub.db"));
+        let fill = |db: &Db, volume: &str, hashes: &[u8]| {
+            db.conn
+                .execute_batch(&format!(
+                    "INSERT INTO rules VALUES (1, 'v', '', 0);
+                     INSERT INTO volumes (volume_id, last_machine_id, last_scan_id)
+                         SELECT '{volume}', machine_id, 1 FROM machines;
+                     INSERT INTO scans (scan_id, machine_id, volume_id, root_path, started_at, rules_id,
+                         status) SELECT 1, machine_id, '{volume}', '', 1, 1, 'completed' FROM machines;
+                     INSERT INTO dirs (dir_id, volume_id, path) VALUES (1, '{volume}', '');"
+                ))
+                .unwrap();
+            for (i, h) in hashes.iter().enumerate() {
+                let ended = i + 1 < hashes.len();
+                db.conn
+                    .execute(
+                        "INSERT INTO content (sha256, size, first_scan) VALUES (?1, 5, 1)",
+                        [vec![*h; 32]],
+                    )
+                    .unwrap();
+                db.conn
+                    .execute(
+                        "INSERT INTO entries (volume_id, dir_id, name, kind, size, content_hash,
+                             scan_level, first_scan, last_scan, deleted_in_scan, end_reason)
+                         VALUES (?1, 1, 'a.jpg', 'file', 5, ?2, 2, 1, 1, ?3, ?4)",
+                        (
+                            volume,
+                            vec![*h; 32],
+                            ended.then_some(1),
+                            ended.then_some("silent-change"),
+                        ),
+                    )
+                    .unwrap();
+            }
+        };
+        let own = Db::open(store.own()).unwrap();
+        own.machine_id("test").unwrap();
+        fill(&own, "nas", &[1, 2]);
+        own.conn
+            .execute(
+                "INSERT INTO damage SELECT entry_id, ?1, 1, 7 FROM entries WHERE deleted_in_scan IS NULL",
+                [vec![1u8; 32]],
+            )
+            .unwrap();
+        drop(own);
+        let pc = store.open(PC).unwrap();
+        pc.conn
+            .execute(
+                "INSERT INTO machines (machine_id, hostname, os, arch, agent_version)
+                 VALUES (?1, 'PC', '', '', '')",
+                [PC],
+            )
+            .unwrap();
+        fill(&pc, "pc", &[1]);
+        drop(pc);
+        for _ in 0..2 {
+            store.combine().unwrap();
+            let all = Db::open(store.shown()).unwrap();
+            alike::refresh(&all, true, &|| false).unwrap();
+            let told = recheck::damaged(&all).unwrap();
+            assert_eq!(told.len(), 1);
+            assert_eq!((&told[0].volume_id[..], told[0].good.len()), ("nas", 1));
+            assert_eq!(told[0].good[0].volume_id, "pc");
+        }
     }
 }

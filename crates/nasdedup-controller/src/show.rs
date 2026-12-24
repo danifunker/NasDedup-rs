@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nasdedup_core::{
-    db, documents, duplicates, junk, only, photos, query, reference, search, siblings, songs,
-    sorting, sync, videos, volumes, whereabouts, Db, Rules,
+    db, documents, duplicates, junk, only, photos, query, recheck, reference, search, siblings,
+    songs, sorting, sync, videos, volumes, whereabouts, Db, Rules,
 };
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
-    ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, Failure, FailureKind, FlagRow, Found, JunkReport, MediaFolder, OnlyReport,
-    Overview, PhotoFacts, PhotoReport, ReferenceQuery, ReferenceReport, ScanRow, SenderRow,
-    SiblingReport, SongFacts, SongReport, SortedRow, SpaceReport, UsageRow, VideoFacts,
-    VideoReport, VolumeStatus,
+    ContainerRow, Contents, Controller, DamagedFile, DocumentReport, DuplicateQuery,
+    DuplicateReport, ErrorRow, ExtractedRow, Failure, FailureKind, FlagRow, Found, JunkReport,
+    MediaFolder, OnlyReport, Overview, PhotoFacts, PhotoReport, ReferenceQuery, ReferenceReport,
+    ScanRow, SenderRow, SiblingReport, SongFacts, SongReport, SortedRow, SpaceReport, UsageRow,
+    VideoFacts, VideoReport, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +76,8 @@ pub enum ShowAction {
     Documents,
     /// What may be tidied up.
     Junk,
+    /// Files that were damaged on the disk, and where a good copy is.
+    Damaged,
     /// Files whose copies are all on one disk.
     Only,
     /// Every copy of what has these words in its name or folder.
@@ -123,6 +125,7 @@ pub enum ShowEffect {
     Documents(DocumentReport),
     Junk(JunkReport),
     Only(OnlyReport),
+    Damaged(Vec<DamagedFile>),
     Found(Found),
     Computers(Vec<SenderRow>),
     Whereabouts(Overview),
@@ -286,6 +289,9 @@ impl Controller for ShowController {
                 self.query(|db| Ok(ShowEffect::Documents(documents::documents(db)?)));
             }
             ShowAction::Junk => self.query(|db| Ok(ShowEffect::Junk(junk::junk(db)?))),
+            ShowAction::Damaged => {
+                self.query(|db| Ok(ShowEffect::Damaged(recheck::damaged(db)?)));
+            }
             ShowAction::Only => self.query(|db| Ok(ShowEffect::Only(only::only(db)?))),
             ShowAction::Search {
                 text,

@@ -59,7 +59,7 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Pairing with a hub without web pages | Not possible: a computer is let in on them, so `--agents` needs `--web` | 5 |
 | Folders kept in OneDrive or iCloud | The app leaves them out and says so, until placeholders were tested on real ones | 8 |
 | A hub at another port | The app only says that it cannot be reached. It could try the test container's port too, or say what to add | 5 |
-| Damaged files | A file whose contents changed without its size or dates is only found by reading it again. Nothing does that by itself yet | 6 |
+| Damaged files | The hub reads its files again every month (`recheck.rs`); a computer does it only with `nasdedup recheck` or `service --recheck`. Files never read in full cannot be checked. A damaged file is told by its unchanged ctime, so one restored or copied over is not. Not tried on a disk that really fails, nor on Btrfs with a wrong checksum | 6 |
 | Changing the hub's password | Only with `nasdedup-hub reset-password`; it belongs on the Settings page | 7 |
 | A report to save from the app | The hub writes `report.html` and `duplicates.csv`; the app has only its Advanced pages. The form is not decided | 7 |
 | The hub's written report | `/data/report` covers the hub's own files only; the web pages cover all computers | 6 |

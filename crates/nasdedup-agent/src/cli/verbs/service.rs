@@ -74,6 +74,12 @@ pub struct ScheduleArgs {
     )]
     pub min_size: u64,
 
+    /// Read files again at night, so that all come by once in this many days, and
+    /// report those that were damaged on the disk. 0 for never. The hub with its
+    /// web pages does it in 30 days unless told otherwise, all else only when told.
+    #[arg(long, value_name = "DAYS")]
+    pub recheck: Option<u32>,
+
     /// Write report.html and duplicates.csv into this folder after each round. It
     /// cannot be inside a folder that is scanned.
     #[arg(long, value_name = "DIR")]
@@ -152,6 +158,9 @@ pub fn run_schedule(
 ) -> Result<i32> {
     let db = globals.db_path();
     let scan = |path: PathBuf| request_for(path, &db, &what.own_folders, &args);
+    if let (Some(control), Some(days)) = (&control, args.recheck) {
+        control.give_recheck(days);
+    }
     let request = ServiceRequest {
         scans: what.paths.iter().cloned().map(scan).collect(),
         shares: what.shares.iter().cloned().map(scan).collect(),
@@ -166,6 +175,7 @@ pub fn run_schedule(
             threads: 0,
             low_priority: !args.full_speed,
         }),
+        recheck: args.recheck,
         report: args.report,
         control,
         after_round: what.after_round,

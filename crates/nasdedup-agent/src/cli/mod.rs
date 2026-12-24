@@ -51,6 +51,10 @@ pub enum Command {
     /// Works on what was scanned before, also at level 1. Reads only.
     Compare(verbs::compare::CompareArgs),
 
+    /// Read files again whose contents are known, to find those that were damaged on
+    /// the disk: changed though nobody wrote to them, or unreadable. Reports only.
+    Recheck(verbs::recheck::RecheckArgs),
+
     /// Say whether a volume is always connected (permanent) or comes and goes
     /// (removable, the default), and which volumes or folders are the reference
     /// set, where the copies that count are kept. Changes the agent's database
@@ -88,6 +92,7 @@ pub fn run(cli: Cli) -> Result<i32> {
     match cli.command {
         Command::Scan(args) => verbs::scan::run(&cli.globals, args),
         Command::Compare(args) => verbs::compare::run(&cli.globals, args),
+        Command::Recheck(args) => verbs::recheck::run(&cli.globals, args),
         Command::Mark(args) => verbs::mark::run(&cli.globals, args),
         Command::Service(args) => verbs::service::run(&cli.globals, args),
         Command::Background { cmd } => verbs::background::run(&cli.globals, cmd),

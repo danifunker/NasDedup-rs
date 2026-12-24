@@ -22,7 +22,7 @@ pub const PERMISSION_DENIED: i32 = 4;
 /// User declined an interactive prompt. Reserved; nothing prompts before phase 3.
 pub const USER_DECLINED: i32 = 5;
 
-/// The scan finished, but some paths could not be read or a verify found a mismatch.
+/// It finished, but some paths could not be read, or a verify or recheck found a damaged file.
 pub const COMPLETED_WITH_ERRORS: i32 = 6;
 
 /// SIGINT (Ctrl-C). Shell convention is 128 + signal number.

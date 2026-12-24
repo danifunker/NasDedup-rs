@@ -33,6 +33,7 @@ pub mod photos;
 #[allow(unsafe_code)]
 pub mod platform;
 pub mod query;
+pub mod recheck;
 pub mod reference;
 pub mod rules;
 pub mod scan;

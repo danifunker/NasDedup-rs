@@ -735,7 +735,7 @@ fn child_rel(parent: &str, name: &str) -> String {
     }
 }
 
-fn new_entry<'e>(
+pub(crate) fn new_entry<'e>(
     volume_id: &'e str,
     scan: i64,
     dir_id: i64,

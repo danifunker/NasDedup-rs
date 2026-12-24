@@ -6,10 +6,10 @@ use anyhow::Result;
 use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
-    local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
-    ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Found, Group, ItemKind, JunkReport, Kin,
-    OnlyReport, Overview, PhotoKin, PhotoReport, ReferenceQuery, ReferenceReport, Related,
-    RelatedPhoto, RelatedVideo, Relation, Role, ScanRow, SenderRow, SiblingReport, Side,
+    local_time_at, Amount, ContainerRow, Contents, DamagedFile, DocumentReport, DuplicateQuery,
+    DuplicateReport, ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Found, Group, ItemKind,
+    JunkReport, Kin, OnlyReport, Overview, PhotoKin, PhotoReport, ReferenceQuery, ReferenceReport,
+    Related, RelatedPhoto, RelatedVideo, Relation, Role, ScanRow, SenderRow, SiblingReport, Side,
     SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow, VideoKin, VideoReport,
     VolumeStatus,
 };
@@ -181,6 +181,9 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// List the files that were damaged on the disk, as `recheck` and the hub's nightly
+    /// rounds found them, and where a good copy is.
+    Damaged,
     /// Sum up by folder which files are on one disk only, and so not backed up.
     /// Folders of junk are left out.
     Only {
@@ -271,6 +274,7 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
             inside,
             limit,
         },
+        ShowCommand::Damaged => ShowAction::Damaged,
         ShowCommand::Only { .. } => ShowAction::Only,
         ShowCommand::Computers => ShowAction::Computers,
         ShowCommand::Whereabouts => ShowAction::Whereabouts,
@@ -376,6 +380,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
                 false => print_only(&r),
             }
         }
+        ShowEffect::Damaged(all) if json => emit_envelope(&all, exit::SUCCESS)?,
+        ShowEffect::Damaged(all) => print_damaged(&all),
         ShowEffect::Found(found) if json => emit_envelope(&found, exit::SUCCESS)?,
         ShowEffect::Found(found) => print_found(&found),
         ShowEffect::Siblings(r) if json => emit_envelope(&r, exit::SUCCESS)?,
@@ -395,6 +401,31 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Failed(failure) => return Err(exit::from_failure(failure)),
     }
     Ok(exit::SUCCESS)
+}
+
+fn print_damaged(all: &[DamagedFile]) {
+    for d in all {
+        let what = if d.readable {
+            "changed"
+        } else {
+            "cannot be read"
+        };
+        println!(
+            "{}/{}  {what}, found {}",
+            d.volume_id,
+            d.path,
+            local_time_at(d.found_at)
+        );
+        for c in &d.good {
+            println!("  good copy: {}/{}", c.volume_id, c.path);
+        }
+        if d.good.is_empty() {
+            println!("  no good copy is known; look in a snapshot or backup");
+        }
+    }
+    if all.is_empty() {
+        println!("no damaged file was found among those that were read again");
+    }
 }
 
 fn print_only(r: &OnlyReport) {

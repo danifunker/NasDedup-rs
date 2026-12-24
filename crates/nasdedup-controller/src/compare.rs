@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, CompareReport, Which};
+use nasdedup_core::recheck::{recheck, RecheckOptions, RecheckReport};
 use nasdedup_core::{whereabouts, Db, ScanMonitor};
 
 use crate::job::{Job, JobCtx, Notify};
@@ -22,6 +23,11 @@ pub enum CompareAction {
         entries: Vec<i64>,
         full_speed: bool,
     },
+    /// Read files again to find damaged ones.
+    Recheck {
+        db: PathBuf,
+        options: RecheckOptions,
+    },
     /// What was done is kept, and the next run carries on from it.
     Cancel,
 }
@@ -29,13 +35,14 @@ pub enum CompareAction {
 #[derive(Debug)]
 pub enum CompareEffect {
     Finished(CompareReport),
+    Rechecked(RecheckReport),
     Failed(Failure),
     AlreadyRunning,
 }
 
 pub struct CompareController {
     notify: Arc<dyn Notify>,
-    job: Option<Job<Counts, CompareReport>>,
+    job: Option<Job<Counts, CompareEffect>>,
 }
 
 impl CompareController {
@@ -49,7 +56,7 @@ impl CompareController {
     }
 }
 
-struct Monitor<'a>(&'a JobCtx<Counts, CompareReport>);
+struct Monitor<'a>(&'a JobCtx<Counts, CompareEffect>);
 
 impl ScanMonitor for Monitor<'_> {
     fn cancelled(&self) -> bool {
@@ -67,7 +74,9 @@ impl Controller for CompareController {
 
     fn apply(&mut self, action: CompareAction) -> Vec<CompareEffect> {
         match action {
-            CompareAction::Start { .. } | CompareAction::ReadInFull { .. }
+            CompareAction::Start { .. }
+            | CompareAction::ReadInFull { .. }
+            | CompareAction::Recheck { .. }
                 if self.job.is_some() =>
             {
                 return vec![CompareEffect::AlreadyRunning]
@@ -85,7 +94,7 @@ impl Controller for CompareController {
                     let mut db = Db::open(&db)?;
                     let done = compare(&mut db, &options, &Monitor(ctx))?;
                     whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
-                    Ok(done)
+                    Ok(CompareEffect::Finished(done))
                 }));
             }
             CompareAction::ReadInFull {
@@ -104,7 +113,21 @@ impl Controller for CompareController {
                     let which = Which::Entries(entries);
                     let done = read_in_full(&mut db, &which, &options, &Monitor(ctx))?;
                     whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
-                    Ok(done)
+                    Ok(CompareEffect::Finished(done))
+                }));
+            }
+            CompareAction::Recheck { db, options } => {
+                let notify = Arc::clone(&self.notify);
+                self.job = Some(Job::start("recheck", notify, move |ctx| {
+                    if !db.exists() {
+                        return Err(Failure::new(
+                            FailureKind::NotFound,
+                            format!("no database at {}; scan something first", db.display()),
+                        ));
+                    }
+                    let _alone = lock(&db)?;
+                    let done = recheck(&mut Db::open(&db)?, &options, &Monitor(ctx))?;
+                    Ok(CompareEffect::Rechecked(done))
                 }));
             }
             CompareAction::Cancel => {
@@ -121,6 +144,6 @@ impl Controller for CompareController {
             return Vec::new();
         };
         self.job = None;
-        vec![outcome.map_or_else(CompareEffect::Failed, CompareEffect::Finished)]
+        vec![outcome.unwrap_or_else(CompareEffect::Failed)]
     }
 }
