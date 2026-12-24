@@ -253,7 +253,7 @@ fn archives_are_listed_through_the_helper() {
         let mut fx = Fixture::new();
         fx.write("a.tar", &tar_of(&[("mid.tar", &middle), ("top.txt", b"t")]));
         fx.write("copy.tar", &middle);
-        fx.write("plain.txt", b"not an archive");
+        fx.write("plain.dat", b"not an archive");
         let mut opts = fx.options("");
         if !confined {
             opts.helper = None;
@@ -402,6 +402,59 @@ fn the_built_in_handlers_work_confined() {
     }
 }
 
+/// Made by other programs; see `tests/data/README.md`.
+fn data(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/data/{name}.gz", env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    let packed = std::fs::File::open(path).unwrap();
+    let mut packed = flate2::read::GzDecoder::new(packed);
+    packed.read_to_end(&mut out).unwrap();
+    out
+}
+
+// The larger readers bring libraries of their own, which must do without files and threads too.
+fn the_readers_of_disks_and_rar_work_confined() {
+    let mut fx = Fixture::new();
+    let all = [
+        "solid4.rar",
+        "solid5.rar",
+        "disk.qcow2",
+        "win250.iso",
+        "hybrid.iso",
+    ];
+    for name in all {
+        fx.write(name, &data(name));
+    }
+    for name in [
+        "song.mp3",
+        "song.flac",
+        "song.m4a",
+        "song.ogg",
+        "text.pdf",
+        "text.doc",
+        "text.docx",
+    ] {
+        fx.write(name, &data(name));
+    }
+    let mut opts = fx.options("");
+    opts.handlers = nasdedup_handlers::registry(&[]);
+    let report = run_scan(&mut fx.db, &opts).unwrap();
+    assert_eq!(report.counts.errors, 0, "{:?}", report.errors);
+    let looks = "SELECT COUNT(*) FROM looks WHERE LENGTH(print) > 0";
+    let looks: i64 = fx.db.conn.query_row(looks, [], |r| r.get(0)).unwrap();
+    assert_eq!(
+        looks, 7,
+        "songs were not listened to, or documents not read"
+    );
+    for name in all {
+        let c = fx.contents(name);
+        assert!(c.complete, "{name}: {:?}", c.note);
+        let numbers = c.members.iter().find(|m| m.path.ends_with("numbers.txt"));
+        let numbers = numbers.unwrap_or_else(|| panic!("{name}: {:?}", c.members));
+        assert!(numbers.sha256.is_some(), "{name}: {:?}", numbers.note);
+    }
+}
+
 struct StopSoon(Instant);
 
 impl ScanMonitor for StopSoon {
@@ -462,6 +515,10 @@ fn main() {
         (
             "the_built_in_handlers_work_confined",
             the_built_in_handlers_work_confined,
+        ),
+        (
+            "the_readers_of_disks_and_rar_work_confined",
+            the_readers_of_disks_and_rar_work_confined,
         ),
         ("limits_reach_into_the_helper", limits_reach_into_the_helper),
         (

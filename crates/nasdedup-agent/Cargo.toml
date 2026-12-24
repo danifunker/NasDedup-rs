@@ -19,7 +19,7 @@ name = "generate_cli_docs"
 path = "examples/generate_cli_docs.rs"
 
 [features]
-default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab", "chd", "disc", "rb-disk"]
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents"]
 gzip = ["nasdedup-controller/gzip"]
 bzip2 = ["nasdedup-controller/bzip2"]
 xz = ["nasdedup-controller/xz"]
@@ -30,10 +30,12 @@ sevenz = ["nasdedup-controller/sevenz"]
 chd = ["nasdedup-controller/chd"]
 disc = ["nasdedup-controller/disc"]
 lha = ["nasdedup-controller/lha"]
+mac = ["nasdedup-controller/mac"]
 cab = ["nasdedup-controller/cab"]
-# Opt-in until their milestones; see crates/nasdedup-handlers/Cargo.toml.
 rar = ["nasdedup-controller/rar"]
 rb-disk = ["nasdedup-controller/rb-disk"]
+music = ["nasdedup-controller/music"]
+documents = ["nasdedup-controller/documents"]
 
 [lints]
 workspace = true

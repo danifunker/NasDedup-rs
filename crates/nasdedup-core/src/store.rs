@@ -459,3 +459,42 @@ pub fn add_error(
     .execute(params![scan, path, kind, message])?;
     Ok(())
 }
+
+/// Keep what a file is like, in place of what was known before.
+pub(crate) fn save_look(
+    conn: &Connection,
+    hash: &[u8],
+    look: Option<&crate::handler::Look>,
+) -> Result<()> {
+    conn.prepare_cached("DELETE FROM looks WHERE content_hash = ?1")?
+        .execute(params![hash])?;
+    if let Some(look) = look {
+        conn.prepare_cached(
+            "INSERT INTO looks (content_hash, kind, facts, print) VALUES (?1, ?2, ?3, ?4)",
+        )?
+        .execute(params![
+            hash,
+            look.kind.as_str(),
+            look.facts,
+            look.print_bytes()
+        ])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn look_of(conn: &Connection, hash: &[u8]) -> Result<Option<crate::handler::Look>> {
+    use crate::handler::{print_from, Look, LookKind};
+    let mut stmt =
+        conn.prepare_cached("SELECT kind, facts, print FROM looks WHERE content_hash = ?1")?;
+    let look = stmt.query_row(params![hash], |r| {
+        Ok(Look {
+            kind: match r.get_ref(0)?.as_str()? {
+                "music" => LookKind::Music,
+                _ => LookKind::Document,
+            },
+            facts: r.get(1)?,
+            print: print_from(r.get_ref(2)?.as_blob()?),
+        })
+    });
+    Ok(look.optional()?)
+}

@@ -1,0 +1,210 @@
+//! Songs and documents that are the same work in other files (docs/PLAN.md milestone 7), and how
+//! what is known of them comes to a hub.
+#![cfg(all(feature = "music", feature = "documents"))]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::path::PathBuf;
+
+use nasdedup_core::songs::Relation;
+use nasdedup_core::{alike, documents, junk, run_scan, songs, sync, Db, Rules, ScanOptions};
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    root: PathBuf,
+    db: Db,
+}
+
+fn data(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/data/{name}.gz", env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    let packed = fs::File::open(path).unwrap();
+    let mut packed = flate2::read::GzDecoder::new(packed);
+    packed.read_to_end(&mut out).unwrap();
+    out
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("tree");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(tmp.path().join("scratch")).unwrap();
+        let db = Db::open_in_memory().unwrap();
+        Fixture { tmp, root, db }
+    }
+
+    fn write(&self, name: &str, data: &[u8]) {
+        let path = self.root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    fn scan(&mut self) {
+        let mut opts = ScanOptions::new(&self.root, Rules::builtin());
+        opts.handlers = nasdedup_handlers::registry(&[]);
+        opts.scratch_dir = Some(self.tmp.path().join("scratch"));
+        let report = run_scan(&mut self.db, &opts).unwrap();
+        assert_eq!(report.counts.errors, 0, "{:?}", report.errors);
+        // They are no archives, in no figure about these.
+        assert_eq!(report.counts.containers, 0);
+        alike::refresh(&self.db, true, &|| false).unwrap();
+    }
+}
+
+fn name(path: &str) -> String {
+    path.rsplit('/').next().unwrap().to_string()
+}
+
+const SONGS: [&str; 6] = [
+    "song.flac",
+    "song.mp3",
+    "song.m4a",
+    "song.ogg",
+    "song.opus",
+    "retagged.mp3",
+];
+
+// M7: one song in five formats, one of them with other tags, is found as one; the best is the one
+// without loss. A folder is compared with all that is outside it.
+#[test]
+fn a_song_is_known_in_every_format_and_with_other_tags() {
+    let mut fx = Fixture::new();
+    for song in SONGS {
+        let folder = if song == "song.flac" { "music" } else { "misc" };
+        fx.write(&format!("{folder}/{song}"), &data(song));
+    }
+    fx.write("misc/copy.ogg", &data("song.ogg"));
+    fx.scan();
+    let report = songs::songs(&fx.db).unwrap();
+    assert_eq!((report.files, report.songs), (7, 1));
+    let song = &report.rows[0];
+    assert_eq!(
+        (song.title.as_str(), song.artist.as_str()),
+        ("Fixture", "Nobody")
+    );
+    let versions = song.versions.iter().map(|v| (name(&v.file.path), v));
+    let versions: BTreeMap<_, _> = versions.collect();
+    let relation = |name: &str| versions[name].relation;
+    assert_eq!(relation("song.flac"), Relation::Best);
+    assert_eq!(relation("song.m4a"), Relation::SameRecording);
+    let mp3s = [relation("song.mp3"), relation("retagged.mp3")];
+    assert!(mp3s.contains(&Relation::SameSound), "{mp3s:?}");
+    // It cannot be decoded yet, so only its title speaks for it.
+    assert_eq!(relation("song.opus"), Relation::SameTitle);
+    let mp3 = &versions["song.mp3"].facts;
+    assert_eq!(
+        (mp3.codec.as_str(), mp3.kbps, mp3.track),
+        ("MP3", 24, Some(3))
+    );
+    assert!((23_000..25_000).contains(&mp3.duration_ms));
+    assert!(versions["song.flac"].facts.lossless);
+
+    let misc = report.folders.iter().find(|f| f.path.ends_with("misc"));
+    let misc = misc.unwrap();
+    assert_eq!((misc.files, misc.songs, misc.covered), (6, 1, 1));
+    let music = report.folders.iter().find(|f| f.path.ends_with("music"));
+    assert_eq!(music.unwrap().worse, 1);
+}
+
+// M7: the same text in eight formats is one family with the same words in nearly all, and another
+// text is none of it.
+#[test]
+fn a_document_is_known_in_every_format() {
+    let mut fx = Fixture::new();
+    let texts = [
+        "text.doc",
+        "text.docx",
+        "text.epub",
+        "text.html",
+        "text.odt",
+        "text.pdf",
+        "text.rtf",
+        "text.txt",
+    ];
+    for file in texts.iter().chain(&["sheet.xls", "sheet.xlsx"]) {
+        fx.write(file, &data(file));
+    }
+    fx.write(
+        "other.md",
+        "Quite another text about something else. "
+            .repeat(20)
+            .as_bytes(),
+    );
+    fx.scan();
+    let report = documents::documents(&fx.db).unwrap();
+    assert_eq!(
+        (report.files, report.without_text, report.families),
+        (11, 0, 2)
+    );
+    let family = &report.rows[0].drafts;
+    let mut found: Vec<_> = family.iter().map(|d| name(&d.file.path)).collect();
+    found.sort();
+    assert_eq!(found, texts);
+    let same = family.iter().filter(|d| d.same_text).count();
+    // The e-book has a heading of its own.
+    assert!(same == 7 || same == 1, "{family:?}");
+    assert!(family.iter().all(|d| d.percent >= 90));
+    assert!(family
+        .iter()
+        .any(|d| d.facts.title.as_deref() == Some("Alice")));
+    assert_eq!(report.rows[1].drafts.len(), 2);
+}
+
+// M7: what is known of a file goes to the hub with the index, and is worked out there for all.
+#[test]
+fn songs_of_two_computers_are_compared_on_the_hub() {
+    let (mut one, mut two) = (Fixture::new(), Fixture::new());
+    one.write("a/song.flac", &data("song.flac"));
+    two.write("b/song.mp3", &data("song.mp3"));
+    one.scan();
+    two.scan();
+    let mut all = Db::open_in_memory().unwrap();
+    for (n, fx) in [&mut one, &mut two].into_iter().enumerate() {
+        // Both are on the disk of this computer, which would be taken for a drive that moved.
+        for table in ["volumes", "entries", "dirs", "scans", "space"] {
+            let sql = format!("UPDATE {table} SET volume_id = 'test:{n}'");
+            fx.db.conn.execute(&sql, []).unwrap();
+        }
+        let machine: String = {
+            let sql = "SELECT machine_id FROM machines";
+            fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        sync::combine(&mut fx.db, &machine, false, &mut all, &|| false).unwrap();
+    }
+    alike::refresh(&all, false, &|| false).unwrap();
+    let report = songs::songs(&all).unwrap();
+    assert_eq!((report.files, report.songs), (2, 1));
+    assert_eq!(report.rows[0].versions.len(), 2);
+}
+
+// M7: what may be tidied up is listed once, with what gives it away.
+#[test]
+fn build_output_and_old_logs_are_listed_for_cleaning_up() {
+    let mut fx = Fixture::new();
+    fx.write("app/Cargo.toml", b"[package]");
+    fx.write("app/target/debug/app.pdb", &[1; 5000]);
+    fx.write("app/target/debug/deep/x.o", &[1; 700]);
+    fx.write("holiday/target/me.jpg", &[2; 900]);
+    fx.write("run.log", &vec![b'x'; 11 << 20]);
+    fx.write("short.log", b"x");
+    fx.write("a/Thumbs.db", &[3; 100]);
+    fx.write("b/Thumbs.db", &[4; 100]);
+    fx.scan();
+    let report = junk::junk(&fx.db).unwrap();
+    let rows: Vec<_> = report
+        .rows
+        .iter()
+        .map(|r| (r.kind, name(&r.path), r.files, r.bytes))
+        .collect();
+    use junk::JunkKind::*;
+    let want = [
+        (LargeText, "run.log".to_string(), 1, 11 << 20),
+        (Build, "target".to_string(), 2, 5700),
+        (Crumbs, String::new(), 2, 200),
+    ];
+    assert_eq!(rows, want);
+    assert!(report.rows[1].why.contains("Cargo.toml"));
+    assert_eq!(report.bytes(), (11 << 20) + 5900);
+}

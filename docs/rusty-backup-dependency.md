@@ -90,9 +90,10 @@ crate is replaced when rusty-backup has one of its own.
 
 | Area | Done | Still to port (milestone 4) |
 | --- | --- | --- |
-| Sources | Raw image file, bytes in memory, a lent reader. CHD (the pure-Rust `chd` crate) and compressed raw are handlers of their own | VHD, VMDK, QCOW2, DMG (`source_reader.rs`) |
-| Partition schemes | MBR with logical partitions, GPT, APM, bare volume | RDB, Sun, SGI, NeXT, BSD, Atari, X68000, LVM; 4Kn sectors; rusty-backup's fuller superfloppy rules |
-| Filesystems | FAT12/16/32, exFAT, NTFS, HFS, HFS+, MFS, ext | The rest of the roughly 60 drivers, one table row each |
+| Sources | Raw image file, bytes in memory, a lent reader; VHD, VHDX, VMDK, VDI, QCOW2, DMG, sparse images, 2IMG and DiskCopy 4.2 (`packed.rs`, our own). CHD (the pure-Rust `chd` crate) and compressed raw are handlers of their own | The gaps in OUTSTANDINGWORK.md |
+| Partition schemes | MBR with logical partitions, GPT, APM, RDB, SGI, Sun, bare volume | NeXT, BSD, Atari, X68000, LVM; 4Kn sectors; rusty-backup's fuller superfloppy rules |
+| Filesystems | The table in `volume.rs`: those of PCs, Macs, Unix, the Amiga and the Apple II that a disk image may hold | Those of floppies and 8-bit machines, one table row each |
+| Mac archives | StuffIt, Compact Pro and MacBinary, over `arc-mac` (`mac.rs`), with plain types like the rest | StuffIt X, which `arc-mac` cannot read |
 | Unknown content | Returned as `Unparsed` with a reason | (complete) |
 | Forks and Mac codes | Forks are listed and hashed, checked on a real driver disk; the codes are carried in `VolumeEntry` | Store the codes |
 

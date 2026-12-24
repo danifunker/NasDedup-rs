@@ -100,6 +100,10 @@ fn glyph(page: Page) -> char {
         Page::Reference => '\u{E73E}',
         Page::Extracted => '\u{E7B8}',
         Page::Siblings => '\u{E9D5}',
+        Page::Songs => '\u{E8D6}',
+        Page::MusicFolders => '\u{E93C}',
+        Page::Documents => '\u{E8A5}',
+        Page::Junk => '\u{E74D}',
         Page::Scans => '\u{E81C}',
         Page::Problems => '\u{E7BA}',
     }

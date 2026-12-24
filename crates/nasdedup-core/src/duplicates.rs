@@ -756,7 +756,7 @@ pub fn extracted(db: &Db) -> Result<Vec<ExtractedRow>> {
                 v.filesystem, COALESCE(e.nlink, 1)
          FROM containers c JOIN entries e ON e.content_hash = c.content_hash
          JOIN dirs d ON d.dir_id = e.dir_id JOIN volumes v ON v.volume_id = e.volume_id
-         WHERE c.handler_id <> 'none' AND c.complete = 1 AND e.kind = 'file'
+         WHERE c.handler_id NOT IN ('none', 'music', 'document') AND c.complete = 1 AND e.kind = 'file'
            AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL
            AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.entry_id)
          ORDER BY e.volume_id, d.path, e.name",
@@ -818,7 +818,7 @@ fn unpacked(db: &Db, hash: &[u8], around: &mut Vec<Vec<u8>>) -> Result<Option<Un
         let mut stmt = db.conn.prepare_cached(&format!(
             "SELECT CASE WHEN c.content_hash IS NOT NULL THEN m.content_hash END
              FROM members m LEFT JOIN containers c ON c.content_hash = m.content_hash
-                 AND c.handler_id <> 'none' AND c.complete = 1
+                 AND c.handler_id NOT IN ('none', 'music', 'document') AND c.complete = 1
              WHERE m.container_hash = ?1 AND {LOOKED_FOR}
                AND NOT EXISTS (SELECT 1 FROM entries f WHERE {SAME_FILE})
              ORDER BY c.content_hash IS NOT NULL"
@@ -878,7 +878,8 @@ fn unpacked(db: &Db, hash: &[u8], around: &mut Vec<Vec<u8>>) -> Result<Option<Un
     Ok(Some(out))
 }
 
-/// The one folder in which every file of an archive lies at the path it has in the archive.
+/// The one folder in which every file of an archive lies at the path it has in the archive; else
+/// one that has all of them under other names, as the tracks of a disc.
 fn place(db: &Db, hash: &[u8]) -> Result<Option<Place>> {
     // The largest file, since there are the fewest others like it.
     let mut stmt = db.conn.prepare_cached(&format!(
@@ -889,8 +890,16 @@ fn place(db: &Db, hash: &[u8]) -> Result<Option<Place>> {
          ORDER BY f.volume_id, d.path LIMIT ?2"
     ))?;
     let mut rows = stmt.query(params![hash, PLACES_TRIED])?;
+    let mut renamed = None;
     while let Some(r) = rows.next()? {
         let member: String = r.get(0)?;
+        if renamed.is_none() && !member.contains('/') {
+            let folder = Place {
+                volume_id: r.get(1)?,
+                path: r.get(2)?,
+            };
+            renamed = all_in(db, hash, &folder)?.then_some(folder);
+        }
         let file = join(&r.get::<_, String>(2)?, &r.get::<_, String>(3)?);
         let Some(top) = file.strip_suffix(&member) else {
             continue;
@@ -906,7 +915,19 @@ fn place(db: &Db, hash: &[u8]) -> Result<Option<Place>> {
             return Ok(Some(candidate));
         }
     }
-    Ok(None)
+    Ok(renamed)
+}
+
+/// Whether a folder has every file of an archive directly in it, by whatever name.
+fn all_in(db: &Db, hash: &[u8], at: &Place) -> Result<bool> {
+    let sql = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM members m
+             WHERE m.container_hash = ?1 AND m.kind = 'file' AND m.size > 0
+               AND NOT EXISTS (SELECT 1 FROM entries f JOIN dirs d ON d.dir_id = f.dir_id
+                               WHERE d.volume_id = ?2 AND d.path = ?3 AND {SAME_FILE}))"
+    );
+    let mut stmt = db.conn.prepare_cached(&sql)?;
+    Ok(stmt.query_row(params![hash, at.volume_id, at.path], |r| r.get(0))?)
 }
 
 fn all_below(db: &Db, hash: &[u8], at: &Place) -> Result<bool> {

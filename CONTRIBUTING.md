@@ -6,7 +6,7 @@ The conventions here follow [rusty-backup](../rusty-backup)'s, cut down to what 
 
 ### Prerequisites
 
-- Rust stable (the workspace `rust-version` is 1.85).
+- Rust stable (the workspace `rust-version` is 1.89).
 - A C compiler for the bundled SQLite, liblzma and libzstd: MSVC Build Tools on Windows, Xcode command-line tools on macOS, `build-essential` on Linux.
 - Network access on the first build: cargo fetches the pinned rusty-backup revision from GitHub.
 

@@ -1,9 +1,10 @@
-//! RAR, both formats (1.5 to 4, and 5 on). Reads the headers only, in Rust: they hold
-//! every member's name, size and CRC32, which is all a listing needs, so this
-//! works on every platform without the unrar library.
+//! RAR, all versions from 1.5 on. The headers are read here: they hold every
+//! member's name, size and CRC32, which is all a listing needs.
 //!
-//! What it cannot do is decompress. An archive inside a RAR is opened only when
-//! it was stored uncompressed; otherwise the member says that it was not opened.
+//! Members that look like containers themselves are then unpacked by the `rars`
+//! crate and opened, in one pass, since in a solid archive each needs those
+//! before it. Without the `rar` feature only members stored uncompressed are.
+//! Encrypted members, and those that cross into another volume, are only listed.
 //! Archives with encrypted headers list nothing.
 //!
 //! Format references: `technote.txt` of RAR 4, and "RAR 5.0 archive format" on
@@ -13,7 +14,7 @@
 use std::io::{Read, SeekFrom};
 
 use anyhow::{bail, ensure, Context, Result};
-use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
+use nasdedup_core::handler::{Confidence, EntryId, EntryMeta, Handler, IndexCtx, ReadSeek};
 
 const MARK_4: &[u8] = b"Rar!\x1A\x07\x00";
 const MARK_5: &[u8] = b"Rar!\x1A\x07\x01\x00";
@@ -29,7 +30,7 @@ impl Handler for Rar {
     }
 
     fn version(&self) -> u32 {
-        3
+        4
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -45,11 +46,165 @@ impl Handler for Rar {
         src.rewind()?;
         let mut mark = [0; 7];
         src.read_exact(&mut mark)?;
-        if mark == MARK_4 {
-            return list_4(src, len, ctx);
+        let mut packed = Packed::default();
+        let listed = if mark == MARK_4 {
+            list_4(src, len, ctx, &mut packed)
+        } else {
+            src.read_exact(&mut mark[..1])?;
+            list_5(src, len, ctx, &mut packed)
+        };
+        // What was listed of a damaged archive can still be there.
+        unpack(src, ctx, packed)?;
+        listed
+    }
+}
+
+/// Members still to be unpacked.
+#[derive(Default)]
+struct Packed {
+    /// Files and folders passed so far, which is how `rars` counts members too.
+    seen: usize,
+    wanted: Vec<Wanted>,
+}
+
+struct Wanted {
+    place: usize,
+    entry: EntryId,
+    size: Option<u64>,
+}
+
+#[cfg(not(feature = "rar"))]
+fn unpack(_: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx, packed: Packed) -> Result<()> {
+    for w in packed.wanted {
+        ctx.note_entry(w.entry, "not opened: compressed inside a RAR");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "rar")]
+use unpack::unpack;
+
+#[cfg(feature = "rar")]
+mod unpack {
+    use std::cell::RefCell;
+    use std::io::{self, Write};
+
+    use nasdedup_core::lend;
+    use rars::{ArchiveReadOptions, ArchiveReader, ExtractionDecision, ExtractionErrorAction};
+
+    use super::*;
+
+    /// Larger ones, which need as much memory, are left to outside programs.
+    const DICTIONARY: u64 = 1 << 30;
+    const WORKSPACE: u64 = 3 << 29;
+
+    struct Unpacking<'a> {
+        ctx: &'a mut dyn IndexCtx,
+        /// The member on its way, or none while one is only gone over.
+        now: Option<EntryId>,
+        /// The scan is to stop.
+        stop: Option<anyhow::Error>,
+    }
+
+    impl Unpacking<'_> {
+        /// The last member came to its end, or failed.
+        fn end(&mut self, failed: Option<&io::Error>) -> bool {
+            if self.now.take().is_some() && self.stop.is_none() {
+                self.stop = self.ctx.child_ends(failed).err();
+            }
+            self.stop.is_none()
         }
-        src.read_exact(&mut mark[..1])?;
-        list_5(src, len, ctx)
+    }
+
+    struct Through<'c, 'a>(&'c RefCell<Unpacking<'a>>);
+
+    impl Write for Through<'_, '_> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let mut u = self.0.borrow_mut();
+            let taken = match u.now {
+                Some(_) => u.ctx.child_bytes(data),
+                None => u.ctx.skipped(data.len() as u64),
+            };
+            taken.map_err(|e| {
+                u.stop = Some(e);
+                io::Error::other("stopped")
+            })?;
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn unpack(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx, packed: Packed) -> Result<()> {
+        let Some(last) = packed.wanted.last().map(|w| w.place) else {
+            return Ok(());
+        };
+        let state = RefCell::new(Unpacking {
+            ctx,
+            now: None,
+            stop: None,
+        });
+        let run = lend::reader(src, |src| {
+            lend::writer(&mut Through(&state), |out| {
+                let options = ArchiveReadOptions::new()
+                    .with_max_rar50_dictionary_bytes(DICTIONARY)
+                    .with_max_reader_workspace_bytes(WORKSPACE);
+                let archive = ArchiveReader::read_reader_with_options(src, options)?;
+                let solid = archive.has_solid_flag();
+                let mut place = 0;
+                archive.extract_with_control_and_errors(
+                    options,
+                    |member| {
+                        let here = place;
+                        place += 1;
+                        let mut u = state.borrow_mut();
+                        if !u.end(None) || here > last {
+                            return Ok(ExtractionDecision::Stop);
+                        }
+                        let wanted = packed.wanted.iter().find(|w| w.place == here);
+                        // Both count alike unless the archive is damaged between them.
+                        let same = |w: &&Wanted| {
+                            w.size.is_none_or(|size| size == member.meta.unpacked_size)
+                        };
+                        if let Some(w) = wanted.filter(same) {
+                            u.ctx.child_starts(w.entry);
+                            u.now = Some(w.entry);
+                        } else if !solid || !member.meta.has_payload() {
+                            return Ok(ExtractionDecision::Skip);
+                        }
+                        Ok(ExtractionDecision::Extract(Box::new(out.clone())))
+                    },
+                    |_, e| {
+                        let mut u = state.borrow_mut();
+                        Ok(match u.end(Some(&io::Error::other(why(e)))) {
+                            true => ExtractionErrorAction::Continue,
+                            false => ExtractionErrorAction::Abort,
+                        })
+                    },
+                )
+            })
+        });
+        let mut u = state.into_inner();
+        let failed = run.err().map(|e| io::Error::other(why(&e)));
+        // Whoever was on its way when all ended hears why.
+        if u.now.is_none() && u.stop.is_none() {
+            if let Some(e) = &failed {
+                u.ctx
+                    .emit_note(&format!("not all of it could be unpacked: {e}"));
+            }
+        }
+        u.end(failed.as_ref());
+        match u.stop {
+            Some(stop) => Err(stop),
+            None => Ok(()),
+        }
+    }
+
+    /// Without the member's name, which its line has already.
+    fn why(e: &rars::Error) -> String {
+        e.root_cause().to_string()
     }
 }
 
@@ -78,13 +233,16 @@ fn emit(
     ctx: &mut dyn IndexCtx,
     mut m: Member,
     packed: u64,
+    later: &mut Packed,
 ) -> Result<()> {
+    let place = later.seen;
+    later.seen += 1;
     if m.goes_on {
         // The checksum of a file split over volumes is only right in the last of them.
         m.meta.crc32 = None;
     }
     let wanted = ctx.wants_stream(&m.meta);
-    let inner_archive = m.meta.crc32.is_some() && wanted;
+    let size = m.meta.size;
     let id = ctx.emit_entry(m.meta)?;
     let whole = !m.starts_earlier && !m.goes_on;
     if m.starts_earlier {
@@ -99,8 +257,12 @@ fn emit(
         let start = src.stream_position()?;
         ctx.emit_child_stream(id, &mut (&mut *src).take(packed))?;
         src.seek(SeekFrom::Start(start))?;
-    } else if inner_archive && whole {
-        ctx.note_entry(id, "not opened: compressed inside a RAR");
+    } else if wanted && whole {
+        later.wanted.push(Wanted {
+            place,
+            entry: id,
+            size,
+        });
     }
     pass_over(src, len, packed)
 }
@@ -171,7 +333,12 @@ const MAIN_4: u8 = 0x73;
 const FILE_4: u8 = 0x74;
 const END_4: u8 = 0x7B;
 
-fn list_4(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()> {
+fn list_4(
+    src: &mut dyn ReadSeek,
+    len: u64,
+    ctx: &mut dyn IndexCtx,
+    later: &mut Packed,
+) -> Result<()> {
     loop {
         let mut head = vec![0; 7];
         if !read_or_end(src, &mut head)? {
@@ -198,7 +365,7 @@ fn list_4(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()
             MAIN_4 if flags & 0x80 != 0 => bail!("the file names are encrypted"),
             FILE_4 => {
                 let (member, packed) = file_4(&mut f, flags)?;
-                emit(src, len, ctx, member, packed)?;
+                emit(src, len, ctx, member, packed, later)?;
             }
             END_4 => return Ok(()),
             _ if flags & 0x8000 != 0 => {
@@ -300,7 +467,12 @@ const FILE_5: u64 = 2;
 const ENCRYPTION_5: u64 = 4;
 const END_5: u64 = 5;
 
-fn list_5(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()> {
+fn list_5(
+    src: &mut dyn ReadSeek,
+    len: u64,
+    ctx: &mut dyn IndexCtx,
+    later: &mut Packed,
+) -> Result<()> {
     loop {
         let mut crc = [0; 4];
         if !read_or_end(src, &mut crc)? {
@@ -344,7 +516,7 @@ fn list_5(src: &mut dyn ReadSeek, len: u64, ctx: &mut dyn IndexCtx) -> Result<()
                 extras_5(Fields(extra), &mut member)?;
                 member.starts_earlier = flags & 0x08 != 0;
                 member.goes_on = flags & 0x10 != 0;
-                emit(src, len, ctx, member, data)?;
+                emit(src, len, ctx, member, data, later)?;
             }
             ENCRYPTION_5 => bail!("the file names are encrypted"),
             END_5 => return Ok(()),

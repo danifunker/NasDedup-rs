@@ -17,7 +17,7 @@ use anyhow::{bail, Context, Result};
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::sync::Others;
-use nasdedup_core::{siblings, sync, whereabouts, Db, ScanMonitor};
+use nasdedup_core::{alike, siblings, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
@@ -183,6 +183,7 @@ impl Store {
             }
         }
         siblings::refresh(&all, false, &|| false)?;
+        alike::refresh(&all, false, &|| false)?;
         whereabouts::refresh(&all, false, &|| false)
     }
 
@@ -298,6 +299,7 @@ impl Store {
             let mut all = Db::open(&self.all)?;
             sync::purge(&mut all, machine)?;
             siblings::refresh(&all, true, &|| false)?;
+            alike::refresh(&all, true, &|| false)?;
             whereabouts::refresh(&all, true, &|| false)?;
         }
         Ok(())

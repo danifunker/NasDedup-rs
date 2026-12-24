@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ struct Fixture {
     tmp: tempfile::TempDir,
     root: PathBuf,
     db: Db,
+    rules: Rules,
 }
 
 /// What a scan found inside one image: the kind of each member, and whether it was read.
@@ -38,7 +39,13 @@ impl Fixture {
         fs::create_dir(&root).unwrap();
         fs::create_dir(tmp.path().join("scratch")).unwrap();
         let db = Db::open_in_memory().unwrap();
-        Fixture { tmp, root, db }
+        let rules = Rules::builtin();
+        Fixture {
+            tmp,
+            root,
+            db,
+            rules,
+        }
     }
 
     fn write(&self, name: &str, data: &[u8]) {
@@ -47,7 +54,7 @@ impl Fixture {
 
     /// With the built-in rules, which have to know the names.
     fn scan(&mut self) {
-        let mut opts = ScanOptions::new(&self.root, Rules::builtin());
+        let mut opts = ScanOptions::new(&self.root, self.rules.clone());
         opts.handlers = nasdedup_handlers::registry(&[]);
         opts.scratch_dir = Some(self.tmp.path().join("scratch"));
         let report = run_scan(&mut self.db, &opts).unwrap();
@@ -82,6 +89,17 @@ fn noise(len: usize, mut seed: u32) -> Vec<u8> {
         (seed >> 24) as u8
     };
     (0..len).map(|_| next()).collect()
+}
+
+/// A file from `tests/data`, unpacked.
+fn data(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/data/{name}.gz", env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    let packed = fs::File::open(path).unwrap();
+    flate2::read::GzDecoder::new(packed)
+        .read_to_end(&mut out)
+        .unwrap();
+    out
 }
 
 // --- making images ----------------------------------------------------------
@@ -420,4 +438,239 @@ fn damaged_images_neither_hang_nor_end_a_scan() {
     fx.write("loop.iso", &looped);
     fx.scan();
     assert_eq!(names(&fx.listed("loop.iso")), ["DIR", "READ.ME"]);
+}
+
+// M4: the disks of virtual machines hold what the plain image does, compressed or not.
+#[test]
+fn a_disk_is_the_same_in_every_form_a_virtual_machine_has_for_it() {
+    let mut fx = Fixture::new();
+    let forms = [
+        "disk.img",
+        "disk.vhd",
+        "disk.vhdx",
+        "disk.vdi",
+        "disk.qcow2",
+        "disk.vmdk",
+    ];
+    for name in forms {
+        fx.write(name, &data(name));
+    }
+    fx.scan();
+    let plain = contents(&fx.db, &fx.root.join("disk.img")).unwrap().members;
+    let hashes = |m: &[MemberRow]| -> Vec<_> {
+        m.iter()
+            .map(|m| (m.path.clone(), m.sha256.clone()))
+            .collect()
+    };
+    assert!(plain.iter().any(|m| m.path == "in.tar/hello.txt"));
+    assert!(plain.iter().any(|m| m.path == "sub/numbers.txt"));
+    for name in &forms[1..] {
+        let found = contents(&fx.db, &fx.root.join(name)).unwrap();
+        assert!(found.complete, "{name}: {:?}", found.note);
+        assert_eq!(hashes(&found.members), hashes(&plain), "{name}");
+    }
+}
+
+/// A DMG with one piece of each kind it can be made of here.
+fn dmg(disk: &[u8]) -> Vec<u8> {
+    const PIECE: usize = 1 << 19;
+    let mut out = Vec::new();
+    let mut table = b"mish\0\0\0\x01".to_vec();
+    table.resize(200, 0);
+    let pieces: Vec<&[u8]> = disk.chunks(PIECE).collect();
+    table.extend((pieces.len() as u32 + 1).to_be_bytes());
+    for (i, piece) in pieces.iter().enumerate() {
+        let (kind, packed) = match i % 3 {
+            _ if piece.iter().all(|b| *b == 0) => (2u32, Vec::new()),
+            0 => (1, piece.to_vec()),
+            1 => {
+                let mut w = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+                w.write_all(piece).unwrap();
+                (0x8000_0005, w.finish().unwrap())
+            }
+            _ => {
+                let mut w = bzip2::write::BzEncoder::new(Vec::new(), Default::default());
+                w.write_all(piece).unwrap();
+                (0x8000_0006, w.finish().unwrap())
+            }
+        };
+        table.extend(kind.to_be_bytes());
+        table.extend([0; 4]);
+        let sectors = |n: usize| (n as u64 / 512).to_be_bytes();
+        table.extend(sectors(i * PIECE));
+        table.extend(sectors(piece.len()));
+        table.extend((out.len() as u64).to_be_bytes());
+        table.extend((packed.len() as u64).to_be_bytes());
+        out.extend(packed);
+    }
+    table.extend(0xFFFF_FFFFu32.to_be_bytes());
+    table.extend([0; 36]);
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in table.chunks(3) {
+        let n = three.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - three.len()));
+        for i in 0..=three.len() {
+            text.push(LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    let list = format!("<plist><key>blkx</key><array><data>\n{text}\n</data></array></plist>");
+    let at = out.len() as u64;
+    out.extend(list.bytes());
+    let mut foot = b"koly\0\0\0\x04\0\0\x02\0".to_vec();
+    foot.resize(0xD8, 0);
+    foot.extend(at.to_be_bytes());
+    foot.extend((list.len() as u64).to_be_bytes());
+    foot.resize(512, 0);
+    out.extend(foot);
+    out
+}
+
+// M4: a DMG, whose pieces are packed each in its own way. LZFSE and XZ only by hand, on a real one.
+#[test]
+fn a_dmg_is_read_piece_by_piece() {
+    let mut fx = Fixture::new();
+    let disk = data("disk.img");
+    fx.write("disk.img", &disk);
+    let packed = dmg(&disk);
+    assert!(packed.len() < disk.len());
+    fx.write("disk.dmg", &packed);
+    // One that was never packed is the disk itself.
+    fx.write("plain.dmg", &disk);
+    fx.write("cut.dmg", &packed[..packed.len() - 600]);
+    fx.scan();
+    assert!(fx.listed("disk.img").contains_key("sub/numbers.txt"));
+    assert_eq!(fx.listed("disk.dmg"), fx.listed("disk.img"));
+    assert_eq!(fx.listed("plain.dmg"), fx.listed("disk.img"));
+}
+
+// M4: what rests on another file, or was not closed, is said to be so and never half read.
+#[test]
+fn an_image_that_is_not_whole_says_why() {
+    let mut fx = Fixture::new();
+    let mut child = data("disk.qcow2");
+    child[8..16].copy_from_slice(&500u64.to_be_bytes());
+    fx.write("child.qcow2", &child);
+    let mut open = data("disk.vhdx");
+    for head in [64 << 10, 128 << 10] {
+        open[head + 48] = 1;
+    }
+    fx.write("open.vhdx", &open);
+    fx.write("list.vmdk", b"# Disk DescriptorFile\nversion=1\n");
+    fx.scan();
+    for (name, why) in [
+        ("child.qcow2", "changes to another disk"),
+        ("open.vhdx", "not closed properly"),
+        ("list.vmdk", "in other files"),
+    ] {
+        let found = contents(&fx.db, &fx.root.join(name)).unwrap();
+        assert!(!found.complete && found.members.is_empty(), "{name}");
+        assert!(found.note.unwrap().contains(why), "{name}");
+    }
+}
+
+// M4: UDF as Windows writes it, and both sides of a disc for Mac and PC.
+#[test]
+fn udf_and_the_mac_side_of_a_disc_are_read() {
+    let mut fx = Fixture::new();
+    fx.write("udf.iso", &data("win250.iso"));
+    fx.write("hybrid.iso", &data("hybrid.iso"));
+    fx.scan();
+    let udf = fx.listed("udf.iso");
+    let want = [
+        "hello.txt",
+        "in.tar",
+        "in.tar/hello.txt",
+        "sub",
+        "sub/numbers.txt",
+    ];
+    assert_eq!(names(&udf), want);
+    let hybrid = fx.listed("hybrid.iso");
+    for name in want {
+        assert!(hybrid.contains_key(name), "{name}");
+        let mac = format!("Mac side/{name}");
+        assert_eq!(hybrid.get(&mac), hybrid.get(name), "{mac}");
+    }
+}
+
+// M4: a Dreamcast disc. Its files lie in the last track, their list in the third.
+#[test]
+fn a_dreamcast_disc_is_read_as_one_and_by_track() {
+    let mut fx = Fixture::new();
+    fx.write("game.chd", &data("dreamcast.chd"));
+    // It is nearly empty, unlike a real one, and would pass for an archive bomb.
+    let rules = include_str!("../../nasdedup-core/src/default_rules.toml");
+    fx.rules = Rules::from_toml(&rules.replace("ratio = 2000", "ratio = 200000")).unwrap();
+    fx.scan();
+    let game = contents(&fx.db, &fx.root.join("game.chd")).unwrap();
+    assert!(game.complete, "{:?}", game.note);
+    let of = |path: &str| game.members.iter().find(|m| m.path == path);
+    for (track, size) in [
+        ("track 01.iso", 300 * 2048),
+        ("track 02.raw", 300 * 2352),
+        ("track 03.iso", 300 * 2048),
+        ("track 04.raw", 300 * 2352),
+        ("track 05.iso", 300 * 2048),
+    ] {
+        assert_eq!(of(track).unwrap().size, size, "{track}");
+    }
+    let numbers = of("outer part.iso/sub/numbers.txt").unwrap();
+    let mut wanted = String::new();
+    (1..=3000).for_each(|n| wanted.push_str(&format!("{n}\n")));
+    assert_eq!(numbers.size, wanted.len() as u64);
+    fx.write("numbers.txt", wanted.as_bytes());
+    fx.scan();
+    let same = "SELECT COUNT(*) FROM entries e JOIN members m ON m.content_hash = e.content_hash \
+                WHERE e.name = 'numbers.txt'";
+    let found: i64 = fx.db.conn.query_row(same, [], |r| r.get(0)).unwrap();
+    assert!(found > 0);
+}
+
+// M5: a Dreamcast game kept as a CHD and as the track files of a GDI is known to be one game.
+#[test]
+fn a_dreamcast_chd_is_its_gdi_packed() {
+    let mut fx = Fixture::new();
+    for folder in ["chd", "gdi"] {
+        fs::create_dir(fx.root.join(folder)).unwrap();
+    }
+    fx.write("chd/game.chd", &data("gdi.chd"));
+    for track in ["01.bin", "02.raw"] {
+        fx.write(&format!("gdi/track{track}"), &data(&format!("gdi{track}")));
+    }
+    let rules = include_str!("../../nasdedup-core/src/default_rules.toml");
+    fx.rules = Rules::from_toml(&rules.replace("ratio = 2000", "ratio = 200000")).unwrap();
+    fx.scan();
+    // One track is missing.
+    assert_eq!(extracted(&fx.db).unwrap().len(), 0);
+    fx.write("gdi/track03.bin", &data("gdi03.bin"));
+    fx.scan();
+    let found = extracted(&fx.db).unwrap();
+    let game = found.iter().find(|r| r.path.ends_with("game.chd"));
+    let game = game.expect("the CHD was not matched with its tracks");
+    assert_eq!(game.files, 3);
+    assert_eq!(game.method, "every file matched by SHA-256");
+    let place = game.extracted_to.as_ref().unwrap();
+    assert!(place.path.ends_with("/gdi"), "{place:?}");
+}
+
+// M3: archives inside a RAR are unpacked, those behind others in a solid one too.
+#[test]
+fn archives_inside_a_rar_are_opened() {
+    let mut fx = Fixture::new();
+    for name in ["solid4.rar", "solid5.rar"] {
+        fx.write(name, &data(name));
+    }
+    fx.scan();
+    for name in ["solid4.rar", "solid5.rar"] {
+        let rar = fx.listed(name);
+        let want = [
+            "first.tar",
+            "first.tar/hello.txt",
+            "note.txt",
+            "second.tar",
+            "second.tar/sub/numbers.txt",
+        ];
+        assert_eq!(names(&rar), want, "{name}");
+        // A plain file has its checksum in the listing already, and is left packed.
+        assert_eq!(rar["note.txt"], ("file".to_string(), false));
+    }
 }

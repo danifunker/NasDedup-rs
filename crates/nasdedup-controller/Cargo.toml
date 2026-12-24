@@ -20,9 +20,12 @@ sevenz = ["nasdedup-handlers/sevenz"]
 chd = ["nasdedup-handlers/chd"]
 disc = ["nasdedup-handlers/disc"]
 lha = ["nasdedup-handlers/lha"]
+mac = ["nasdedup-handlers/mac"]
 cab = ["nasdedup-handlers/cab"]
 rar = ["nasdedup-handlers/rar"]
 rb-disk = ["nasdedup-handlers/rb-disk"]
+music = ["nasdedup-handlers/music"]
+documents = ["nasdedup-handlers/documents"]
 
 [lints]
 workspace = true

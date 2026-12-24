@@ -39,12 +39,15 @@ pub use failure::{Failure, FailureKind};
 pub use job::{NoNotify, Notify};
 pub use paths::{PathNaming, PathStyle};
 
+pub use nasdedup_core::alike::Place as AlikePlace;
 pub use nasdedup_core::cleanup::{CleanupItem, CleanupList, Obstacle};
 pub use nasdedup_core::compare::{CompareOptions, CompareReport};
+pub use nasdedup_core::documents::{DocumentReport, Draft, FamilyRow};
 pub use nasdedup_core::duplicates::{
     CopyRow, DuplicateItem, DuplicateQuery, DuplicateReport, ExtractedRow, IntentionalRow,
     ItemKind, Place, Role,
 };
+pub use nasdedup_core::junk::{Care, JunkKind, JunkReport, JunkRow};
 pub use nasdedup_core::platform::{local_time, local_time_at, LocalTime, SyncRoot};
 pub use nasdedup_core::query::{
     ContainerRow, Contents, ErrorRow, FlagRow, MemberRow, ScanRow, SpaceItem, SpaceReport, UsageRow,
@@ -54,6 +57,10 @@ pub use nasdedup_core::reference::{
 };
 pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
+pub use nasdedup_core::songs::{
+    Facts as SongFacts, FolderRow as MusicFolderRow, Relation, SongReport, SongRow,
+    Version as SongVersion,
+};
 pub use nasdedup_core::sync::SenderRow;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
 pub use nasdedup_core::whereabouts::{

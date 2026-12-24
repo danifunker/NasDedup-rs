@@ -22,15 +22,23 @@ impl Handler for Disk {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
         const NAMES: &[&str] = &[
             "img", "ima", "dsk", "hda", "hdf", "hds", "hfs", "hfv", "image", "raw", "dd", "vfd",
-            "iso", "bin",
+            "iso", "bin", "vhd", "vmdk", "adf", "po", "hdv", "2mg", "dc42",
         ];
-        let named = crate::by_extension(name, NAMES);
+        // A DMG is known by its end, which is not at hand yet; what is none is a plain image.
+        let dmg = crate::by_extension(name, &["dmg"]) != Confidence::No;
+        if image::is_packed(head) || (dmg && !head.is_empty()) {
+            return Confidence::Yes;
+        }
+        let named = match dmg {
+            true => Confidence::Maybe,
+            false => crate::by_extension(name, NAMES),
+        };
         match image::looks_like(head) {
             image::Mark::Sure => Confidence::Yes,
             // Boot sectors have little to be known by, so the name has to agree.
@@ -40,6 +48,11 @@ impl Handler for Disk {
     }
 
     fn index(&self, src: &mut dyn ReadSeek, _: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
+        let mut src: Box<dyn image::ReadSeek + '_> = match image::unpack(image::borrow(src))? {
+            Ok(disk) => Box::new(disk),
+            Err(plain) => plain,
+        };
+        let src = &mut *src;
         let size = src.seek(SeekFrom::End(0))?;
         let map = image::read_partition_map_in(&mut *image::borrow(src), size)?;
         let several = map.partitions.len() > 1;
@@ -70,8 +83,24 @@ impl Handler for Disk {
     }
 }
 
+/// The files a Mac finds on an optical disc, which has its own file system beside the other.
+pub(crate) fn mac_side(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+    let size = src.seek(SeekFrom::End(0))?;
+    let Ok(map) = image::read_partition_map_in(&mut *image::borrow(src), size) else {
+        return Ok(());
+    };
+    for partition in &map.partitions {
+        if let Opened::Volume(mut volume) = image::open_volume_in(image::borrow(src), partition)? {
+            if matches!(volume.driver(), "hfs" | "hfsplus") {
+                list(&mut volume, "Mac side/", ctx)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn unread(
-    src: &mut dyn ReadSeek,
+    src: &mut dyn image::ReadSeek,
     size: u64,
     partition: &Partition,
     top: &str,

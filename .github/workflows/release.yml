@@ -1,7 +1,7 @@
 name: Release
 
 # Builds and tests every target on every push, from the first commit: the C
-# dependencies (SQLite, liblzma, libzstd, unrar) are the likeliest thing to
+# dependencies (SQLite, liblzma, libzstd) are the likeliest thing to
 # break on one platform. Installers and the release job itself arrive in
 # milestone 8 (docs/PLAN.md); until then this uploads plain binaries.
 on:
@@ -104,12 +104,6 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
 
-      # rusty-backup has hit MSVC build problems before; keep its pinned revision building here.
-      # unrar is C++; a failure here is reported, not fatal, until milestone 3 decides its default.
-      - name: Build with unrar (rar)
-        continue-on-error: true
-        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rar
-
       - name: Package
         shell: bash
         run: |
@@ -155,11 +149,6 @@ jobs:
           cargo build --workspace --locked --release --target aarch64-apple-darwin
           cargo build --workspace --locked --release --target x86_64-apple-darwin
 
-      - name: Build with unrar (rar)
-        continue-on-error: true
-        run: cargo build -p nasdedup-agent --locked --release --target aarch64-apple-darwin --features rar
-
-      # The rar step above rebuilt the binary with an extra feature; rebuild the default set to ship.
       - name: Join into one universal binary
         run: |
           cargo build --workspace --locked --release --target aarch64-apple-darwin
@@ -254,11 +243,6 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --locked --release --target ${{ matrix.target }}
-
-      # unrar is C++, and musl-tools ships no C++ compiler: expected to fail on the musl legs for now.
-      - name: Build with unrar (rar)
-        continue-on-error: true
-        run: cargo build -p nasdedup-agent --locked --release --target ${{ matrix.target }} --features rar
 
       - name: Package
         run: |

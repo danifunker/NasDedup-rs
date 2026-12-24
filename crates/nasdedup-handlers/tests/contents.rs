@@ -601,7 +601,7 @@ fn both_rar_formats_are_listed_and_stored_archives_inside_opened() {
     assert_eq!(paths, want);
     assert_eq!(old.members[0].crc32, Some(crc32fast_of(b"alpha")));
     let note = |i: usize| old.members[i].note.clone().unwrap_or_default();
-    assert!(note(3).contains("compressed inside a RAR"));
+    assert!(note(3).contains("could not be read"), "{}", note(3));
     assert_eq!(note(4), "encrypted");
     assert_eq!(
         old.members[5].crc32, None,

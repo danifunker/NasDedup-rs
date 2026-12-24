@@ -1,5 +1,5 @@
 # Lint against the workspace rust-version, so no fix needs a newer std than CI's floor.
-msrv = "1.85"
+msrv = "1.89"
 
 # The write ban (docs/security.md, "Read-only by construction", layer 2). Denied in
 # nasdedup-core, nasdedup-handlers and nasdedup-controller (see each lib.rs), off

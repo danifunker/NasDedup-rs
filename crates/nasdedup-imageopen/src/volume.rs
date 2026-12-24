@@ -16,9 +16,15 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use anyhow::{anyhow, Result};
 use disk_core::entry::{EntryType, FileEntry};
 use disk_core::filesystem::{Filesystem, FilesystemError};
+use fs_amiga::{affs, pfs3, sfs};
+use fs_apfs::apfs;
+use fs_apple2::prodos;
+use fs_hpfs::hpfs;
 use fs_mac::{hfs, hfsplus, mfs};
 use fs_pc::{exfat, fat, ntfs};
-use fs_unix::ext;
+use fs_squashfs::squashfs;
+use fs_unix::{bfs, btrfs, efs, ext, jfs, minix, reiserfs, ufs};
+use fs_xfs::xfs;
 
 use crate::partition::Partition;
 use crate::source::{ImageSource, ReadSeek};
@@ -48,6 +54,17 @@ const DRIVERS: &[Driver] = &[
         open: |r, off| Ok(Box::new(exfat::ExfatFilesystem::open(r, off)?)),
     },
     Driver {
+        name: "squashfs",
+        probe: |_, _, s| &s[..4] == b"hsqs",
+        open: |r, off| Ok(Box::new(squashfs::SquashfsFilesystem::open(r, off)?)),
+    },
+    // Its boot sector would pass for one of FAT.
+    Driver {
+        name: "hpfs",
+        probe: |mut r, off, _| hpfs::looks_like_hpfs(&mut r, off),
+        open: |r, off| Ok(Box::new(hpfs::HpfsFilesystem::open(r, off)?)),
+    },
+    Driver {
         name: "fat",
         probe: |_, _, s| {
             let bytes_per_sector = u16::from_le_bytes([s[11], s[12]]);
@@ -56,6 +73,16 @@ const DRIVERS: &[Driver] = &[
                 || (!jmp && fat::has_fat_boot_start(s))
         },
         open: |r, off| Ok(Box::new(fat::FatFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "xfs",
+        probe: |_, _, s| &s[..4] == b"XFSB",
+        open: |r, off| Ok(Box::new(xfs::XfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "apfs",
+        probe: |_, _, s| apfs::detect_apfs(s),
+        open: |r, off| Ok(Box::new(apfs::ApfsFilesystem::open(r, off)?)),
     },
     // An HFS volume that only wraps an HFS+ one is opened as that.
     Driver {
@@ -80,6 +107,76 @@ const DRIVERS: &[Driver] = &[
         name: "ext",
         probe: |r, off, _| bytes_at::<2>(r, off + 1024 + 56) == [0x53, 0xEF],
         open: |r, off| Ok(Box::new(ext::ExtFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "prodos",
+        probe: |r, off, _| {
+            let b = bytes_at::<37>(r, off + 1024);
+            b[..2] == [0, 0] && b[4] >> 4 == 15 && b[4] & 15 != 0 && b[35..] == [39, 13]
+        },
+        open: |r, off| Ok(Box::new(prodos::ProDosFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "minix",
+        probe: |r, off, _| minix::detect_magic(&bytes_at::<512>(r, off + 1024)).is_some(),
+        open: |r, off| Ok(Box::new(minix::MinixFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "efs",
+        probe: |r, off, _| {
+            let mark = bytes_at::<4>(r, off + 512 + 28);
+            matches!(u32::from_be_bytes(mark), 0x0007_2959 | 0x0007_295A)
+        },
+        open: |r, off| Ok(Box::new(efs::EfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "bfs",
+        probe: |mut r, off, _| {
+            bfs::BfsFilesystem::<Box<dyn ReadSeek>>::detect(&mut r, off).is_some()
+        },
+        open: |r, off| Ok(Box::new(bfs::BfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "affs",
+        probe: |_, _, s| &s[..3] == b"DOS" && s[3] <= 7,
+        open: |r, off| Ok(Box::new(affs::AffsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "pfs3",
+        probe: |mut r, off, _| pfs3::looks_like_pfs3(&mut r, off),
+        open: |r, off| Ok(Box::new(pfs3::Pfs3Filesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "sfs",
+        probe: |mut r, off, _| sfs::looks_like_sfs(&mut r, off),
+        open: |r, off| Ok(Box::new(sfs::SfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "btrfs",
+        probe: |r, off, _| &bytes_at::<8>(r, off + 0x1_0040) == b"_BHRfS_M",
+        open: |r, off| Ok(Box::new(btrfs::BtrfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "reiserfs",
+        probe: |r, off, _| {
+            let mark = bytes_at::<9>(r, off + 0x1_0000 + 52);
+            mark.starts_with(b"ReIsErFs") || &mark == b"ReIsEr2Fs"
+        },
+        open: |r, off| Ok(Box::new(reiserfs::ReiserFsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "ufs",
+        probe: |r, off, _| {
+            [8192, 65536]
+                .into_iter()
+                .any(|at| ufs::is_ufs_magic(bytes_at::<4>(r, off + at + 1372), at == 8192))
+        },
+        open: |r, off| Ok(Box::new(ufs::UfsFilesystem::open(r, off)?)),
+    },
+    Driver {
+        name: "jfs",
+        probe: |r, off, _| &bytes_at::<4>(r, off + 0x8000) == b"JFS1",
+        open: |r, off| Ok(Box::new(jfs::JfsFilesystem::open(r, off)?)),
     },
 ];
 

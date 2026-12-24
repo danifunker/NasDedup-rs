@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use nasdedup_core::platform;
 use serde::{Deserialize, Serialize};
 
-use super::{counted, left, native, right, text, AppController, AppEffect, Listing, Question};
+use super::{
+    counted, left, native, right, text, AppController, AppEffect, Listing, Page, Question,
+};
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
@@ -83,6 +85,8 @@ pub enum Act {
     Review(String, Group),
     /// Every folder again, not only one.
     AllFolders,
+    /// One of the detailed pages.
+    See(Page),
     CompareFully,
     KeepBoth,
     /// Want one of the things kept twice no more.
@@ -474,6 +478,33 @@ impl AppController {
             one.amount = format_size(bytes);
             lines.push(one.with(Control::Button("Open"), Act::Lists));
         }
+        let (songs, documents, junk) = (&self.data.songs, &self.data.documents, &self.data.junk);
+        let mut look = |title: &str, detail: String, bytes: Option<u64>, page| {
+            let mut one = line(title, detail);
+            one.amount = bytes.map(format_size).unwrap_or_default();
+            lines.push(one.with(Control::Button("Look"), Act::See(page)));
+        };
+        if songs.songs > 0 {
+            let detail = counted(songs.songs, "song");
+            look(
+                "The same song in several versions",
+                detail,
+                Some(songs.extra_bytes),
+                Page::Songs,
+            );
+        }
+        if documents.families > 0 {
+            let detail = format!(
+                "{} in {}",
+                documents.alike,
+                counted(documents.families, "group")
+            );
+            look("Similar documents", detail, None, Page::Documents);
+        }
+        if junk.bytes() > 0 {
+            let detail = "Build output, caches, logs and the like".to_string();
+            look("Potential cleanup", detail, Some(junk.bytes()), Page::Junk);
+        }
         let mut main = match working {
             true => vec![press("Stop", Act::Stop)],
             false => vec![
@@ -831,6 +862,10 @@ impl AppController {
             }
             Act::Settings => self.home.step = Step::Settings,
             Act::Advanced => self.home.advanced = true,
+            Act::See(page) => {
+                self.home.advanced = true;
+                self.page = page;
+            }
             Act::Home => {
                 self.home.advanced = false;
                 self.home.step = match self.home.choices.done {

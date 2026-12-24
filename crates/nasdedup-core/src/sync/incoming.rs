@@ -116,6 +116,7 @@ pub fn take(db: &mut Db, machine: &str, batch: &Batch) -> Result<Done> {
     let (done, changed) = (taker.done, taker.changed);
     if changed {
         crate::siblings::outdated(&tx)?;
+        crate::alike::outdated(&tx)?;
         crate::whereabouts::outdated(&tx)?;
     }
     tx.execute(
@@ -504,6 +505,10 @@ impl Taker<'_> {
         self.conn
             .prepare_cached("DELETE FROM members WHERE container_hash = ?1")?
             .execute(params![hash])?;
+        if l.look.as_ref().is_some_and(|look| !look.is_sound()) {
+            bail!("a look that cannot be");
+        }
+        crate::store::save_look(self.conn, hash, l.look.as_ref())?;
         self.conn.execute(
             "INSERT INTO containers (content_hash, handler_id, handler_version, members,
                  expanded_bytes, complete, note, indexed_scan)
@@ -669,6 +674,11 @@ pub fn purge(db: &mut Db, machine: &str) -> Result<()> {
             break;
         }
     }
+    tx.execute(
+        "DELETE FROM looks WHERE NOT EXISTS (
+             SELECT 1 FROM containers c WHERE c.content_hash = looks.content_hash)",
+        [],
+    )?;
     tx.execute(
         "DELETE FROM content WHERE NOT EXISTS (
              SELECT 1 FROM entries e WHERE e.content_hash = content.sha256)",

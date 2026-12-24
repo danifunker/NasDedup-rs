@@ -26,10 +26,12 @@
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-use crate::handler::{EntryId, EntryMeta, Handler, IndexCtx, ReadSeek, Registry, ScratchFile};
+use crate::handler::{
+    EntryId, EntryMeta, Handler, IndexCtx, Look, ReadSeek, Registry, ScratchFile,
+};
 use crate::hash::{self, SNIFF_LEN};
 use crate::rules::Limits;
 
@@ -92,6 +94,8 @@ pub(crate) struct Listing {
     pub expanded: u64,
     pub complete: bool,
     pub notes: Vec<String>,
+    /// What the file itself is like, for a song or document.
+    pub look: Option<Look>,
 }
 
 /// What came of looking into one file.
@@ -266,12 +270,14 @@ impl Engine<'_> {
         depth: u32,
     ) -> Result<Listing> {
         let mut ctx = Ctx {
+            child: None,
             engine: self,
             depth,
             stored_bytes,
             members: Vec::new(),
             expanded: 0,
             notes: Vec::new(),
+            look: None,
             stopped: false,
             broken: None,
         };
@@ -299,6 +305,7 @@ impl Engine<'_> {
             expanded: ctx.expanded,
             complete,
             notes: ctx.notes,
+            look: ctx.look,
         })
     }
 }
@@ -308,6 +315,7 @@ pub(crate) fn join_notes(notes: &[String]) -> Option<String> {
 }
 
 struct Ctx<'o, 'a> {
+    child: Option<Child<'a>>,
     engine: &'o Engine<'a>,
     depth: u32,
     /// The container's own size, which the ratio limit compares with.
@@ -315,6 +323,7 @@ struct Ctx<'o, 'a> {
     members: Vec<Member>,
     expanded: u64,
     notes: Vec<String>,
+    look: Option<Look>,
     /// A limit was spent or the scan cancelled; the note says which.
     stopped: bool,
     /// The database failed: nothing to do with the container, and the scan must hear of it.
@@ -386,36 +395,28 @@ impl Intake<'_> {
     }
 }
 
-/// Where a source writes a member to. Passes it on in pieces of [`SNIFF_LEN`], the first of
-/// which is what handlers know their files by.
-struct Sink<'c, 'o, 'a> {
-    ctx: &'c mut Ctx<'o, 'a>,
+/// A member that is being handed over. Its bytes are passed on in pieces of [`SNIFF_LEN`], the
+/// first of which is what handlers know their files by.
+struct Child<'a> {
     entry: EntryId,
     intake: Intake<'a>,
     buf: Vec<u8>,
+}
+
+/// Where a source writes a member to.
+struct Sink<'c> {
+    ctx: &'c mut dyn IndexCtx,
     /// Why nothing more is taken.
     stop: Option<anyhow::Error>,
 }
 
-impl Sink<'_, '_, '_> {
-    fn pass_on(&mut self) -> std::io::Result<()> {
-        let taken = self.ctx.take_in(self.entry, &mut self.intake, &self.buf);
-        self.buf.clear();
-        taken.map_err(|e| {
+impl Write for Sink<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.ctx.child_bytes(data).map_err(|e| {
             self.stop = Some(e);
             std::io::Error::other("stopped")
-        })
-    }
-}
-
-impl Write for Sink<'_, '_, '_> {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let n = data.len().min(SNIFF_LEN - self.buf.len());
-        self.buf.extend_from_slice(&data[..n]);
-        if self.buf.len() == SNIFF_LEN {
-            self.pass_on()?;
-        }
-        Ok(n)
+        })?;
+        Ok(data.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -438,7 +439,8 @@ impl<'a> Ctx<'_, 'a> {
         if intake.total == 0 {
             self.members[i].detected_type = hash::sniff(data);
             let path = self.members[i].meta.path.clone();
-            if let Some(handler) = engine.registry.claim(data, &path) {
+            let handler = engine.registry.claim(data, &path);
+            if let Some(handler) = handler.filter(|h| h.holds_files()) {
                 if self.depth + 1 >= engine.limits.depth {
                     self.note_entry(entry, "not opened: nested too deeply");
                 } else if !host.has_scratch() {
@@ -560,7 +562,7 @@ impl IndexCtx for Ctx<'_, '_> {
             return self.stop("stopped: more members than one container may have");
         }
         // Checked now and then: a listing alone can be long, and reads nothing from disk.
-        if self.members.len() % 1024 == 0 && self.engine.host.stopped() {
+        if self.members.len().is_multiple_of(1024) && self.engine.host.stopped() {
             return self.stop("cancelled");
         }
         let mut end = PATH_LIMIT.min(meta.path.len());
@@ -603,20 +605,48 @@ impl IndexCtx for Ctx<'_, '_> {
         entry: EntryId,
         write: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
     ) -> Result<()> {
+        self.child_starts(entry);
         let mut sink = Sink {
             ctx: self,
+            stop: None,
+        };
+        let written = write(&mut sink);
+        match sink.stop.take() {
+            Some(stop) => Err(stop),
+            None => self.child_ends(written.err().as_ref()),
+        }
+    }
+
+    fn child_starts(&mut self, entry: EntryId) {
+        self.child = Some(Child {
             entry,
             intake: Intake::new(),
             buf: Vec::with_capacity(SNIFF_LEN),
-            stop: None,
-        };
-        let written = write(&mut sink).and_then(|()| sink.pass_on());
-        let (stop, intake) = (sink.stop.take(), sink.intake);
-        match (stop, written) {
-            (Some(stop), _) => Err(stop),
-            (None, Err(e)) => self.unread(entry, &e),
-            (None, Ok(())) => self.all_in(entry, intake),
+        });
+    }
+
+    fn child_bytes(&mut self, mut data: &[u8]) -> Result<()> {
+        let mut child = self.child.take().context("no member was started")?;
+        while !data.is_empty() {
+            let (now, rest) = data.split_at(data.len().min(SNIFF_LEN - child.buf.len()));
+            child.buf.extend_from_slice(now);
+            data = rest;
+            if child.buf.len() == SNIFF_LEN {
+                self.take_in(child.entry, &mut child.intake, &child.buf)?;
+                child.buf.clear();
+            }
         }
+        self.child = Some(child);
+        Ok(())
+    }
+
+    fn child_ends(&mut self, failed: Option<&std::io::Error>) -> Result<()> {
+        let mut child = self.child.take().context("no member was started")?;
+        if let Some(e) = failed {
+            return self.unread(child.entry, e);
+        }
+        self.take_in(child.entry, &mut child.intake, &child.buf)?;
+        self.all_in(child.entry, child.intake)
     }
 
     fn cancelled(&self) -> bool {
@@ -629,6 +659,10 @@ impl IndexCtx for Ctx<'_, '_> {
 
     fn skipped(&mut self, bytes: u64) -> Result<()> {
         self.spend(bytes)
+    }
+
+    fn emit_look(&mut self, look: Look) {
+        self.look = Some(look);
     }
 
     fn note_entry(&mut self, entry: EntryId, note: &str) {

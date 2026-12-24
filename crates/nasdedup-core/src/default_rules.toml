@@ -26,6 +26,15 @@ contents = [
     # Discs and disks. A .bin that is no disc is looked at and left alone.
     "**/*.{iso,bin,chd}",
     "**/*.{img,ima,dsk,hda,hdf,hds,hfs,hfv,image,raw,dd,vfd}",
+    "**/*.{adf,po,hdv,2mg,dc42,diskcopy42}",
+    # Virtual machines, and macOS.
+    "**/*.{vhd,vhdx,vmdk,vdi,qcow,qcow2,dmg,sparseimage}",
+    # Not opened but listened to and read, to find the same song or text in other files.
+    "**/*.{mp3,mp2,m4a,m4b,aac,flac,ogg,oga,opus,wav,aif,aiff,caf,wma,ape,wv,mpc,mka}",
+    "**/*.{pdf,doc,docx,docm,dot,dotx,rtf,odt,epub,txt,md,rst,tex,htm,html}",
+    "**/*.{xls,xlsx,xlsm,ods,ppt,pptx,pptm,pps,ppsx,odp}",
+    # Archives of the classic Mac.
+    "**/*.{sit,sitx,sea,cpt,hqx,hcx,macbin}",
 ]
 
 # What opening archives may cost. An archive that passes a limit is listed as far as it got.
@@ -35,7 +44,7 @@ members = 1000000               # entries in one archive
 container_bytes = 274877906944  # decompressed from one archive (256 GiB)
 scan_bytes = 4398046511104      # and in one scan (4 TiB)
 ratio = 2000                    # decompressed bytes per stored byte
-scratch_bytes = 4294967296      # temporary copies of archives inside archives (4 GiB)
+scratch_bytes = 10737418240     # temporary copies of archives inside archives (10 GiB, a DVD)
 memory_bytes = 2147483648       # memory of each process that reads archives (2 GiB)
 
 # Programs that may list what NasDedup cannot open itself. None is run unless it is named

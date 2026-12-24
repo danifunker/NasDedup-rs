@@ -15,8 +15,8 @@
 //!   too, such as a drive that was moved, is told so and leaves it out.
 //! - **Network shares are not sent**: the machine they are on sends its own files, and
 //!   they would look like copies of themselves.
-//! - **What is sent** is names, sizes, dates, owners and checksums, and what is in archives.
-//!   Never the contents of a file.
+//! - **What is sent** is names, sizes, dates, owners and checksums, what is in archives, and of
+//!   songs and documents their tags or title and a fingerprint. Never the contents of a file.
 //! - Copies on two machines are only found where both read them. So the hub answers with the
 //!   sizes ([`wanted`]) of which it knows files elsewhere, and the agent's next comparison
 //!   samples its files of these.
@@ -36,7 +36,7 @@ pub use others::{keep_others, others, others_known, OtherCopy, OtherSize, Others
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// In the hub's combined index: which of the machines is the hub itself.
 pub(crate) const OWN: &str = "own_machine";
@@ -254,6 +254,8 @@ pub struct ListingState {
     pub complete: bool,
     pub note: Option<String>,
     pub members: Vec<MemberState>,
+    /// Of a song or document, which has no members.
+    pub look: Option<crate::handler::Look>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

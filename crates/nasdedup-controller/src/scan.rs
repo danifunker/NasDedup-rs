@@ -6,8 +6,8 @@ use std::sync::Arc;
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
 use nasdedup_core::{
-    platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules, ScanMonitor,
-    ScanOptions, ScanReport, Verify,
+    alike, platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules,
+    ScanMonitor, ScanOptions, ScanReport, Verify,
 };
 
 use crate::job::{Job, JobCtx, Notify};
@@ -155,6 +155,7 @@ pub(crate) fn news(r: &ScanReport) -> bool {
 pub(crate) fn refresh(db: &Path, changed: bool, stopped: &dyn Fn() -> bool) -> Result<(), Failure> {
     let db = Db::open(db)?;
     siblings::refresh(&db, changed, stopped)?;
+    alike::refresh(&db, changed, stopped)?;
     Ok(whereabouts::refresh(&db, changed, stopped)?)
 }
 

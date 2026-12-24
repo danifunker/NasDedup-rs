@@ -6,9 +6,10 @@ use anyhow::Result;
 use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
-    local_time_at, Amount, ContainerRow, Contents, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, FlagRow, Group, ItemKind, Overview, ReferenceQuery, ReferenceReport, Role,
-    ScanRow, SenderRow, SiblingReport, Side, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
+    local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
+    ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport, Overview, ReferenceQuery,
+    ReferenceReport, Relation, Role, ScanRow, SenderRow, SiblingReport, Side, SongReport,
+    SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -83,6 +84,32 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// List the songs that are there in several files, whatever their format,
+    /// quality or tags: files with the same sound, and those that sound the
+    /// same. With --folders, say for each music folder how many of its songs are
+    /// elsewhere too, as good or not. Only music that was read in full counts.
+    Songs {
+        /// Compare each music folder with everything outside it.
+        #[arg(long)]
+        folders: bool,
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
+    /// List documents with much the same text, whatever their format, the newest
+    /// of each group first. They are not copies and are in no other figure.
+    Documents {
+        /// Show at most this many groups.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
+    /// List what may be tidied up, by name: build output, caches, temporary
+    /// files, large logs, old installers and the like. Nothing is removed.
+    Junk {
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
     /// On a hub: list the computers that send their index here, and when they last did.
     Computers,
     /// Sum up where else the files of each computer are: on the hub, twice on one drive, on another
@@ -101,6 +128,11 @@ pub enum ShowCommand {
 }
 
 pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
+    let (folders, limit) = match &cmd {
+        ShowCommand::Songs { folders, limit } => (*folders, *limit),
+        ShowCommand::Documents { limit } | ShowCommand::Junk { limit } => (false, *limit),
+        _ => (false, 0),
+    };
     let action = match cmd {
         ShowCommand::Scans { limit } => ShowAction::Scans { limit },
         ShowCommand::Errors { scan } => ShowAction::Errors { scan },
@@ -117,6 +149,9 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         }
         ShowCommand::Extracted => ShowAction::Extracted,
         ShowCommand::Siblings { limit } => ShowAction::Siblings { limit },
+        ShowCommand::Songs { .. } => ShowAction::Songs,
+        ShowCommand::Documents { .. } => ShowAction::Documents,
+        ShowCommand::Junk { .. } => ShowAction::Junk,
         ShowCommand::Computers => ShowAction::Computers,
         ShowCommand::Whereabouts => ShowAction::Whereabouts,
         ShowCommand::Contents { file: None } => ShowAction::Containers,
@@ -147,6 +182,29 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Reference(r) => print_reference(&r),
         ShowEffect::Extracted(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Extracted(rows) => print_extracted(&rows),
+        ShowEffect::Songs(mut r) => {
+            r.rows.truncate(limit);
+            r.folders.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false if folders => print_music_folders(&r),
+                false => print_songs(&r),
+            }
+        }
+        ShowEffect::Documents(mut r) => {
+            r.rows.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false => print_documents(&r),
+            }
+        }
+        ShowEffect::Junk(mut r) => {
+            r.rows.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false => print_junk(&r),
+            }
+        }
         ShowEffect::Siblings(r) if json => emit_envelope(&r, exit::SUCCESS)?,
         ShowEffect::Siblings(r) => print_siblings(&r),
         ShowEffect::Computers(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
@@ -510,6 +568,87 @@ fn print_extracted(rows: &[ExtractedRow]) {
             format_size(e.unpacked_bytes),
             e.method
         );
+    }
+}
+
+fn print_songs(report: &SongReport) {
+    if report.rows.is_empty() {
+        println!("No song in several versions among the music that was read in full.");
+    }
+    for song in &report.rows {
+        let by = if song.artist.is_empty() { "" } else { " by " };
+        println!("{}{by}{}", song.title, song.artist);
+        for v in &song.versions {
+            let how = match v.relation {
+                Relation::Best => "best",
+                Relation::Copy => "same file",
+                Relation::SameSound => "same sound, other tags",
+                Relation::SameRecording => "sounds the same",
+                Relation::SameTitle => "same title and length",
+            };
+            let (codec, kbps) = (&v.facts.codec, v.facts.kbps);
+            println!(
+                "  {how:<23} {codec:>6} {kbps:>5} kbps  {} [{}]",
+                v.file.path, v.file.volume_id
+            );
+        }
+    }
+    println!(
+        "{} music files, {} songs in several versions, {} in all but the best",
+        report.files,
+        report.songs,
+        format_size(report.extra_bytes)
+    );
+}
+
+fn print_music_folders(report: &SongReport) {
+    println!("  songs  as good  worse  only here  folder (elsewhere means outside it)");
+    for f in &report.folders {
+        println!(
+            "{:>7} {:>8} {:>6} {:>10}  {} [{}]",
+            f.songs, f.covered, f.worse, f.only_here, f.path, f.volume_id
+        );
+    }
+}
+
+fn print_documents(report: &DocumentReport) {
+    if report.rows.is_empty() {
+        println!("No documents much alike among those that were read in full.");
+    }
+    for family in &report.rows {
+        for (i, d) in family.drafts.iter().enumerate() {
+            let how = match (i, d.same_text) {
+                (0, _) => "newest".to_string(),
+                (_, true) => "same text".to_string(),
+                _ => format!("{}%", d.percent),
+            };
+            println!("  {how:<10} {} [{}]", d.file.path, d.file.volume_id);
+        }
+        println!();
+    }
+    println!(
+        "{} documents, {} of them without text; {} in {} groups",
+        report.files, report.without_text, report.alike, report.families
+    );
+}
+
+fn print_junk(report: &JunkReport) {
+    for j in &report.rows {
+        let place = if j.path.is_empty() {
+            "(all over)"
+        } else {
+            &j.path
+        };
+        let size = format_size(j.bytes);
+        println!(
+            "{size:>11}  {:<27} {place} [{}] ({})",
+            j.kind.title(),
+            j.volume_id,
+            j.why
+        );
+    }
+    for (kind, bytes, files) in &report.kinds {
+        println!("{}: {}, {files} files", kind.title(), format_size(*bytes));
     }
 }
 

@@ -26,7 +26,7 @@ impl Handler for Chd {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -43,7 +43,7 @@ impl Handler for Chd {
             bail!("its hunks have a size that makes no sense");
         }
         let mut tracks = Vec::new();
-        let mut disc = false;
+        let (mut disc, mut dreamcast) = (false, false);
         // A disc has at most 99 tracks; a damaged list could lead in a circle.
         let refs: Vec<_> = file.metadata_refs().take(1000).collect();
         for r in refs {
@@ -51,7 +51,10 @@ impl Handler for Chd {
             let meta = r.read(file.inner()).context("reading its metadata")?;
             match &meta.metatag.to_be_bytes() {
                 b"CHT2" | b"CHTR" => tracks.push(Track::parse(&meta.value)?),
-                b"CHGD" | b"CHGT" => bail!("GD-ROM images are not read yet"),
+                b"CHGD" | b"CHGT" => {
+                    dreamcast = true;
+                    tracks.push(Track::parse(&meta.value)?);
+                }
                 b"DVD " => disc = true,
                 _ => {}
             }
@@ -66,6 +69,9 @@ impl Handler for Chd {
             read: usize::MAX,
             file,
         };
+        if dreamcast {
+            return tracks_of_dreamcast(hunks, &tracks, ctx);
+        }
         let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
         let (ending, size) = match (&tracks[..], disc) {
             ([], true) => ("iso", logical),
@@ -87,9 +93,139 @@ impl Handler for Chd {
     }
 }
 
+/// Every track by itself, byte for byte as the files of the GDI it was made from, so that a folder
+/// with those is known to be the same game unpacked.
+///
+/// A Dreamcast disc has two parts. A PC reads the inner one, which has a track or two; the game is
+/// on the outer one, whose tracks count as one file system: its files may lie in the last
+/// track while the list of them is in the first. Then that part is read a second time as one,
+/// with sound as zeros.
+fn tracks_of_dreamcast<F: Read + io::Seek>(
+    mut from: Hunks<F>,
+    tracks: &[Track],
+    ctx: &mut dyn IndexCtx,
+) -> Result<()> {
+    /// Where the outer part begins on every disc.
+    const OUTER: u64 = 45_000;
+    let mut start = 0;
+    let inner = tracks.iter().take_while(|t| {
+        let here = start < OUTER;
+        start += t.frames;
+        here
+    });
+    let (inner, outer) = tracks.split_at(inner.count());
+    for (n, track) in tracks.iter().enumerate() {
+        let ending = match (track.audio, track.sector) {
+            (true, _) => "raw",
+            (_, 2048) => "iso",
+            _ => "bin",
+        };
+        let path = format!("track {:02}.{ending}", n + 1);
+        frames_of(
+            &mut from,
+            std::slice::from_ref(track),
+            false,
+            ("file", path),
+            ctx,
+        )?;
+    }
+    if outer.len() < 2 {
+        return Ok(());
+    }
+    (from.next, from.read) = (0, usize::MAX);
+    let before = inner.iter().map(|t| t.frames.next_multiple_of(PADDING));
+    let before = before.sum::<u64>().saturating_mul(FRAME as u64);
+    let passed = io::copy(&mut (&mut from).take(before), &mut io::sink())?;
+    ctx.skipped(passed)?;
+    // No file of its own: whoever has the tracks has it too.
+    let joined = ("partition", "outer part.iso".into());
+    frames_of(&mut from, outer, true, joined, ctx)
+}
+
+fn frames_of<R: Read>(
+    from: &mut R,
+    tracks: &[Track],
+    joined: bool,
+    (kind, path): (&'static str, String),
+    ctx: &mut dyn IndexCtx,
+) -> Result<()> {
+    let id = ctx.emit_entry(EntryMeta {
+        path,
+        kind,
+        ..EntryMeta::default()
+    })?;
+    let mut frames = Frames {
+        from,
+        tracks,
+        joined,
+        done: 0,
+        frame: vec![0; FRAME],
+        ready: 0..0,
+    };
+    ctx.emit_child_stream(id, &mut frames)
+}
+
+/// Tracks one after the other: all of each sector, or joined only the user data.
+struct Frames<'a, R> {
+    from: &'a mut R,
+    tracks: &'a [Track],
+    /// Every frame counts, so that all are where the disc has them.
+    joined: bool,
+    /// Frames of the first of the tracks that were read.
+    done: u64,
+    frame: Vec<u8>,
+    ready: std::ops::Range<usize>,
+}
+
+impl<R: Read> Read for Frames<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.ready.is_empty() {
+            let Some(track) = self.tracks.first() else {
+                return Ok(0);
+            };
+            if self.done == track.frames.next_multiple_of(PADDING) {
+                (self.tracks, self.done) = (&self.tracks[1..], 0);
+                continue;
+            }
+            self.from.read_exact(&mut self.frame)?;
+            let n = self.done;
+            self.done += 1;
+            let real = n < track.frames.saturating_sub(track.pad);
+            let data = match (track.sector, self.frame[15]) {
+                (2048, _) => 0..2048,
+                (2336, _) => 8..8 + 2048,
+                (_, 2) => 24..24 + 2048,
+                _ => 16..16 + 2048,
+            };
+            self.ready = match (real, track.audio) {
+                (true, false) if !self.joined => 0..track.sector,
+                (true, false) => data,
+                (true, true) if !self.joined => {
+                    for sample in self.frame[..track.sector].chunks_exact_mut(2) {
+                        sample.swap(0, 1);
+                    }
+                    0..track.sector
+                }
+                _ if self.joined && n < track.frames => {
+                    self.frame.fill(0);
+                    0..2048
+                }
+                _ => continue,
+            };
+        }
+        let n = buf.len().min(self.ready.len());
+        let from = self.ready.start;
+        buf[..n].copy_from_slice(&self.frame[from..from + n]);
+        self.ready.start += n;
+        Ok(n)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Track {
     frames: u64,
+    /// Frames at the end that are not on the disc: they fill the way to the next track.
+    pad: u64,
     /// Bytes of each frame that are the sector.
     sector: usize,
     audio: bool,
@@ -107,6 +243,7 @@ impl Track {
         let frames = field("FRAMES").and_then(|f| f.parse().ok());
         Ok(Track {
             frames: frames.context("a track without a length")?,
+            pad: field("PAD").and_then(|p| p.parse().ok()).unwrap_or(0),
             sector: match kind {
                 "MODE1" | "MODE2_FORM1" => 2048,
                 "MODE2" | "MODE2_FORM_MIX" => 2336,
@@ -174,6 +311,7 @@ impl<R: Read> Sectors<R> {
             tracks: tracks.into_iter(),
             track: Track {
                 frames: 0,
+                pad: 0,
                 sector: 0,
                 audio: false,
             },
@@ -232,9 +370,39 @@ mod tests {
     }
 
     #[test]
+    fn a_dreamcasts_outer_part_keeps_every_sector_in_its_place() {
+        let track = |frames, pad, audio| Track {
+            frames,
+            pad,
+            sector: 2352,
+            audio,
+        };
+        // Data with a frame that only fills up, one of sound, data again; four frames each.
+        let raw: Vec<u8> = (0..12).flat_map(|n| [n as u8 + 100; FRAME]).collect();
+        let tracks = [track(3, 1, false), track(1, 0, true), track(1, 0, false)];
+        let read = |joined| {
+            let mut out = Vec::new();
+            let mut frames = Frames {
+                from: &mut &raw[..],
+                tracks: &tracks,
+                joined,
+                done: 0,
+                frame: vec![0; FRAME],
+                ready: 0..0,
+            };
+            frames.read_to_end(&mut out).unwrap();
+            out
+        };
+        let sectors: Vec<u8> = read(true).chunks(2048).map(|s| s[0]).collect();
+        assert_eq!(sectors, [100, 101, 0, 0, 108]);
+        assert_eq!(read(false).len(), 4 * 2352);
+    }
+
+    #[test]
     fn padding_and_subcode_are_left_out_and_sound_is_turned() {
         let track = |frames, sector, audio| Track {
             frames,
+            pad: 0,
             sector,
             audio,
         };

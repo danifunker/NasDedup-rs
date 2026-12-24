@@ -13,6 +13,7 @@
 //! [`AppController::viewer`] is the same app with nothing to press: the web
 //! console, which shows the index and sees none of the disks.
 
+mod alike;
 mod home;
 mod review;
 
@@ -32,11 +33,11 @@ use crate::show::{ShowAction, ShowController, ShowEffect};
 use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
-    CompareOptions, CompareReport, Controller, CopyRow, DuplicateItem, DuplicateQuery,
-    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, Mark, Notify, Overview,
-    PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport,
-    ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SpaceReport, Standing, UsageRow, Verify,
-    VolumeFigures, VolumeState, VolumeStatus,
+    CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
+    DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport,
+    Mark, Notify, Overview, PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport,
+    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SpaceReport,
+    Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -59,13 +60,17 @@ pub enum Page {
     Reference,
     Extracted,
     Siblings,
+    Songs,
+    MusicFolders,
+    Documents,
+    Junk,
     Scans,
     Problems,
 }
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 10] = [
+    pub const ALL: [Page; 14] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -74,6 +79,10 @@ impl Page {
         Page::Reference,
         Page::Extracted,
         Page::Siblings,
+        Page::Songs,
+        Page::MusicFolders,
+        Page::Documents,
+        Page::Junk,
         Page::Scans,
         Page::Problems,
     ];
@@ -88,6 +97,10 @@ impl Page {
             Page::Reference => "On the reference",
             Page::Extracted => "Unpacked archives",
             Page::Siblings => "Nearly the same",
+            Page::Songs => "Same songs",
+            Page::MusicFolders => "Music folders",
+            Page::Documents => "Similar documents",
+            Page::Junk => "Potential cleanup",
             Page::Scans => "Scans",
             Page::Problems => "Problems",
         }
@@ -111,6 +124,18 @@ impl Page {
             Page::Siblings => {
                 "Archives, disk images and folders that hold mostly the same files as another. They are not copies."
             }
+            Page::Songs => {
+                "The same recording in several files, whatever their format, quality or tags. The best comes first."
+            }
+            Page::MusicFolders => {
+                "What each folder's songs are to the rest. With no song \"Only here\" or \"Only worse elsewhere\", nothing would be lost with it."
+            }
+            Page::Documents => {
+                "Drafts and other documents with much the same text, whatever their format. For keeping order: they are not copies."
+            }
+            Page::Junk => {
+                "Build output, caches, logs and the like, by their names. Only a list to look through: nothing here is removed."
+            }
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
         }
@@ -126,6 +151,10 @@ impl Page {
             Page::Reference => "Nothing outside a reference volume is known to be on one.",
             Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
             Page::Siblings => "No archive, disk image or folder is much like another.",
+            Page::Songs => "No song in several versions among the music that was read in full.",
+            Page::MusicFolders => "No music was read in full yet.",
+            Page::Documents => "No documents much alike among those that were read in full.",
+            Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
             Page::Problems => "The scan read everything it visited.",
         }
@@ -336,6 +365,9 @@ struct Data {
     reference: ReferenceReport,
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
+    songs: SongReport,
+    documents: DocumentReport,
+    junk: JunkReport,
     computers: Vec<SenderRow>,
     known: Overview,
     /// The scan whose problems are listed, and the list.
@@ -660,7 +692,8 @@ impl AppController {
                 format_size(sum(|v| v.not_there.bytes))
             );
         }
-        self.last_result.clone()
+        self.alike_status()
+            .unwrap_or_else(|| self.last_result.clone())
     }
 
     fn selected_volume(&self) -> Option<&VolumeStatus> {
@@ -743,6 +776,10 @@ impl AppController {
             | Page::Folders
             | Page::Extracted
             | Page::Siblings
+            | Page::Songs
+            | Page::MusicFolders
+            | Page::Documents
+            | Page::Junk
             | Page::Problems => {}
         }
         out.push(button(Command::Refresh, "Refresh", self.loading == 0));
@@ -817,6 +854,10 @@ impl AppController {
             Page::Reference => self.reference_table(),
             Page::Extracted => self.extracted_table(),
             Page::Siblings => self.siblings_table(),
+            Page::Songs => self.songs_table(),
+            Page::MusicFolders => self.music_folders_table(),
+            Page::Documents => self.documents_table(),
+            Page::Junk => self.junk_table(),
             Page::Scans => self.scans_table(),
             Page::Problems => self.problems_table(),
         };
@@ -1268,6 +1309,9 @@ impl AppController {
         self.ask(ShowAction::Siblings {
             limit: DUPLICATES_SHOWN,
         });
+        self.ask(ShowAction::Songs);
+        self.ask(ShowAction::Documents);
+        self.ask(ShowAction::Junk);
         self.ask_about_copies();
     }
 
@@ -1661,6 +1705,9 @@ impl AppController {
             ShowEffect::Reference(report) => self.data.reference = report,
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
             ShowEffect::Siblings(report) => self.data.siblings = report,
+            ShowEffect::Songs(report) => self.data.songs = report,
+            ShowEffect::Documents(report) => self.data.documents = report,
+            ShowEffect::Junk(report) => self.data.junk = report,
             ShowEffect::Computers(rows) => self.data.computers = rows,
             ShowEffect::Whereabouts(known) => self.data.known = known,
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
@@ -1762,6 +1809,9 @@ impl Controller for AppController {
                 }
                 return match self.page {
                     Page::Scans => self.command(Command::ShowProblems),
+                    Page::Songs | Page::MusicFolders | Page::Documents | Page::Junk => {
+                        self.show_place()
+                    }
                     _ => Vec::new(),
                 };
             }
@@ -2132,6 +2182,10 @@ mod tests {
             (Page::Reference, 0),
             (Page::Extracted, 0),
             (Page::Siblings, 0),
+            (Page::Songs, 0),
+            (Page::MusicFolders, 0),
+            (Page::Documents, 0),
+            (Page::Junk, 0),
             (Page::Problems, 0),
             (Page::Space, 0),
         ] {

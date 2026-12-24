@@ -13,6 +13,9 @@ use anyhow::Result;
 use part_tables::apm::Apm;
 use part_tables::gpt::Gpt;
 use part_tables::mbr::{parse_ebr_chain, Mbr, MbrPartitionEntry};
+use part_tables::rdb::Rdb;
+use part_tables::sgi::SgiVolumeHeader;
+use part_tables::sun::SunDiskLabel;
 
 use crate::source::{ImageSource, ReadSeek};
 use crate::SECTOR;
@@ -25,6 +28,10 @@ pub enum Scheme {
     Gpt,
     /// Apple's partition map, as on every Mac disk before Intel.
     Apm,
+    /// The Amiga's.
+    Rdb,
+    Sgi,
+    Sun,
 }
 
 impl Scheme {
@@ -34,6 +41,9 @@ impl Scheme {
             Scheme::Mbr => "mbr",
             Scheme::Gpt => "gpt",
             Scheme::Apm => "apm",
+            Scheme::Rdb => "rdb",
+            Scheme::Sgi => "sgi",
+            Scheme::Sun => "sun",
         }
     }
 }
@@ -82,6 +92,11 @@ pub fn looks_like(head: &[u8]) -> Mark {
         || is(3, b"NTFS    ")
         || is(3, b"EXFAT   ")
         || (is(0, b"ER") && apple_map(512))
+        || is(0, &[0x0B, 0xE5, 0xA9, 0x41])
+        || is(0, b"XFSB")
+        || is(32, b"NXSB")
+        || is(0, b"hsqs")
+        || (0..16).any(|i| is(i * 512, b"RDSK"))
         || [512, 2048].into_iter().any(apple_map)
     {
         return Mark::Sure;
@@ -90,7 +105,13 @@ pub fn looks_like(head: &[u8]) -> Mark {
     let volume = [b"BD", b"H+", b"HX", &[0xD2, 0xD7]]
         .into_iter()
         .any(|m| is(1024, m));
-    if volume || is(1024 + 56, &[0x53, 0xEF]) || is(510, &[0x55, 0xAA]) {
+    let amiga = is(0, b"DOS") && head.get(3).is_some_and(|b| *b <= 7);
+    if volume || amiga || is(0, b"PFS\x01") || is(0, b"SFS\0") || is(508, &[0xDA, 0xBE]) {
+        return Mark::Weak;
+    }
+    let unix =
+        is(0x8000, b"JFS1") || is(9564, &[0x54, 0x19, 1, 0]) || is(9564, &[0, 1, 0x19, 0x54]);
+    if unix || is(1024 + 56, &[0x53, 0xEF]) || is(510, &[0x55, 0xAA]) {
         return Mark::Weak;
     }
     // A floppy made on another system may lack even the 55 AA.
@@ -115,6 +136,55 @@ fn bare(len: u64) -> PartitionMap {
     }
 }
 
+/// The tables of the Amiga, and of workstations by Silicon Graphics and Sun.
+fn other(mut reader: &mut dyn ReadSeek, sector0: &[u8; 512], len: u64) -> Option<PartitionMap> {
+    let part = |i: usize, offset: u64, size: u64, type_name: String| Partition {
+        index: i as u32,
+        offset,
+        size,
+        type_name,
+        mbr_type: None,
+    };
+    let (scheme, mut partitions): (_, Vec<_>) = if sector0.starts_with(&[0x0B, 0xE5, 0xA9, 0x41]) {
+        let table = SgiVolumeHeader::parse(sector0).ok()?;
+        let parts = table.partitions.iter().enumerate();
+        let parts = parts.filter(|(_, p)| !p.is_empty());
+        // The header itself, and the whole disk, are entries too.
+        let parts = parts.filter(|(_, p)| p.first > 0);
+        let of = |(i, p): (usize, &part_tables::sgi::SgiPartitionEntry)| {
+            let (at, size) = (p.first as u64 * SECTOR, p.blocks as u64 * SECTOR);
+            part(i, at, size, "SGI".into())
+        };
+        (Scheme::Sgi, parts.map(of).collect())
+    } else if SunDiskLabel::detect(sector0) {
+        let table = SunDiskLabel::parse(sector0).ok()?;
+        let parts = table.slices.iter().enumerate();
+        // The third is by custom the whole disk.
+        let parts = parts.filter(|(i, s)| *i != 2 && s.num_sectors > 0);
+        let of = |(i, s): (usize, &part_tables::sun::SunSlice)| {
+            let (at, size) = (s.start_sector * SECTOR, s.num_sectors as u64 * SECTOR);
+            part(i, at, size, "Sun".into())
+        };
+        (Scheme::Sun, parts.map(of).collect())
+    } else {
+        // It may begin in any of the first sixteen sectors.
+        let mut head = vec![0; (16 * SECTOR).min(len) as usize];
+        reader.seek(SeekFrom::Start(0)).ok()?;
+        reader.read_exact(&mut head).ok()?;
+        if !head.chunks(512).any(|s| s.starts_with(b"RDSK")) {
+            return None;
+        }
+        let table = Rdb::parse(&mut reader).ok()?;
+        let parts = table.partitions.iter().enumerate();
+        let of = |(i, p): (usize, &part_tables::rdb::RdbPartition)| {
+            part(i, p.start_byte_offset(), p.size_bytes(), p.drv_name.clone())
+        };
+        (Scheme::Rdb, parts.map(of).collect())
+    };
+    partitions.retain(|p| p.offset < len && p.size > 0);
+    (!partitions.is_empty()).then_some(PartitionMap { scheme, partitions })
+}
+
 /// Read the partition table of an image. Never fails on a table it does not
 /// recognise: that is a bare volume.
 pub fn read_partition_map(src: &dyn ImageSource) -> Result<PartitionMap> {
@@ -131,6 +201,10 @@ pub fn read_partition_map_in(mut reader: &mut dyn ReadSeek, len: u64) -> Result<
     reader.read_exact(&mut sector0)?;
 
     if let Some(map) = apple(&mut reader, &sector0, len) {
+        return Ok(map);
+    }
+
+    if let Some(map) = other(&mut reader, &sector0, len) {
         return Ok(map);
     }
 

@@ -16,12 +16,14 @@
 //!
 //! # What it covers today
 //!
-//! - Sources: a raw image file, bytes in memory, or a reader that is lent. Container
-//!   formats (VHD, VMDK, QCOW2, DMG) are not decoded yet; CHD and compressed raw images
-//!   are archives with the image inside, to `nasdedup-handlers`.
-//! - Partition schemes: MBR (with logical partitions), GPT, Apple's map, and a bare volume.
-//!   512-byte sectors are assumed.
-//! - Filesystems: FAT12/16/32, exFAT, NTFS, HFS, HFS+, MFS, ext2/3/4. Anything else comes back as
+//! - Sources: a raw image file, bytes in memory, or a reader that is lent; and what virtual
+//!   machines and Macs pack disks in (`packed.rs`): VHD, VHDX, VMDK, VDI, QCOW2, DMG, sparse
+//!   images, 2IMG and DiskCopy 4.2. CHD and compressed raw images are archives with the image
+//!   inside, to `nasdedup-handlers`.
+//! - Partition schemes: MBR (with logical partitions), GPT, Apple's map, the Amiga's, SGI's and
+//!   Sun's, and a bare volume. 512-byte sectors are assumed.
+//! - Archives of the classic Mac (`mac.rs`), whose unpackers are rusty-backup's too.
+//! - Filesystems: the table in `volume.rs`. Anything else comes back as
 //!   [`Opened::Unparsed`], which is what the brief asks for: such a partition is
 //!   stored with its raw hash and never called a duplicate on file contents.
 //!
@@ -32,10 +34,14 @@
 //!
 //! Everything here reads. No source is ever opened for writing.
 
+mod mac;
+mod packed;
 mod partition;
 mod source;
 mod volume;
 
+pub use mac::{is_mac_archive, is_macbinary, macbinary, MacArchive, MacBinary, MacFile};
+pub use packed::{is_packed, unpack, Disk};
 pub use partition::{
     looks_like, read_partition_map, read_partition_map_in, Mark, Partition, PartitionMap, Scheme,
 };

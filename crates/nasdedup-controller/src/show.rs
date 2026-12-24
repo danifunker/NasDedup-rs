@@ -4,15 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nasdedup_core::{
-    db, duplicates, query, reference, siblings, sync, volumes, whereabouts, Db, Rules,
+    db, documents, duplicates, junk, query, reference, siblings, songs, sync, volumes, whereabouts,
+    Db, Rules,
 };
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
-    ContainerRow, Contents, Controller, DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow,
-    Failure, FailureKind, FlagRow, Overview, ReferenceQuery, ReferenceReport, ScanRow, SenderRow,
-    SiblingReport, SpaceReport, UsageRow, VolumeStatus,
+    ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
+    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, Overview, ReferenceQuery,
+    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongReport, SpaceReport, UsageRow,
+    VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,12 @@ pub enum ShowAction {
     Siblings {
         limit: usize,
     },
+    /// Songs that are there in several versions, and what each music folder has of its own.
+    Songs,
+    /// Documents with much the same text.
+    Documents,
+    /// What may be tidied up.
+    Junk,
     /// The computers that send their index here.
     Computers,
     /// Where else the files of each computer are.
@@ -74,6 +82,9 @@ pub enum ShowEffect {
     Reference(ReferenceReport),
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
+    Songs(SongReport),
+    Documents(DocumentReport),
+    Junk(JunkReport),
     Computers(Vec<SenderRow>),
     Whereabouts(Overview),
     Containers(Vec<ContainerRow>),
@@ -183,6 +194,11 @@ impl Controller for ShowController {
             ShowAction::Siblings { limit } => {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
+            ShowAction::Songs => self.query(|db| Ok(ShowEffect::Songs(songs::songs(db)?))),
+            ShowAction::Documents => {
+                self.query(|db| Ok(ShowEffect::Documents(documents::documents(db)?)));
+            }
+            ShowAction::Junk => self.query(|db| Ok(ShowEffect::Junk(junk::junk(db)?))),
             ShowAction::Computers => {
                 self.query(|db| Ok(ShowEffect::Computers(sync::senders(db)?)));
             }

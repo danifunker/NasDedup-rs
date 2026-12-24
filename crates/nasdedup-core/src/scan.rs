@@ -1287,7 +1287,11 @@ impl Walker<'_> {
 
     fn count_opened(&mut self, slashed: &str, opened: Opened) {
         match opened {
-            Opened::Known | Opened::Unclaimed | Opened::Cancelled | Opened::NoHelper => {}
+            Opened::Known
+            | Opened::Unclaimed
+            | Opened::Looked
+            | Opened::Cancelled
+            | Opened::NoHelper => {}
             Opened::Listed { members, complete } => {
                 self.counts.containers += 1;
                 self.counts.members += members;

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 /// A seekable source. Handlers that can stream should only read forward.
 pub trait ReadSeek: Read + Seek {}
@@ -50,6 +51,58 @@ pub struct EntryMeta {
     pub crc32: Option<u32>,
 }
 
+/// What a file is that holds no others but can be compared with its like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LookKind {
+    Music,
+    Document,
+}
+
+impl LookKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LookKind::Music => "music",
+            LookKind::Document => "document",
+        }
+    }
+}
+
+/// What is known of a song or document beyond its bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    pub kind: LookKind,
+    /// JSON: [`crate::songs::Facts`] or [`crate::documents::Facts`].
+    pub facts: String,
+    /// What it is recognised by; empty when it could not be made.
+    pub print: Vec<u32>,
+}
+
+impl Look {
+    /// Whether it can be what a handler made. One in a helper may have been fooled.
+    pub(crate) fn is_sound(&self) -> bool {
+        let facts = match self.kind {
+            LookKind::Music => serde_json::from_str::<crate::songs::Facts>(&self.facts).is_ok(),
+            LookKind::Document => {
+                serde_json::from_str::<crate::documents::Facts>(&self.facts).is_ok()
+            }
+        };
+        facts && self.facts.len() <= 16 << 10 && self.print.len() <= 4096
+    }
+
+    pub(crate) fn print_bytes(&self) -> Vec<u8> {
+        self.print.iter().flat_map(|n| n.to_le_bytes()).collect()
+    }
+}
+
+/// Numbers of 32 bits, lowest byte first.
+pub(crate) fn print_from(bytes: &[u8]) -> Vec<u32> {
+    let numbers = bytes.chunks_exact(4);
+    numbers
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
 /// The ID the context gives an emitted entry, used to hand over its bytes or a note.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EntryId(pub usize);
@@ -71,6 +124,11 @@ pub trait IndexCtx {
         entry: EntryId,
         write: &mut dyn FnMut(&mut dyn Write) -> std::io::Result<()>,
     ) -> Result<()>;
+    /// The same in pieces, for a source that writes many members in one go: start one, hand over
+    /// its bytes, end it, with what went wrong if something did. One at a time.
+    fn child_starts(&mut self, entry: EntryId);
+    fn child_bytes(&mut self, data: &[u8]) -> Result<()>;
+    fn child_ends(&mut self, failed: Option<&std::io::Error>) -> Result<()>;
     /// Whether the scan was cancelled; for a handler that waits on something else.
     fn cancelled(&self) -> bool;
     /// A temporary copy of the container under a path of its own, for a program or library that
@@ -78,6 +136,8 @@ pub trait IndexCtx {
     fn scratch_copy(&mut self, src: &mut dyn ReadSeek, name: &str) -> Result<ScratchFile>;
     /// Count bytes that were decompressed only to get past them.
     fn skipped(&mut self, bytes: u64) -> Result<()>;
+    /// What the file itself is like, for a handler that holds no files.
+    fn emit_look(&mut self, look: Look);
     /// A warning about one member.
     fn note_entry(&mut self, entry: EntryId, note: &str);
     /// A warning about the container itself.
@@ -116,6 +176,11 @@ pub trait Handler: Send + Sync {
     /// Whether it hands the file to an outside program, and so cannot run in the confined helper.
     fn runs_outside(&self) -> bool {
         false
+    }
+    /// False for one that says what a file is like and lists no members. A member of an archive
+    /// is not unpacked for it.
+    fn holds_files(&self) -> bool {
+        true
     }
     /// Whether `index` only reads forward, apart from going back over the first 64 KiB before it
     /// has read further. It is then fed from the read that hashes the file, and any other seek fails.
@@ -169,7 +234,14 @@ impl Registry {
 
     /// Whether a name looks like something a handler opens.
     pub fn may_open(&self, name: &str) -> bool {
-        self.0.iter().any(|h| h.sniff(&[], name) != Confidence::No)
+        let mut all = self.0.iter().filter(|h| h.holds_files());
+        all.any(|h| h.sniff(&[], name) != Confidence::No)
+    }
+
+    /// Whether the handler of this ID lists members. One this build does not have does.
+    pub(crate) fn holds_files(&self, id: &str) -> bool {
+        let handler = self.0.iter().find(|h| h.id() == id);
+        handler.is_none_or(|h| h.holds_files())
     }
 
     pub fn version_of(&self, id: &str) -> Option<u32> {

@@ -49,6 +49,8 @@ pub(crate) enum Opened {
         members: u64,
         complete: bool,
     },
+    /// A song or document, which has no members.
+    Looked,
     /// The file itself could not be read.
     Unreadable(String),
     /// There is no helper to read it in; `Helpers::trouble` says why.
@@ -142,6 +144,7 @@ impl Opener<'_> {
                     expanded: 0,
                     complete: true,
                     notes: Vec::new(),
+                    look: None,
                 };
                 (nothing, false)
             }
@@ -156,13 +159,20 @@ impl Opener<'_> {
         }
         self.save(&c.hash, &listing)?;
         Ok(if claimed {
-            Opened::Listed {
-                members: listing.members.len() as u64,
-                complete: listing.complete,
-            }
+            self.outcome(&listing)
         } else {
             Opened::Unclaimed
         })
+    }
+
+    fn outcome(&self, listing: &Listing) -> Opened {
+        if !self.registry.holds_files(&listing.handler_id) {
+            return Opened::Looked;
+        }
+        Opened::Listed {
+            members: listing.members.len() as u64,
+            complete: listing.complete,
+        }
     }
 
     /// Look into a file inside this process.
@@ -236,11 +246,7 @@ impl Opener<'_> {
             return Ok((hashed, Some(Opened::Known)));
         }
         self.save(&h.sha256, &listing)?;
-        let opened = Opened::Listed {
-            members: listing.members.len() as u64,
-            complete: listing.complete,
-        };
-        Ok((hashed, Some(opened)))
+        Ok((hashed, Some(self.outcome(&listing))))
     }
 
     fn look_into(&self, helper: Option<Helper>, input: Input<'_>) -> Result<Found> {
@@ -306,6 +312,7 @@ impl Opener<'_> {
             "DELETE FROM members WHERE container_hash = ?1",
             params![hash],
         )?;
+        crate::store::save_look(&tx, hash, l.look.as_ref())?;
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO members (container_hash, path, kind, size, mtime_ns, crc32,

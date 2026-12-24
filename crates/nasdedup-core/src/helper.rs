@@ -34,7 +34,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::contents::{Engine, Found, Hash, Host, Input, Listing, Member, Spool};
-use crate::handler::{EntryMeta, ReadSeek, Registry, ScratchFile};
+use crate::handler::{EntryMeta, Look, ReadSeek, Registry, ScratchFile};
 use crate::opener::Opener;
 use crate::platform::{self, confine};
 use crate::rules::Limits;
@@ -122,6 +122,7 @@ enum Say {
         expanded: u64,
         complete: bool,
         notes: Vec<String>,
+        look: Option<Look>,
     },
     Nothing,
     Unreadable(String),
@@ -376,6 +377,7 @@ impl Helpers {
                     expanded: talk.spent,
                     complete: false,
                     notes: vec![why],
+                    look: None,
                 }))
             }
         }
@@ -515,7 +517,11 @@ impl Conversation<'_, '_> {
                 expanded,
                 complete,
                 notes,
+                look,
             } => {
+                if look.as_ref().is_some_and(|l| !l.is_sound()) {
+                    return Ok(Err(anyhow::anyhow!("a look that cannot be")));
+                }
                 let version = match known(&handler) {
                     Ok(version) => version,
                     Err(e) => return Ok(Err(e)),
@@ -527,6 +533,7 @@ impl Conversation<'_, '_> {
                     expanded,
                     complete,
                     notes,
+                    look,
                 };
                 match of {
                     None => Next::End(Found::Listing(listing)),
@@ -729,6 +736,7 @@ impl Remote {
             expanded: listing.expanded,
             complete: listing.complete,
             notes: listing.notes,
+            look: listing.look,
         });
     }
 }

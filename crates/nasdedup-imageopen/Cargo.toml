@@ -17,7 +17,19 @@ workspace = true
 anyhow.workspace = true
 disk-core = { workspace = true, features = ["fs"] }
 part-tables.workspace = true
+arc-mac.workspace = true
 fs-pc.workspace = true
 fs-mac.workspace = true
 fs-unix.workspace = true
+fs-amiga.workspace = true
+fs-apfs.workspace = true
+fs-apple2.workspace = true
+fs-hpfs.workspace = true
+fs-squashfs.workspace = true
+fs-xfs.workspace = true
+# Pure Rust: what the pieces of virtual disks and DMGs are packed with.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+lzfse_rust = "0.2"
+lzma-rs = "0.3"
 

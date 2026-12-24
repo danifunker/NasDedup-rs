@@ -119,7 +119,7 @@ impl Default for Limits {
             scan_bytes: 4 << 40,
             // Deflate cannot pass 1032 to 1, so a blank disk image in a ZIP is still honest.
             ratio: 2000,
-            scratch_bytes: 4 << 30,
+            scratch_bytes: 10 << 30,
             memory_bytes: 2 << 30,
         }
     }
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(r.limits(), Limits::default());
         assert_eq!(r.level_for_file("/volume1/Software/a.ZIP", 2), 3);
         assert_eq!(r.level_for_file("/volume1/Software/a.tar.gz", 2), 3);
-        assert_eq!(r.level_for_file("/volume1/Software/a.txt", 2), 2);
+        assert_eq!(r.level_for_file("/volume1/Software/a.dat", 2), 2);
         assert_eq!(r.level_for_file("/src/target/a.zip", 1), 1);
     }
 

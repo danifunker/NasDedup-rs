@@ -38,7 +38,6 @@ cargo clippy --workspace --all-targets -- -D warnings   # Lint, warnings denied
 python scripts/sample-nas.py         # Run the hub on a small made-up NAS and check what it finds (--full reads everything)
 python scripts/nas-test-set.py       # Download and build NASTest/, about 1 GB of real files in every format (needs ffmpeg, rb-cli, chdman)
 bash scripts/check-boundaries.sh     # Layer rules: shell -> controller -> core
-cargo build -p nasdedup-agent --features rar         # Also build unrar (C++)
 cargo run -p nasdedup-agent --example generate_cli_docs   # Regenerate docs/cli-reference.md
 ```
 
@@ -54,7 +53,6 @@ The rusty-backup crates are a pinned git revision in the root `Cargo.toml`. To b
 ### CI/CD Pipeline
 - GitHub Actions workflow: `.github/workflows/release.yml`. Every target builds and tests on every push, from the first commit, because the C dependencies are the likeliest thing to break on one platform.
 - Windows: `x86_64`, `i686` and `aarch64` `-pc-windows-msvc`. macOS: `aarch64` and `x86_64`, joined into one universal binary with `lipo`. Linux: `x86_64` and `aarch64`, gnu and musl. Hub: a `linux/amd64` Docker image, run with `docker/compose.yml` and, on main, published as `ghcr.io/danifunker/nasdedup-hub`.
-- Each leg also builds `--features rar` (allowed to fail, reported).
 - A push that touches only `docs/` or `.md` files runs nothing.
 - Runners are pinned (`ubuntu-24.04`, never `ubuntu-latest`), as in rusty-backup: the label decides the glibc floor of the gnu binaries.
 - Installers (`.pkg`, `.deb`, `.rpm`, MSI) and the release job arrive in milestone 8; the `cargo-deb` / `cargo-generate-rpm` metadata is already in `crates/nasdedup-agent/Cargo.toml`.
@@ -79,6 +77,8 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `duplicates.rs` - the duplicate and unpacked-archive reports; its module header says how things are counted. `reference.rs` - what the reference set has already. Both stand on `tree.rs` (folders, disks, marks).
   - `siblings/` - archives, disks and folders that hold mostly what another does. Never counted as copies; `refresh` works them out after a scan and keeps them in `results`.
   - `sync/` - one machine's index in another's: what an agent sends (`outgoing.rs`) and how the hub stores it (`incoming.rs`). The module header is the reference; there is no network in it.
+  - `alike.rs` - works out, after a scan, songs (`songs.rs`), documents (`documents.rs`) and what may be tidied up (`junk.rs`), each a list of its own that is never counted as copies. Handler IDs `music` and `document` are left out wherever archives are listed.
+  - `lend.rs` - hands a borrowed reader to crates that want an owned one.
   - `whereabouts.rs` - where else the files of each computer are, one group per file; what the home screens show. Worked out after a scan and kept in `results`; the hub sends each computer its own part.
   - `cleanup.rs` - lists of files the user wants to be rid of, and which copy stays for each. Touches no file; `nasdedup_controller::script` makes a script of a list that the user runs.
   - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one.
@@ -91,7 +91,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
 - **`nasdedup-link`** - the encrypted connection between an agent and its hub (Noise), pairing and keys. Knows nothing of files or databases.
 - **`nasdedup-controller`** - one controller per task (`scan`, `show`, `volumes`), and `app`, the desktop app's pages and commands over all three: actions in, effects out, slow work in a `job::Job`. `app/review.rs` has the list of files behind each line of it (a shell asks for one row at a time), and `files.rs` the jobs for it. `app/home.rs` has the setup and the home screen as a `Screen` any shell can draw; the detailed pages are behind Advanced. No clap, no toolkit, no printing.
   `service.rs` runs scans on a schedule (`nasdedup service`, and `nasdedup-hub serve`, which is what `docker/compose.yml` runs) and `report.rs` writes what it found. Whatever fills a database takes `db::WorkLock` first, so only one scan or comparison runs into it.
-- **`nasdedup-handlers`** - built-in handlers, each behind a cargo feature. Today: ZIP, tar (plain or compressed), single compressed files, 7z, RAR (listing only), LHA, CAB, CHD, ISO 9660 and raw disc sectors, and disk images through `nasdedup-imageopen` (`rb-disk`), then `external.rs` for programs the rules name, over the stream codecs (`gzip`, `bzip2`, `xz`, `zstd`), plus the opt-in `rar` feature (only proves unrar builds) and `rb-disk`, which pulls in `nasdedup-imageopen`.
+- **`nasdedup-handlers`** - built-in handlers, each behind a cargo feature. Today: ZIP, tar (plain or compressed), single compressed files, 7z, RAR (listed by our own reader, unpacked by `rars`), LHA, CAB, StuffIt / Compact Pro / BinHex / MacBinary, CHD, discs (ISO 9660, UDF, raw sectors), and disk images and Mac archives through `nasdedup-imageopen`, then `external.rs` for programs the rules name, over the stream codecs (`gzip`, `bzip2`, `xz`, `zstd`). `media_music.rs` and `document.rs` open no files: their `holds_files()` is false, and they give a `Look` (facts and a fingerprint) that `songs.rs` and `documents.rs` in core compare. A new file ending also has to be in `contents` in `default_rules.toml`, or the handler never sees it.
 - **`nasdedup-imageopen`** - open a disk image, list its partitions, open a filesystem, walk its files. A **private stand-in** (`publish = false`) for routing that today lives in rusty-backup's application; it is replaced when rusty-backup has a crate for it. It is the only crate allowed to name a rusty-backup type, and none may appear in its public API. `volume.rs` holds the driver table; adding a filesystem is one row, in rusty-backup's probe order. See [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md).
 - **`nasdedup-agent`** - the `nasdedup` binary: CLI now, launchd / systemd / Windows service later. `src/cli/` mirrors `rb-cli`: `mod.rs` (the `Cli` and `Command` enums), `verbs/` (one module per verb), `output.rs` (the JSON envelope), `exit.rs` (the exit-code table), `logging.rs` (global flags).
 - **`nasdedup-win32`** - the native Windows app (`nasdedup-app.exe`): a view over `nasdedup_controller::app`, using the `windows` crate. A stub elsewhere. It decides nothing: a label, key, column or enabled state belongs in `app.rs`, so the macOS (AppKit) and Linux (GTK 4) apps get it too. `NASDEDUP_THEME=dark` or `light` overrides the system's.

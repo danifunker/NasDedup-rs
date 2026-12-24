@@ -11,16 +11,21 @@
 #![cfg_attr(not(test), deny(clippy::disallowed_methods))]
 #![deny(unsafe_code)]
 
+pub mod alike;
 pub mod cleanup;
 pub mod compare;
 mod contents;
 pub mod db;
+pub mod documents;
 pub mod duplicates;
 pub mod error;
 mod flags;
 pub mod handler;
 pub mod hash;
 pub mod helper;
+pub mod junk;
+#[allow(unsafe_code)]
+pub mod lend;
 mod opener;
 #[allow(unsafe_code)]
 pub mod platform;
@@ -29,6 +34,7 @@ pub mod reference;
 pub mod rules;
 pub mod scan;
 pub mod siblings;
+pub mod songs;
 pub mod space;
 mod store;
 pub mod sync;

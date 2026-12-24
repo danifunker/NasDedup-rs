@@ -39,7 +39,7 @@ impl Locale for Plain {
         let digits = n.to_string();
         let mut out = String::new();
         for (i, d) in digits.chars().enumerate() {
-            if i > 0 && (digits.len() - i) % 3 == 0 {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
                 out.push(',');
             }
             out.push(d);
@@ -63,6 +63,10 @@ pub fn name(page: Page) -> &'static str {
         Page::Reference => "reference",
         Page::Extracted => "unpacked",
         Page::Siblings => "siblings",
+        Page::Songs => "songs",
+        Page::MusicFolders => "music-folders",
+        Page::Documents => "documents",
+        Page::Junk => "cleanup",
         Page::Scans => "scans",
         Page::Problems => "problems",
     }

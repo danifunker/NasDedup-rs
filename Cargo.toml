@@ -7,7 +7,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "AGPL-3.0"
 authors = ["Dani <dani@funkervogt.com>"]
 
@@ -44,11 +44,21 @@ disk-core = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98
 part-tables = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
 fs-pc = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
 fs-mac = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["hfs", "hfsplus", "mfs", "forks"] }
-fs-unix = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["ext"] }
+fs-unix = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["bfs", "btrfs", "efs", "ext", "jfs", "minix", "reiserfs", "ufs"] }
+fs-apfs = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-amiga = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-apple2 = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572", default-features = false, features = ["prodos"] }
+fs-hpfs = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-squashfs = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+fs-xfs = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
+# MIT and LGPL-2.1-or-later.
+arc-mac = { git = "https://github.com/danifunker/rusty-backup", rev = "ddd6c98f698eda8be144c36b587bf14656c09572" }
 
 # The write ban's list is in clippy.toml; the crates that touch scanned files deny it in lib.rs.
 [workspace.lints.clippy]
 disallowed_methods = "allow"
+# Newer than the oldest compiler that has it by one version only, and no clearer.
+chunks_exact_to_as_chunks = "allow"
 
 # Line tables only, as in rusty-backup: full debuginfo makes test links slow and large.
 [profile.dev]

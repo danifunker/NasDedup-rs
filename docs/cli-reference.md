@@ -172,6 +172,31 @@ List the archives, disk images and folders that hold mostly the same files as an
 | --- | --- |
 | `--limit <N>` | Show at most this many, up to 1000 |
 
+### `nasdedup show songs`
+
+List the songs that are there in several files, whatever their format, quality or tags: files with the same sound, and those that sound the same. With --folders, say for each music folder how many of its songs are elsewhere too, as good or not. Only music that was read in full counts
+
+| Argument | Description |
+| --- | --- |
+| `--folders` | Compare each music folder with everything outside it |
+| `--limit <N>` | Show at most this many |
+
+### `nasdedup show documents`
+
+List documents with much the same text, whatever their format, the newest of each group first. They are not copies and are in no other figure
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many groups |
+
+### `nasdedup show junk`
+
+List what may be tidied up, by name: build output, caches, temporary files, large logs, old installers and the like. Nothing is removed
+
+| Argument | Description |
+| --- | --- |
+| `--limit <N>` | Show at most this many |
+
 ### `nasdedup show computers`
 
 On a hub: list the computers that send their index here, and when they last did

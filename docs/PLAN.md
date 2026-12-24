@@ -63,8 +63,6 @@ Built and tested by `.github/workflows/release.yml` on every push.
 | Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
 | NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate`, and `docker/compose.yml` on a made-up volume | `ghcr.io/danifunker/nasdedup-hub`, from main |
 
-Every leg also builds `--features rar` (may fail; the result is the data).
-
 ---
 
 ## Milestone 1 - scanner, delta scans, CI on every target (done)
@@ -129,7 +127,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 **Milestone checks**
 
 - [x] Handlers: ZIP, 7z, tar with gz / bz2 / xz / zst, and single compressed files. *(Listings of 4 real ZIPs and 200 real tarballs, over 14,000 files, equal Python's own readers)*
-- [x] Handlers: LHA, CAB, and RAR in both formats. *(RAR is listed by a reader of our own, in Rust, so it needs no C++ and no feature; the `rar` feature still only proves that unrar builds. On 38 RAR, 7 LHA and 18 CAB files from real use, names, sizes and CRC32 equal 7-Zip's wherever 7-Zip could read the file, but for the accented names in two LHA files that do not say which code page they use: we spell those letters `%xx`, 7-Zip guesses, wrongly)*
+- [x] Handlers: LHA, CAB, and RAR in both formats. *(RAR is listed by a reader of our own and unpacked by the `rars` crate, both in Rust. Every file it unpacked from 21 archives made with WinRAR, of all methods and solid ones, had UnRAR's hash. On 38 RAR, 7 LHA and 18 CAB files from real use, names, sizes and CRC32 equal 7-Zip's wherever 7-Zip could read the file, but for the accented names in two LHA files that do not say which code page they use: we spell those letters `%xx`, 7-Zip guesses, wrongly)*
 - [x] `containers` table; member entries keyed by the container's content hash, not by path. *(Migration 4; members have a table of their own, since they belong to content and `entries` to paths)*
 - [x] Recursion (a ZIP inside a tar) with a chain of parents; each container records handler ID and version, and bumping a version re-indexes only that handler's containers. *(`contents::archives_inside_archives_are_listed_with_their_parents`, `a_new_handler_version_reindexes_only_its_own`)*
 - [x] Limits: nesting depth 8, expanded bytes per container and per scan, compression-ratio cap, members per container, scratch budget; all in the rules file. An archive bomb test. *(`contents::a_bomb_is_stopped_and_noted`, `each_other_limit_stops_what_it_should`; the per-scan limit has no test of its own)*
@@ -148,13 +146,13 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 **Milestone checks**
 
 - [x] The rusty-backup decision is made: the routing is ported into the private `nasdedup-imageopen` crate, to be replaced by rusty-backup's own crate later ([rusty-backup-dependency.md](rusty-backup-dependency.md)). First slice done: raw images, MBR / GPT / bare volumes, FAT / exFAT / NTFS, unparsed for the rest.
-- [ ] `nasdedup-imageopen` completed: container formats (VHD, VMDK, QCOW2, DMG, compressed raw, CHD), the remaining partition schemes (APM, RDB and the workstation labels), and the remaining filesystem drivers, HFS / HFS+ / ext first.
+- [x] `nasdedup-imageopen` completed: container formats (VHD, VHDX, VMDK, VDI, QCOW2, DMG, compressed raw, CHD), the partition schemes of PCs, Macs, the Amiga, SGI and Sun, and all of rusty-backup's filesystem drivers that a hard disk or DMG has. *(One disk in every virtual form lists the same contents as its raw image, and a real DMG its 242 files; `tests/images.rs`. Gaps are in OUTSTANDINGWORK.md)*
 - [ ] The pinned revision builds on all three Windows targets in CI. *(Builds locally on all three.)*
 - [ ] `rb-disk` handler: container, partition map, each partition, each filesystem, each file with data fork, resource fork, type and creator codes. *(Built for MBR, GPT, Apple's map and bare volumes, with FAT, exFAT, NTFS, HFS, HFS+, MFS and ext; in every build. Type and creator codes are read and not stored yet)*
 - [ ] Boot blocks and partition-map area hashed separately.
 - [x] A partition no filesystem crate can parse is stored as `unparsed` with its raw hash, and is never called a duplicate on file contents. *(A member of the kind `partition`)*
-- [ ] Optical images (ISO, BIN/CUE, CHD): every filesystem on a hybrid disc. *(ISO 9660 with Rock Ridge and Joliet, raw BIN and CHD are read. Not yet: UDF, the Mac side of a hybrid disc, GD-ROM)*
-- [ ] Classic Mac archives through `arc-mac` (StuffIt, BinHex, Compact Pro).
+- [x] Optical images (ISO, BIN/CUE, CHD): every filesystem on a hybrid disc. *(ISO 9660 with Rock Ridge and Joliet, UDF 1.02 to 2.50, the Mac side of a hybrid disc, raw BIN, CHD, and a Dreamcast's GD-ROM; `images::a_dreamcast_disc_is_read_as_one_and_by_track`)*
+- [x] Classic Mac archives through `arc-mac` (StuffIt, BinHex, MacBinary, Compact Pro). *(`tests/mac.rs`; 17 real ones from the Info-Mac collection list completely)*
 
 ## Milestone 5 - hub, pairing, sync, and agent / hub roles
 
@@ -196,6 +194,10 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [x] NAS duplicates within and across the shares; whole duplicated folder trees reported as one item. *(Shares of one server with the same capacity count as one disk, and a file reached through two shares as one file: `duplicates::shares_of_one_server_are_one_disk`, `a_share_inside_another_share_makes_no_duplicates`)*
 - [ ] Similarity classes (Identical, Equivalent, Superset or superseded, Similar, Unrelated) from file coverage per partition, with the volatile-file rules.
 - [x] **Siblings among archives and disks** (asked for on 2026-12-23): what holds mostly the same files as another, or as the folder it was unpacked to, with what differs, never counted as copies. ZIP, 7z, RAR, ISO, BIN, CHD and disk images. *(`siblings` tests: `an_archive_is_like_the_folder_it_was_unpacked_to_and_built_in`, `archives_and_disks_with_few_differences_are_like_each_other_in_any_form`; the module header of `siblings/mod.rs` says how. Dates back a match up and never make one)*
+- [x] **Siblings among songs** (asked for on 2026-12-23): one recording in several files, whatever their format, bitrate, encoder or tags, the best first; and for each music folder how many of its songs are elsewhere as good, only worse, or not at all. *(`core/src/songs.rs`, `handlers/src/media_music.rs`; `a_song_is_known_in_every_format_and_with_other_tags`, `songs_of_two_computers_are_compared_on_the_hub`)*
+- [x] **Similar documents** (same day): drafts and other versions of a text in PDF, Word, Excel, PowerPoint, OpenDocument, e-books, RTF, HTML and plain text. For keeping order, never counted as copies. *(`core/src/documents.rs`, `handlers/src/document.rs`; `a_document_is_known_in_every_format`)*
+- [x] **Potential cleanup** (same day): build output, caches, temporary files, large logs, crash dumps, old installers and versions, by name and place. Only listed. *(`core/src/junk.rs`; `build_output_and_old_logs_are_listed_for_cleaning_up`)*
+- [x] A CHD and the GDI folder of the same Dreamcast game. *(Listed as an unpacked archive; `images::a_dreamcast_chd_is_its_gdi_packed`)*
 - [ ] **Siblings among pictures**: a small copy of each and when it was taken. On hold, the user wants pictures and videos done one at a time. Measured on NASTest: versions of one photo agree to 0.999 in a 16 x 16 copy, strangers up to 0.83; two shots of one scene are only told by camera and time.
 - [ ] **Siblings among videos**: on hold too. Measured: the bytes each half second took agree to 0.74 or more between versions of one film in any codec and size, and to 0.24 at most between different ones, so nothing has to be decoded.
 - [x] Siblings among folders, worked out once after each scan and kept (`results`). *(`siblings::two_folders_with_few_differences_are_like_each_other`, `folders_that_are_the_same_are_no_siblings_and_the_result_is_kept`)*

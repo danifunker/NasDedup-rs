@@ -294,7 +294,7 @@ impl Sender<'_> {
             let listing = listing(&self.db.conn, &hash)?;
             self.sent.listings += 1;
             self.remember.push(Remember::Listing(hash, version));
-            let weight = listing.members.len();
+            let weight = listing.members.len() + listing.look.as_ref().map_or(0, |_| 20);
             self.add(Part::Listing(listing), weight)?;
         }
         Ok(())
@@ -503,6 +503,7 @@ fn listing(conn: &Connection, hash: &[u8]) -> Result<ListingState> {
                 complete: r.get(3)?,
                 note: r.get(4)?,
                 members: Vec::new(),
+                look: None,
             })
         },
     )?;
@@ -526,5 +527,6 @@ fn listing(conn: &Connection, hash: &[u8]) -> Result<ListingState> {
         })
     })?;
     out.members = rows.collect::<rusqlite::Result<_>>()?;
+    out.look = crate::store::look_of(conn, hash)?;
     Ok(out)
 }

@@ -2,8 +2,13 @@
 //!
 //! - **ISO 9660** is read here, straight from its records: names come from Rock
 //!   Ridge, else Joliet, else the plain ones without their version. Every file
-//!   lies in one piece or a few, so each is read as a slice of the image. UDF and
-//!   the Mac side of a hybrid disc are not looked at yet.
+//!   lies in one piece or a few, so each is read as a slice of the image. Where the disc
+//!   has UDF too, that is read instead (`udf.rs`): it has the longer names, and
+//!   sometimes everything while ISO 9660 has only a note. The Mac side of a
+//!   hybrid disc is a folder of its own beside the rest.
+//! - A disc with several sessions counts its sectors from the start of the first, and a
+//!   Dreamcast's from the inner part, so an image of the last part alone finds
+//!   nothing where it says. How much is missing in front is found out.
 //! - **Raw sectors** have 2352 bytes each. Data sectors begin with a mark, so the
 //!   tracks can be told apart without the cue sheet, which is another file and
 //!   not handed to us: each run of data sectors becomes an image of its user data, as an
@@ -15,10 +20,10 @@ use std::io::{self, Read, SeekFrom};
 use anyhow::{bail, Context, Result};
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
 
-const SECTOR: u64 = 2048;
+pub(crate) const SECTOR: u64 = 2048;
 
 /// Folders inside folders; more is a loop in a damaged image.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// A folder's own records. Real ones have some kilobytes.
 const MAX_FOLDER: u64 = 64 << 20;
@@ -34,17 +39,39 @@ impl Handler for Iso {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
         match head.get(0x8001..0x8006) {
-            Some(b"CD001") => Confidence::Yes,
+            Some(b"CD001" | b"BEA01") => Confidence::Yes,
             _ => crate::by_extension(name, &["iso"]),
         }
     }
 
     fn index(&self, src: &mut dyn ReadSeek, _: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
+        if crate::udf::is_there(src) {
+            match crate::udf::index(src, ctx) {
+                Ok(()) => return mac_side(src, ctx),
+                // Before anything was listed; a limit that was spent ends the next step at once.
+                Err(e) => ctx.emit_note(&format!("its UDF side could not be read: {e:#}")),
+            }
+        }
+        self.iso_side(src, ctx)?;
+        mac_side(src, ctx)
+    }
+}
+
+/// The part of a hybrid disc that only a Mac sees.
+fn mac_side(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+    #[cfg(feature = "rb-disk")]
+    crate::image_disk::mac_side(src, ctx)?;
+    let _ = (src, ctx);
+    Ok(())
+}
+
+impl Iso {
+    fn iso_side(&self, src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
         let disc = Disc::open(src)?;
         let mut seen = HashSet::from([disc.root.sector]);
         let mut folders = vec![(disc.root, String::new(), 0)];
@@ -86,11 +113,11 @@ impl Handler for Iso {
     }
 }
 
-/// A run of bytes that begins with a sector.
+/// A run of bytes that begins with a sector, or of zeros.
 #[derive(Debug, Clone, Copy)]
-struct Piece {
-    sector: u32,
-    bytes: u32,
+pub(crate) struct Piece {
+    pub sector: Option<u32>,
+    pub bytes: u32,
 }
 
 struct Record {
@@ -114,6 +141,8 @@ struct Disc {
     joliet: bool,
     /// Bytes Rock Ridge skips at the start of each system use area, if the disc has it.
     rock_ridge: Option<usize>,
+    /// Sectors of the disc that come before the image.
+    before: u32,
 }
 
 fn le32(b: &[u8], at: usize) -> u32 {
@@ -128,7 +157,7 @@ fn piece_of(record: &[u8]) -> Piece {
     // Extended attributes, if any, lie in front of the data.
     let before = record.get(1).copied().unwrap_or(0) as u32;
     Piece {
-        sector: le32(record, 2).saturating_add(before),
+        sector: Some(le32(record, 2).saturating_add(before)),
         bytes: le32(record, 10),
     }
 }
@@ -159,9 +188,13 @@ impl Disc {
             root,
             joliet: false,
             rock_ridge: None,
+            before: 0,
         };
+        disc.before = disc.missing(src).unwrap_or(0);
+        disc.root = disc.here(disc.root);
+        let joliet = joliet.map(|root| disc.here(root));
         // Rock Ridge says so in the root's own first record.
-        let first = disc.folder(src, &root).ok();
+        let first = disc.folder(src, &disc.root).ok();
         let first = first
             .as_deref()
             .and_then(|f| f.get(..f.first().copied()? as usize));
@@ -175,12 +208,35 @@ impl Disc {
         Ok(disc)
     }
 
+    /// Where a piece is in this image.
+    fn here(&self, mut at: Piece) -> Piece {
+        at.sector = at.sector.map(|s| s.wrapping_sub(self.before));
+        at
+    }
+
+    /// The root's first record is itself: when it is not where it says, look for it.
+    fn missing(&self, src: &mut dyn ReadSeek) -> Option<u32> {
+        let says = self.root.sector?;
+        let mut begins = |n: u64| {
+            let mut start = [0; 6];
+            let read = src.seek(SeekFrom::Start(n * SECTOR));
+            let read = read.and_then(|_| src.read_exact(&mut start));
+            read.is_ok() && start[0] >= 34 && le32(&start, 2) == says
+        };
+        if begins(says as u64) {
+            return Some(0);
+        }
+        let at = (16..4096u32).find(|n| begins(*n as u64))?;
+        says.checked_sub(at)
+    }
+
     fn folder(&self, src: &mut dyn ReadSeek, at: &Piece) -> Result<Vec<u8>> {
         if at.bytes as u64 > MAX_FOLDER {
             bail!("its size makes no sense");
         }
         let mut out = Vec::new();
-        src.seek(SeekFrom::Start(at.sector as u64 * SECTOR))?;
+        let sector = at.sector.context("it is not there")?;
+        src.seek(SeekFrom::Start(sector as u64 * SECTOR))?;
         src.take(at.bytes as u64).read_to_end(&mut out)?;
         if out.len() != at.bytes as usize {
             bail!("the image ends before it");
@@ -237,7 +293,7 @@ impl Disc {
             text = before.strip_suffix('.').unwrap_or(before).to_string();
         }
         if let (Some(skip), Some(area)) = (self.rock_ridge, system_use(record)) {
-            let more = RockRidge::read(src, area.get(skip..).unwrap_or_default());
+            let more = RockRidge::read(src, area.get(skip..).unwrap_or_default(), self.before);
             if let Some(name) = more.name {
                 text = String::from_utf8_lossy(&name).into_owned();
             }
@@ -249,7 +305,7 @@ impl Disc {
             // It is one name, whatever it holds.
             name: text.replace('/', ":"),
             kind,
-            pieces: vec![piece_of(record)],
+            pieces: vec![self.here(piece_of(record))],
             mtime_ns: time_of(&record[18..25]),
             goes_on: flags & 0x80 != 0,
         }
@@ -259,7 +315,7 @@ impl Disc {
 /// What follows the name in a record, on an even place.
 fn system_use(record: &[u8]) -> Option<&[u8]> {
     let name = *record.get(32)? as usize;
-    record.get(33 + name + usize::from(name % 2 == 0)..)
+    record.get(33 + name + usize::from(name.is_multiple_of(2))..)
 }
 
 #[derive(Default)]
@@ -269,7 +325,7 @@ struct RockRidge {
 }
 
 impl RockRidge {
-    fn read(src: &mut dyn ReadSeek, area: &[u8]) -> Self {
+    fn read(src: &mut dyn ReadSeek, area: &[u8], before: u32) -> Self {
         let mut out = RockRidge::default();
         let mut area = area.to_vec();
         // One part of the area may point to the next.
@@ -297,7 +353,7 @@ impl RockRidge {
             let Some((sector, offset, len)) = next.filter(|n| n.2 as u64 <= SECTOR) else {
                 break;
             };
-            let at = sector as u64 * SECTOR + offset as u64;
+            let at = sector.wrapping_sub(before) as u64 * SECTOR + offset as u64;
             area = vec![0; len as usize];
             let read = src
                 .seek(SeekFrom::Start(at))
@@ -319,7 +375,7 @@ fn time_of(b: &[u8]) -> Option<i64> {
 }
 
 /// A file's pieces, one after the other.
-struct Pieces<'a> {
+pub(crate) struct Pieces<'a> {
     src: &'a mut dyn ReadSeek,
     pieces: &'a [Piece],
     /// How much of the first of them is read.
@@ -327,7 +383,7 @@ struct Pieces<'a> {
 }
 
 impl<'a> Pieces<'a> {
-    fn new(src: &'a mut dyn ReadSeek, pieces: &'a [Piece]) -> Self {
+    pub(crate) fn new(src: &'a mut dyn ReadSeek, pieces: &'a [Piece]) -> Self {
         Pieces {
             src,
             pieces,
@@ -344,12 +400,17 @@ impl Read for Pieces<'_> {
                 (self.pieces, self.done) = (&self.pieces[1..], 0);
                 continue;
             }
-            let at = piece.sector as u64 * SECTOR + self.done;
+            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+            let Some(sector) = piece.sector else {
+                buf[..want].fill(0);
+                self.done += want as u64;
+                return Ok(want);
+            };
+            let at = sector as u64 * SECTOR + self.done;
             // Where it is already, mostly; then this costs nothing.
             if self.src.stream_position()? != at {
                 self.src.seek(SeekFrom::Start(at))?;
             }
-            let want = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
             let n = self.src.read(&mut buf[..want])?;
             self.done += n as u64;
             return Ok(n);

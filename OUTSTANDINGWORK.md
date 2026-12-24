@@ -66,7 +66,7 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Changing the hub's password | Only with `nasdedup-hub reset-password`; it belongs on the Settings page | 7 |
 | A report to save from the app | The hub writes `report.html` and `duplicates.csv`; the app has only its Advanced pages. The form is not decided | 7 |
 | The hub's written report | `/data/report` covers the hub's own files only; the web pages cover all computers | 6 |
-| RAR contents | Listed, not unpacked. Next: try the readers written in Rust on real files ([docs/related-tools.md](docs/related-tools.md)) | 3 |
+| RAR | Unpacked in Rust (`rars`), solid ones too. Not read: files split over several volumes (listed only), and encrypted ones | 3 |
 | Space extras | Shadow copies need an administrator; macOS purgeable space and Btrfs snapshot sizes are listed as not known | 2 |
 | Files the system holds open | `pagefile.sys` and the like cannot be opened, so they are a problem in the scan's list and an item in its space report | 2 |
 | Building fills a small disk | `target` takes several GB for all targets. C: on the development PC filled up once; `cargo clean` frees it | - |
@@ -76,7 +76,7 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Scanning `/` on macOS | Stops at the Data volume, which is another device; scan `/System/Volumes/Data` or `/Users` | 2 |
 | Databases from before milestone 2 | Windows volume IDs changed from `win:` to `ntfs:` or `fat:`, so the next scan sees a new volume. Start a new database | - |
 | Cost of low priority | On the development PC's SSD it halves single-thread hashing (893 against 1,804 MB/s, eight files of 64-577 MB). `scan --full-speed` turns it off. Measure both on the NAS | 2 |
-| Members that cannot be read | Encrypted ones; Shrink, Reduce and Implode in a ZIP; anything compressed in a RAR. They are listed with size and CRC32, and an archive among them stays closed, with a note | 3 |
+| Members that cannot be read | Encrypted ones; Shrink, Reduce and Implode in a ZIP. They are listed with size and CRC32, and an archive among them stays closed, with a note | 3 |
 | RAR in several volumes | Each volume is listed on its own; a file that crosses two has no usable checksum in the first | 3 |
 | Cabinets of a set | A file that crosses into another cabinet makes the reader refuse the whole one: it lists nothing, with a note | 3 |
 | Members with one name | In a ZIP only the last is listed and in a cabinet only the first is hashed; the archive never counts as unpacked | 3 |
@@ -85,8 +85,15 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Outside programs | Run with the agent's own rights, on a copy, outside the helper that confines our own handlers. On Windows, what such a program started itself is not ended with it. The copy costs a full write to scratch | 3 |
 | Member times | ZIP, RAR 4, LHA and CAB often store local time only, which is ignored, since its zone is unknown | 3 |
 | 7z memory | A 7z with a very large dictionary is decompressed with that much memory when it holds an inner archive; the reader version we can use has no working limit | 3 |
-| Old Rust floor | `zip` 7.x and `sevenz-rust2` 0.20 are the newest that build on Rust 1.85; newer ones need 1.89 and 1.93. Raise the floor or watch for fixes | - |
+| Rust floor | 1.89 since the RAR reader; `sevenz-rust2` beyond 0.20 needs 1.93 | - |
 | Archives in the Windows app | Opened by its scans, but no page lists them; use `show contents` | 7 |
+| Disk images | Not read: VMDK in several files, sparse images with more than about 1 GB in them, QCOW2 with snapshots or Zstandard, NDIF and other DMGs from before Mac OS X 10.2, partition tables with 4096-byte sectors. Bare Btrfs, ReiserFS and UFS2 images are not recognised (inside a partition they are). Images of the C64 and other 8-bit machines have no reader | 4 |
+| Disc images | CDI and NRG are not read; a GDI is known by its tracks, not by its `.gdi` file | 4 |
+| One game as CHD and as GDI | Recognised when every track is the same. A folder with one other track, or another dump of the game, is not compared as a whole | 6 |
+| Old Mac archives | Not read: StuffIt X, and a self-extracting Compact Pro whose name does not end in `.sea` | 4 |
+| Songs | Opus, WMA, APE, WavPack and Musepack cannot be decoded, so only title, artist and length speak for them. Music inside archives is not looked at. Tried on 3 songs in 8 forms each and a made-up one, not on a real collection | 6 |
+| Documents | Scanned pages have no text (no OCR), and nothing before Word 97 is read. Texts under 24 words say too little. Documents inside archives are not looked at | 6 |
+| Potential cleanup | A list only: its rows cannot be put on a cleanup list yet. Goes by names and places, so a scan with `--quick` is enough | 7 |
 | Hashing parallelism | Parallel within one directory only; a folder of single large files hashes one at a time | 2 (measure on the NAS first: parallel reads on spinning disks may not help) |
 | Level 1 sniffing | Reads the first 64 KiB of each new or changed file, as the brief asks; on a build tree that is most of the scan time | 2 (measure, then consider a rule to turn it off) |
 | Windows last-access time | Reads do not update it on a default install, but the scanner does not suppress it where an admin has turned it on | 2 |
@@ -101,7 +108,7 @@ Full detail in [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md
 
 - The format crates (`disk-core`, `part-tables`, `dsk-*`, `fs-*`, `arc-mac`) are clean: no GUI, no C, and they build on all three Windows targets.
 - The dispatch ("open any image, list partitions, open a filesystem") is in rusty-backup's application, not in a crate. Rather than wait for that to change, it is being ported into `crates/nasdedup-imageopen` (`publish = false`), behind an API with no rusty-backup types in it, to be replaced by rusty-backup's own crate later.
-- Works and is tested: raw images; MBR, GPT, Apple's map and bare volumes; FAT, exFAT, NTFS, HFS, HFS+, MFS and ext; anything else is returned as unparsed. The rest (VHD, VMDK, QCOW2, DMG, the other partition schemes and file systems) is milestone 4.
+- Works and is tested: raw images, VHD, VHDX, VMDK, VDI, QCOW2, DMG, sparse images, 2IMG and DiskCopy 4.2; MBR, GPT, Apple's map and bare volumes; FAT, exFAT, NTFS, HFS, HFS+, APFS, MFS and ext. The Amiga's, SGI's and Sun's partition maps and the other file systems in `volume.rs` are wired in and have not met a real disk here. Anything else is returned as unparsed.
 - A cue sheet is not read: a `.bin` is told apart by its sectors, so two sound tracks after each other are one. An image is only looked at under the names in the built-in rules.
 - The web pages do not show yet what is inside an image or archive; `nasdedup-hub show contents FILE` does.
 - **The cost of this choice:** the port has to be kept in step with rusty-backup by hand each time the pin moves, and the probe order matters. The risk is drift, not build trouble.
@@ -109,10 +116,9 @@ Full detail in [docs/rusty-backup-dependency.md](docs/rusty-backup-dependency.md
 
 ### 3b. Windows MSVC builds of C dependencies - fine so far
 
-SQLite (bundled), liblzma, libzstd and unrar (C++) all build and link on `x86_64`, `i686` and `aarch64` MSVC with nothing but the Visual Studio Build Tools. No CMake, no vcpkg. The libz-ng-sys / CMake problem rusty-backup hit does not arise because flate2 is on its pure-Rust backend. Risks that remain:
+SQLite (bundled), liblzma and libzstd all build and link on `x86_64`, `i686` and `aarch64` MSVC with nothing but the Visual Studio Build Tools. No CMake, no vcpkg. The libz-ng-sys / CMake problem rusty-backup hit does not arise because flate2 is on its pure-Rust backend. Risks that remain:
 
 - Any future dependency that wants CMake or NASM (the `image` crate's `rav1e`, for one) reopens this. Check with `cargo tree -e build` before adding.
-- `rar` is not in `default`. It built on every Windows target; musl is expected to fail (no C++ compiler in `musl-tools`). Decide per platform in milestone 3.
 - libchdman (rusty-backup's `chd` feature) is a downloaded prebuilt archive, not a source build. It was not tried here.
 
 ### 3c. Index size is above the brief's estimate
@@ -148,7 +154,7 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - Landlock is not used; the filter already refuses every call that opens a file.
   - A handler that keeps reading without end counts as alive. There is no limit on the time one file may take.
 - **One read per file:** done for tar, compressed files and LHA: the scanner hashes and passes the same bytes to the helper. The hash stays on the scanner's side, so a fooled parser cannot pass one file off as another. What is left:
-  - ZIP, 7z and RAR need to jump around in the file: after the hashing read, their directory is read, and any archive inside them that has to be opened.
+  - ZIP, 7z and RAR need to jump around in the file: after the hashing read, their directory is read, and any archive inside them that has to be opened. Discs, disk images, music and documents are read again as far as needed: the first 90 seconds of a song (an MP3 whole), all text of a document.
   - A CAB is still read twice in full, and so is a file for an outside program, which gets a copy.
   - An archive with the same size and first MiB as one already seen in the scan is hashed first; if it turns out to differ, it is read again.
   - Not measured on the NAS. On this PC a 2 GB tar took 1.9 s instead of 2.6 s with the file in the system's cache, which hides most of the gain.

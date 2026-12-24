@@ -8,8 +8,8 @@ authors.workspace = true
 description = "Built-in content handlers for NasDedup, each behind a cargo feature"
 
 [features]
-# Everything that builds on every target. `rar` is opt-in; CI builds it where it can.
-default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab", "chd", "disc", "rb-disk"]
+# Everything that builds on every target.
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents"]
 # flate2 on its pure-Rust backend (miniz_oxide): no C zlib to cross-compile.
 gzip = ["dep:flate2"]
 # bzip2 0.6 defaults to the pure-Rust libbz2-rs-sys.
@@ -25,14 +25,19 @@ tar = ["dep:tar"]
 # Pure Rust.
 sevenz = ["dep:sevenz-rust2"]
 lha = ["dep:delharc"]
+# StuffIt, Compact Pro, BinHex and MacBinary, through nasdedup-imageopen.
+mac = ["dep:nasdedup-imageopen"]
 cab = ["dep:cab"]
 # Pure Rust.
 chd = ["dep:chd"]
 # ISO 9660 and raw sectors, read by this crate itself.
 disc = []
-# unrar (C++, RAR licence: read-only use is permitted). RAR files are listed without it;
-# this only proves that it builds, for reading compressed members later.
-rar = ["dep:unrar"]
+# Unpacks what is in a RAR, in Rust. RAR files are listed without it.
+rar = ["dep:rars"]
+# Tags, decoding and fingerprints of songs. Pure Rust, and symphonia is MPL-2.0.
+music = ["dep:symphonia", "dep:rusty-chromaprint", "dep:md-5", "dep:sha2"]
+# Words of documents.
+documents = ["dep:pdf-extract", "dep:cfb", "zip"]
 # rusty-backup's disk-image crates, reached through nasdedup-imageopen (milestone 4).
 rb-disk = ["dep:nasdedup-imageopen"]
 
@@ -40,12 +45,13 @@ rb-disk = ["dep:nasdedup-imageopen"]
 [[test]]
 name = "isolation"
 harness = false
-required-features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "lha", "cab", "chd", "disc", "rb-disk"]
+required-features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents"]
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+arc-mac.workspace = true
 # The tests make 7z files too.
 sevenz-rust2 = { version = "0.20", default-features = false, features = ["compress"] }
 rusqlite.workspace = true
@@ -66,8 +72,15 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 bzip2 = { version = "0.6", optional = true }
 liblzma = { version = "0.4", optional = true }
 zstd = { version = "0.14", optional = true }
-unrar = { version = "0.5", optional = true }
+# Without threads, which a confined helper may not start.
+rars = { version = "0.13.6", optional = true, default-features = false, features = ["cjk-names"] }
 zip = { version = "7.3", optional = true, default-features = false, features = ["deflate-flate2", "deflate64", "bzip2", "lzma", "xz"] }
+cfb = { version = "0.17", optional = true }
+md-5 = { version = "0.11", optional = true }
+pdf-extract = { version = "0.12", optional = true }
+rusty-chromaprint = { version = "0.3", optional = true }
+sha2 = { workspace = true, optional = true }
+symphonia = { version = "0.6", optional = true, default-features = false, features = ["opt-simd", "all-meta", "all-formats", "all-codecs"] }
 chd = { version = "0.4", optional = true }
 delharc = { version = "0.6", optional = true }
 cab = { version = "0.6", optional = true }

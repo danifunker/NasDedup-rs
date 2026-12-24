@@ -23,12 +23,16 @@ mod archive_7z;
 mod archive_cab;
 #[cfg(feature = "lha")]
 mod archive_lha;
+#[cfg(feature = "mac")]
+mod archive_mac;
 mod archive_rar;
 #[cfg(feature = "tar")]
 mod archive_tar;
 #[cfg(feature = "zip")]
 mod archive_zip;
 pub mod codec;
+#[cfg(feature = "documents")]
+mod document;
 mod external;
 #[cfg(feature = "chd")]
 mod image_chd;
@@ -37,9 +41,19 @@ mod image_disc;
 #[cfg(feature = "rb-disk")]
 mod image_disk;
 
+#[cfg(feature = "music")]
+mod media_music;
+#[cfg(feature = "disc")]
+mod udf;
+
 /// Every archive handler in this build, then the outside programs the rules name.
 pub fn registry(externals: &[ExternalDef]) -> Registry {
     let mut handlers: Vec<Arc<dyn Handler>> = vec![
+        // Before ZIP, which most of them are inside.
+        #[cfg(feature = "documents")]
+        Arc::new(document::Document),
+        #[cfg(feature = "music")]
+        Arc::new(media_music::Music),
         #[cfg(feature = "zip")]
         Arc::new(archive_zip::Zip),
         #[cfg(feature = "sevenz")]
@@ -49,6 +63,12 @@ pub fn registry(externals: &[ExternalDef]) -> Registry {
         Arc::new(archive_cab::Cab),
         #[cfg(feature = "lha")]
         Arc::new(archive_lha::Lha),
+        #[cfg(feature = "mac")]
+        Arc::new(archive_mac::StuffIt),
+        #[cfg(feature = "mac")]
+        Arc::new(archive_mac::BinHex),
+        #[cfg(feature = "mac")]
+        Arc::new(archive_mac::MacBinary),
         #[cfg(feature = "chd")]
         Arc::new(image_chd::Chd),
         #[cfg(feature = "disc")]
@@ -177,9 +197,12 @@ pub fn compiled_features() -> Vec<&'static str> {
         ("tar", cfg!(feature = "tar")),
         ("7z", cfg!(feature = "sevenz")),
         ("lha", cfg!(feature = "lha")),
+        ("mac", cfg!(feature = "mac")),
         ("cab", cfg!(feature = "cab")),
         ("chd", cfg!(feature = "chd")),
         ("disc", cfg!(feature = "disc")),
+        ("music", cfg!(feature = "music")),
+        ("documents", cfg!(feature = "documents")),
         ("rar-list", true),
         ("rar", cfg!(feature = "rar")),
         ("rb-disk", cfg!(feature = "rb-disk")),

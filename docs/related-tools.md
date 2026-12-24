@@ -15,11 +15,11 @@ Code under the GPL may be used in our programs, which are AGPL-3.0, and never in
 
 | What | From | For |
 | --- | --- | --- |
-| Reading what is in RAR files, in Rust | see below | Milestone 3's gap |
+| Reading what is in RAR files, in Rust | see below | Done |
 | Freeing the space of a copy **without deleting it**: Btrfs lets two files share their blocks (reflink) | fclones | Phase 3. The NAS is Btrfs, and both files stay where they are |
 | Reading files in the order they lie on the disk, and fewer at once on hard disks | fclones | Full reads on the NAS |
 | Choosing the copy that stays by rules: folder, date, size, depth | dupeGuru, fclones | Phase 3 plans |
-| Music by tags and by sound, all in Rust: `lofty`, `symphonia`, `rusty-chromaprint` | Czkawka | When music has its turn |
+| Music by tags and by sound, all in Rust: `symphonia`, `rusty-chromaprint` | Czkawka | Done |
 | Names compared word by word, each part of `Artist - Title` for itself, the lowest score counting | dupeGuru | Music, and films by name |
 | Files whose content does not match their extension, and broken files | Czkawka | Cheap: the type is in the index already |
 
@@ -27,13 +27,13 @@ For pictures dupeGuru compares 15 x 15 cells of average colour, turned four ways
 
 ## RAR
 
-Today RAR files are listed with their stored checksums and not unpacked, so an archive inside a RAR stays closed.
+**Decided on 2026-12-23: `rars`.** Of 21 archives made with WinRAR (RAR 5 and 4, all methods, solid, large dictionaries), every file it unpacked had the hash UnRAR gives. What was weighed:
 
 | Way | For | Against |
 | --- | --- | --- |
 | A reader in Rust: `rar-reader` (BSD-2, ported from libarchive), `rar-rs` (BSD-2), `rars` (Apache-2.0) | Builds everywhere, fits in the confined helper, free licence | All are from 2026; they need testing on real files of every RAR version |
 | libarchive | Mature, BSD | C, with a CMake build for every target, which the rules avoid |
 | unar / XADMaster | Reads very old formats | Objective-C; only as an outside program, LGPL |
-| `unrar`, already an optional build | The reference | C++; its licence forbids some uses, which the AGPL does not allow us to add |
+| `unrar` | The reference | C++; its licence forbids some uses, which the AGPL does not allow us to add |
 
-**Plan:** try the Rust readers on real RAR 3, 4, 5 and solid files, compare every checksum, and take the one that passes. The rules file can name `unar` or 7-Zip for the rest.
+The rules file can name `unar` or 7-Zip for what it cannot read.
