@@ -466,8 +466,13 @@ pub(crate) fn save_look(
     hash: &[u8],
     look: Option<&crate::handler::Look>,
 ) -> Result<()> {
-    conn.prepare_cached("DELETE FROM looks WHERE content_hash = ?1")?
-        .execute(params![hash])?;
+    for sql in [
+        "DELETE FROM looks WHERE content_hash = ?1",
+        "DELETE FROM song_pairs WHERE one = ?1",
+        "DELETE FROM song_pairs WHERE other = ?1",
+    ] {
+        conn.prepare_cached(sql)?.execute(params![hash])?;
+    }
     if let Some(look) = look {
         conn.prepare_cached(
             "INSERT INTO looks (content_hash, kind, facts, print) VALUES (?1, ?2, ?3, ?4)",

@@ -294,7 +294,8 @@ impl Sender<'_> {
             let listing = listing(&self.db.conn, &hash)?;
             self.sent.listings += 1;
             self.remember.push(Remember::Listing(hash, version));
-            let weight = listing.members.len() + listing.look.as_ref().map_or(0, |_| 20);
+            let weight = listing.members.len()
+                + listing.look.as_ref().map_or(0, |l| 20 + l.print.len() / 20);
             self.add(Part::Listing(listing), weight)?;
         }
         Ok(())

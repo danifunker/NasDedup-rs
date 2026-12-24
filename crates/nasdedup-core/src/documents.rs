@@ -215,7 +215,7 @@ pub fn documents(db: &Db) -> Result<DocumentReport> {
 
 /// `None` when stopped.
 pub(crate) fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Option<DocumentReport>> {
-    let mut all: Vec<Known<Facts>> = known(&db.conn, "document")?;
+    let mut all: Vec<Known<Facts>> = known(&db.conn, "document", true)?;
     let changed = |k: &Known<Facts>| k.files.iter().filter_map(|f| f.changed_at).max();
     all.sort_by_key(|k| std::cmp::Reverse(changed(k)));
     let mut report = DocumentReport {
@@ -314,6 +314,7 @@ mod tests {
         let look = reader.finish("Text", None, None);
         assert!(look.is_sound());
         Known {
+            hash: Vec::new(),
             facts: serde_json::from_str(&look.facts).unwrap(),
             print: look.print,
             files: vec![Place {

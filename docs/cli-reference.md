@@ -179,6 +179,9 @@ List the songs that are there in several files, whatever their format, quality o
 | Argument | Description |
 | --- | --- |
 | `--folders` | Compare each music folder with everything outside it |
+| `--versions` | List shorter cuts, remixes and doubtful pairs instead, which are not counted as the same song |
+| `--sort-out <DIR>` | Go through all songs in this folder: is each one elsewhere, and as good? May be given more than once |
+| `--against <DIR>` | With --sort-out: look only in this folder. May be given more than once |
 | `--limit <N>` | Show at most this many |
 
 ### `nasdedup show documents`

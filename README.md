@@ -28,7 +28,7 @@ nasdedup scan --path D:\Media --format json
 nasdedup scan --path D:\Media\Films --verify          # re-hash to catch silent changes
 nasdedup show scans
 nasdedup show errors 3
-nasdedup show songs --folders                         # is my "misc music" elsewhere already?
+nasdedup show songs --sort-out D:\Misc --against D:\Music  # is my misc music there already, as good?
 nasdedup show documents                               # drafts and other versions of a text
 nasdedup show junk                                    # build output, caches, large logs
 nasdedup show rules > rules.toml                      # edit, then: scan --rules rules.toml

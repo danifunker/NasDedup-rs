@@ -127,6 +127,36 @@ fn songs_known_from_before_an_update_are_listened_to() {
     assert_eq!((report.files, report.songs), (2, 1));
 }
 
+// M7: the user's word counts more than what is heard, and goes with the index to the hub.
+#[test]
+fn what_the_user_says_about_two_songs_counts() {
+    let mut fx = Fixture::new();
+    fx.write("a.flac", &data("song.flac"));
+    fx.write("b.mp3", &data("song.mp3"));
+    fx.scan();
+    let sql = "SELECT LOWER(HEX(content_hash)) FROM looks ORDER BY 1";
+    let keys: Vec<String> = {
+        let mut stmt = fx.db.conn.prepare(sql).unwrap();
+        let rows = stmt.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let count = |db: &Db| {
+        alike::refresh(db, false, &|| false).unwrap();
+        songs::songs(db).unwrap().songs
+    };
+    assert_eq!(count(&fx.db), 1);
+    songs::answer(&fx.db, &keys[1], &keys[0], Some(false)).unwrap();
+    assert_eq!(count(&fx.db), 0);
+    let mut other = Db::open_in_memory().unwrap();
+    songs::copy_answers(&fx.db, &mut other).unwrap();
+    let rows = "SELECT COUNT(*) FROM song_answers";
+    let copied: i64 = other.conn.query_row(rows, [], |r| r.get(0)).unwrap();
+    assert_eq!(copied, 1);
+    songs::answer(&fx.db, &keys[0], &keys[1], None).unwrap();
+    assert_eq!(count(&fx.db), 1);
+    assert!(songs::answer(&fx.db, "xyz", &keys[0], Some(true)).is_err());
+}
+
 // M7: the same text in eight formats is one family with the same words in nearly all, and another
 // text is none of it.
 #[test]

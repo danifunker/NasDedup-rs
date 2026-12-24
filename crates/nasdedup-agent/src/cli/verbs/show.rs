@@ -7,9 +7,9 @@ use clap::Subcommand;
 use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionInfo};
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
-    ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport, Overview, ReferenceQuery,
-    ReferenceReport, Relation, Role, ScanRow, SenderRow, SiblingReport, Side, SongReport,
-    SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
+    ErrorRow, ExtractedRow, Finding, FlagRow, Group, ItemKind, JunkReport, Kin, Overview,
+    ReferenceQuery, ReferenceReport, Related, Relation, Role, ScanRow, SenderRow, SiblingReport,
+    Side, SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -92,6 +92,17 @@ pub enum ShowCommand {
         /// Compare each music folder with everything outside it.
         #[arg(long)]
         folders: bool,
+        /// List shorter cuts, remixes and doubtful pairs instead, which are not
+        /// counted as the same song.
+        #[arg(long, conflicts_with = "folders")]
+        versions: bool,
+        /// Go through all songs in this folder: is each one elsewhere, and as good?
+        /// May be given more than once.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["folders", "versions"])]
+        sort_out: Vec<PathBuf>,
+        /// With --sort-out: look only in this folder. May be given more than once.
+        #[arg(long, value_name = "DIR", requires = "sort_out")]
+        against: Vec<PathBuf>,
         /// Show at most this many.
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
@@ -128,8 +139,9 @@ pub enum ShowCommand {
 }
 
 pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
+    let versions = matches!(&cmd, ShowCommand::Songs { versions: true, .. });
     let (folders, limit) = match &cmd {
-        ShowCommand::Songs { folders, limit } => (*folders, *limit),
+        ShowCommand::Songs { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Documents { limit } | ShowCommand::Junk { limit } => (false, *limit),
         _ => (false, 0),
     };
@@ -149,6 +161,12 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         }
         ShowCommand::Extracted => ShowAction::Extracted,
         ShowCommand::Siblings { limit } => ShowAction::Siblings { limit },
+        ShowCommand::Songs {
+            sort_out, against, ..
+        } if !sort_out.is_empty() => ShowAction::SortOutPaths {
+            messy: sort_out,
+            tidy: against,
+        },
         ShowCommand::Songs { .. } => ShowAction::Songs,
         ShowCommand::Documents { .. } => ShowAction::Documents,
         ShowCommand::Junk { .. } => ShowAction::Junk,
@@ -185,12 +203,23 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Songs(mut r) => {
             r.rows.truncate(limit);
             r.folders.truncate(limit);
+            r.related.truncate(limit);
             match json {
                 true => emit_envelope(&r, exit::SUCCESS)?,
                 false if folders => print_music_folders(&r),
+                false if versions => print_song_versions(&r),
                 false => print_songs(&r),
             }
         }
+        ShowEffect::SortedOut(mut r) => {
+            let all = r.clone();
+            r.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false => print_sorted(&r, &all),
+            }
+        }
+        ShowEffect::Answered => {}
         ShowEffect::Documents(mut r) => {
             r.rows.truncate(limit);
             match json {
@@ -607,6 +636,63 @@ fn print_music_folders(report: &SongReport) {
         println!(
             "{:>7} {:>8} {:>6} {:>10}  {} [{}]",
             f.songs, f.covered, f.worse, f.only_here, f.path, f.volume_id
+        );
+    }
+}
+
+fn print_song_versions(report: &SongReport) {
+    for r in &report.related {
+        let how = match r.kin {
+            Kin::Unsure => "maybe the same",
+            Kin::OtherName => "same sound, other name",
+            Kin::PartOf => "shorter or longer",
+            Kin::OtherMix => "another mix",
+        };
+        let file = |r: &Related| r.files.first().map_or(String::new(), |f| f.path.clone());
+        let ask = if r.open { "? " } else { "  " };
+        println!("{ask}{how:<23} {}", file(&r.one));
+        println!(
+            "  {:>3}% and {:>3}%, fit {:>3}% {}",
+            r.of_one,
+            r.of_other,
+            r.fit,
+            file(&r.other)
+        );
+    }
+}
+
+fn print_sorted(rows: &[SortedRow], all: &[SortedRow]) {
+    let word = |f: Finding| match f {
+        Finding::Better => "better there",
+        Finding::AsGood => "as good there",
+        Finding::TwiceHere => "twice here",
+        Finding::Worse => "only worse there",
+        Finding::Unsure => "maybe there",
+        Finding::OtherVersion => "other version there",
+        Finding::Nowhere => "not there",
+    };
+    for r in rows {
+        println!("{:<20} {}", word(r.finding), r.file.path);
+        if let Some((f, _)) = &r.other {
+            println!("{:<20} {}", "", f.path);
+        }
+    }
+    for f in [
+        Finding::Better,
+        Finding::AsGood,
+        Finding::TwiceHere,
+        Finding::Worse,
+        Finding::Unsure,
+        Finding::OtherVersion,
+        Finding::Nowhere,
+    ] {
+        let of = || all.iter().filter(move |r| r.finding == f);
+        let bytes = of().map(|r| r.file.bytes).sum();
+        println!(
+            "{}: {} files, {}",
+            word(f),
+            of().count(),
+            format_size(bytes)
         );
     }
 }

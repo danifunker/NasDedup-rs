@@ -91,7 +91,8 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Disc images | CDI and NRG are not read; a GDI is known by its tracks, not by its `.gdi` file | 4 |
 | One game as CHD and as GDI | Recognised when every track is the same. A folder with one other track, or another dump of the game, is not compared as a whole | 6 |
 | Old Mac archives | Not read: StuffIt X, and a self-extracting Compact Pro whose name does not end in `.sea` | 4 |
-| Songs | Opus, WMA, APE, WavPack and Musepack cannot be decoded, so only title, artist and length speak for them. Music inside archives is not looked at. Tried on 3 songs in 8 forms each and a made-up one, not on a real collection | 6 |
+| Songs | Opus, WMA, APE, WavPack and Musepack cannot be decoded, so only title, artist and length speak for them. Music inside archives is not looked at. Of songs over 20 minutes only that much is compared. An answer counts from the next check on, and cannot be taken back on a page. Tried on 175 real files, 30 songs in all their versions; not yet on a whole collection of 26,000, nor its time on the NAS | 6 |
+| Music that is sorted out | A list of what is there as good or better. Its rows cannot be put on a cleanup list: a script is only made when an exact copy stays, and there is none yet for files on the NAS | 7 |
 | Documents | Scanned pages have no text (no OCR), and nothing before Word 97 is read. Texts under 24 words say too little. Documents inside archives are not looked at | 6 |
 | Potential cleanup | A list only: its rows cannot be put on a cleanup list yet. Goes by names and places, so a scan with `--quick` is enough | 7 |
 | Hashing parallelism | Parallel within one directory only; a folder of single large files hashes one at a time | 2 (measure on the NAS first: parallel reads on spinning disks may not help) |
@@ -154,7 +155,7 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - Landlock is not used; the filter already refuses every call that opens a file.
   - A handler that keeps reading without end counts as alive. There is no limit on the time one file may take.
 - **One read per file:** done for tar, compressed files and LHA: the scanner hashes and passes the same bytes to the helper. The hash stays on the scanner's side, so a fooled parser cannot pass one file off as another. What is left:
-  - ZIP, 7z and RAR need to jump around in the file: after the hashing read, their directory is read, and any archive inside them that has to be opened. Discs, disk images, music and documents are read again as far as needed: the first 90 seconds of a song (an MP3 whole), all text of a document.
+  - ZIP, 7z and RAR need to jump around in the file: after the hashing read, their directory is read, and any archive inside them that has to be opened. Discs, disk images, music and documents are read again as far as needed: a song whole, up to 20 minutes, all text of a document.
   - A CAB is still read twice in full, and so is a file for an outside program, which gets a copy.
   - An archive with the same size and first MiB as one already seen in the scan is hashed first; if it turns out to differ, it is read again.
   - Not measured on the NAS. On this PC a 2 GB tar took 1.9 s instead of 2.6 s with the file in the system's cache, which hides most of the gain.

@@ -13,8 +13,8 @@ use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
     ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, Overview, ReferenceQuery,
-    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongReport, SpaceReport, UsageRow,
-    VolumeStatus,
+    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFolder, SongReport, SortedRow,
+    SpaceReport, UsageRow, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +51,22 @@ pub enum ShowAction {
     },
     /// Songs that are there in several versions, and what each music folder has of its own.
     Songs,
+    /// Every song of some folders, and whether others have it.
+    SortOut {
+        messy: Vec<SongFolder>,
+        tidy: Vec<SongFolder>,
+    },
+    /// The same by where the folders are now.
+    SortOutPaths {
+        messy: Vec<PathBuf>,
+        tidy: Vec<PathBuf>,
+    },
+    /// The user's word on whether two songs are the same.
+    Answer {
+        one: String,
+        other: String,
+        same: bool,
+    },
     /// Documents with much the same text.
     Documents,
     /// What may be tidied up.
@@ -73,7 +89,10 @@ pub enum ShowAction {
 #[derive(Debug)]
 pub enum ShowEffect {
     Scans(Vec<ScanRow>),
-    Errors { scan: i64, rows: Vec<ErrorRow> },
+    Errors {
+        scan: i64,
+        rows: Vec<ErrorRow>,
+    },
     Volumes(Vec<VolumeStatus>),
     Space(Vec<SpaceReport>),
     Usage(Vec<UsageRow>),
@@ -83,6 +102,9 @@ pub enum ShowEffect {
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
     Songs(SongReport),
+    SortedOut(Vec<SortedRow>),
+    /// It is stored, and the songs are to be read again.
+    Answered,
     Documents(DocumentReport),
     Junk(JunkReport),
     Computers(Vec<SenderRow>),
@@ -195,6 +217,20 @@ impl Controller for ShowController {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
             ShowAction::Songs => self.query(|db| Ok(ShowEffect::Songs(songs::songs(db)?))),
+            ShowAction::SortOut { messy, tidy } => {
+                self.query(move |db| Ok(ShowEffect::SortedOut(songs::sort_out(db, &messy, &tidy)?)))
+            }
+            ShowAction::SortOutPaths { messy, tidy } => self.query(move |db| {
+                let of = |all: &[PathBuf]| -> anyhow::Result<Vec<SongFolder>> {
+                    all.iter().map(|p| songs::folder_at(db, p)).collect()
+                };
+                let (messy, tidy) = (of(&messy)?, of(&tidy)?);
+                Ok(ShowEffect::SortedOut(songs::sort_out(db, &messy, &tidy)?))
+            }),
+            ShowAction::Answer { one, other, same } => self.query(move |db| {
+                songs::answer(db, &one, &other, Some(same))?;
+                Ok(ShowEffect::Answered)
+            }),
             ShowAction::Documents => {
                 self.query(|db| Ok(ShowEffect::Documents(documents::documents(db)?)));
             }

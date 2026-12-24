@@ -206,6 +206,7 @@ impl Web {
             (true, _, true) if path.starts_with("/scan/") => self.order(ask, path),
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
+            (true, "/songs/answer", true) => self.answer_songs(ask),
             (true, _, _) => message(404, "There is no such page."),
             // Before anything else, whoever comes first chooses the password.
             (false, "/setup", _) if !accounts.any() => Answer::page(200, page::set_up(None)),
@@ -362,6 +363,27 @@ impl Web {
         }
     }
 
+    /// What the user says about two songs. It is stored with the hub's own index, which is not
+    /// made again, and in the one that is shown.
+    fn answer_songs(&self, ask: &Ask) -> Answer {
+        let of = page::query_value(&ask.body, "of").unwrap_or_default();
+        let same = page::query_value(&ask.body, "same").as_deref() == Some("yes");
+        let Some((one, other)) = of.split_once('|') else {
+            return message(400, "There are no such songs.");
+        };
+        let store = &self.options.hub.store;
+        let mut places = vec![store.own()];
+        places.extend(Some(store.shown()).filter(|shown| *shown != store.own()));
+        for db in places {
+            if let Err(f) = nasdedup_controller::answer_songs(db, one, other, same) {
+                log::error!("an answer could not be stored: {}", f.message);
+                return message(500, "Your answer could not be stored. The log says why.");
+            }
+        }
+        lock(&self.console).app.refresh();
+        Answer::go_to("/song-versions")
+    }
+
     /// Let a computer in, or clear one out.
     fn computers(&self, ask: &Ask, path: &str) -> Answer {
         if self.options.agents.is_none() {
@@ -416,6 +438,12 @@ impl Web {
         let scans = self.options.scans.as_ref();
         let rounds = scans.map_or(0, |(c, _)| c.ended());
         console.freshen(rounds, self.options.hub.store.shown(), self.options.version);
+        let chosen = page::query_values(query, "m");
+        if path == "/sort-out" && !chosen.is_empty() {
+            console
+                .app
+                .sort_out(&chosen, &page::query_values(query, "t"));
+        }
         let patience = Instant::now() + FIRST_READ;
         while console.app.loading() && Instant::now() < patience {
             // Others get their turn meanwhile.

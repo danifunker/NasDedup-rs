@@ -100,7 +100,7 @@ fn set_password(tmp: &Path, password: &str) {
     assert!(child.wait().unwrap().success());
 }
 
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 19] = [
     "/",
     "/figures",
     "/between",
@@ -112,6 +112,12 @@ const PAGES: [&str; 13] = [
     "/duplicates/places?of=x",
     "/reference",
     "/unpacked",
+    "/songs",
+    "/song-versions",
+    "/music-folders",
+    "/sort-out",
+    "/documents",
+    "/cleanup",
     "/scans",
     "/problems",
 ];
@@ -254,6 +260,33 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
 }
 
 // One program scans and shows, and the pages say when it scans.
+// M7: whether two songs are the same is the user's to say, once they have signed in.
+#[test]
+fn an_answer_about_two_songs_is_stored() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("data")).unwrap();
+    nasdedup_core::Db::open(&tmp.path().join("data/nas-agent.db")).unwrap();
+    let web = Web::start(tmp.path());
+    let form = format!("of={}|{}&same=no", "0b".repeat(32), "0a".repeat(32));
+    let cookie = set_up(&web, "correct+horse");
+    let stranger = web.ask("POST /songs/answer", &[], &form);
+    assert_eq!(status(&stranger), "404");
+    let answers = || {
+        let db = nasdedup_core::Db::open(&tmp.path().join("data/nas-agent.db")).unwrap();
+        let sql = "SELECT COUNT(*) FROM song_answers WHERE same = 0 AND one < other";
+        db.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(answers(), 0);
+    let bad = web.ask("POST /songs/answer", &[&cookie], "of=x&same=no");
+    assert_eq!(status(&bad), "400");
+    let answer = web.ask("POST /songs/answer", &[&cookie], &form);
+    assert_eq!(status(&answer), "303", "{answer}");
+    assert!(answer.contains("Location: /song-versions"), "{answer}");
+    assert_eq!(answers(), 1);
+    let sorted = web.ask("GET /sort-out?m=v%7Ca&t=v%7Cb", &[&cookie], "");
+    assert_eq!(status(&sorted), "200", "{sorted}");
+}
+
 #[test]
 fn a_scan_is_started_and_planned_from_the_pages() {
     let tmp = tempfile::tempdir().unwrap();

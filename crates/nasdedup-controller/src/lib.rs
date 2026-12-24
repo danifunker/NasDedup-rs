@@ -58,8 +58,8 @@ pub use nasdedup_core::reference::{
 pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::songs::{
-    Facts as SongFacts, FolderRow as MusicFolderRow, Relation, SongReport, SongRow,
-    Version as SongVersion,
+    Facts as SongFacts, Finding, Folder as SongFolder, FolderRow as MusicFolderRow, Kin, Related,
+    RelatedRow, Relation, SongReport, SongRow, SortedRow, Version as SongVersion,
 };
 pub use nasdedup_core::sync::SenderRow;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
@@ -92,6 +92,17 @@ pub(crate) fn lock(db: &std::path::Path) -> Result<nasdedup_core::db::WorkLock, 
             ),
         )
     })
+}
+
+/// Store what the user says about two songs; it counts from the next check on.
+pub fn answer_songs(
+    db: &std::path::Path,
+    one: &str,
+    other: &str,
+    same: bool,
+) -> Result<(), Failure> {
+    let db = nasdedup_core::Db::open(db)?;
+    Ok(nasdedup_core::songs::answer(&db, one, other, Some(same))?)
 }
 
 /// Where this user's agent keeps its database when nothing else is asked for.

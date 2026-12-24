@@ -77,7 +77,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `duplicates.rs` - the duplicate and unpacked-archive reports; its module header says how things are counted. `reference.rs` - what the reference set has already. Both stand on `tree.rs` (folders, disks, marks).
   - `siblings/` - archives, disks and folders that hold mostly what another does. Never counted as copies; `refresh` works them out after a scan and keeps them in `results`.
   - `sync/` - one machine's index in another's: what an agent sends (`outgoing.rs`) and how the hub stores it (`incoming.rs`). The module header is the reference; there is no network in it.
-  - `alike.rs` - works out, after a scan, songs (`songs.rs`), documents (`documents.rs`) and what may be tidied up (`junk.rs`), each a list of its own that is never counted as copies. Handler IDs `music` and `document` are left out wherever archives are listed.
+  - `alike.rs` - works out, after a scan, songs (`songs.rs`; `songs/compare.rs` judges two fingerprints, `song_pairs` keeps the result, `song_answers` the user's word), documents (`documents.rs`) and what may be tidied up (`junk.rs`), each a list of its own that is never counted as copies. Handler IDs `music` and `document` are left out wherever archives are listed.
   - `lend.rs` - hands a borrowed reader to crates that want an owned one.
   - `whereabouts.rs` - where else the files of each computer are, one group per file; what the home screens show. Worked out after a scan and kept in `results`; the hub sends each computer its own part.
   - `cleanup.rs` - lists of files the user wants to be rid of, and which copy stays for each. Touches no file; `nasdedup_controller::script` makes a script of a list that the user runs.

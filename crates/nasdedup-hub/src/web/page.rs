@@ -64,6 +64,8 @@ pub fn name(page: Page) -> &'static str {
         Page::Extracted => "unpacked",
         Page::Siblings => "siblings",
         Page::Songs => "songs",
+        Page::SongVersions => "song-versions",
+        Page::SortOut => "sort-out",
         Page::MusicFolders => "music-folders",
         Page::Documents => "documents",
         Page::Junk => "cleanup",
@@ -798,7 +800,22 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
         let _ = write!(out, "<p>{}</p>", escape(view.empty));
         return framed(f, here, view.page.title(), &out);
     }
+    // Two ticks before each folder, and two buttons before each pair of songs.
+    let folders = view.page == Page::MusicFolders;
+    let songs = view.page == Page::SongVersions;
+    if folders {
+        out.push_str(
+            "<form method=\"get\" action=\"/sort-out\"><p>Tick the folders to sort out, and the ones to \
+             compare them with (none for everything else): <button>Compare</button></p>",
+        );
+    }
     out.push_str("<div class=\"wide\"><table><thead><tr>");
+    if folders {
+        out.push_str("<th>Sort out</th><th>Compare with</th>");
+    }
+    if songs {
+        out.push_str("<th>Your answer</th>");
+    }
     for (i, c) in view.table.columns.iter().enumerate() {
         let class = if c.right { " class=\"n\"" } else { "" };
         // The space report is read as a whole.
@@ -822,6 +839,30 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
     out.push_str("</tr></thead><tbody>");
     for row in &view.table.rows {
         out.push_str("<tr>");
+        let key = escape(&row.key);
+        if folders {
+            for name in ["m", "t"] {
+                let _ = write!(
+                    out,
+                    "<td><input type=\"checkbox\" name=\"{name}\" value=\"{key}\" \
+                     aria-label=\"{}\"></td>",
+                    if name == "m" {
+                        "Sort out"
+                    } else {
+                        "Compare with"
+                    }
+                );
+            }
+        }
+        if songs {
+            let _ = write!(
+                out,
+                "<td><form method=\"post\" action=\"/songs/answer\">\
+                 <input type=\"hidden\" name=\"of\" value=\"{key}\">\
+                 <button name=\"same\" value=\"yes\">Same</button> \
+                 <button name=\"same\" value=\"no\">Different</button></form></td>"
+            );
+        }
         for (i, (cell, column)) in row.cells.iter().zip(&view.table.columns).enumerate() {
             let class = match cell {
                 _ if column.right => "n",
@@ -848,6 +889,9 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
         out.push_str("</tr>");
     }
     out.push_str("</tbody></table></div>");
+    if folders {
+        out.push_str("</form>");
+    }
     framed(f, here, view.page.title(), &out)
 }
 

@@ -17,7 +17,7 @@ use crate::{documents, junk, songs};
 const OUTDATED: &str = "alike_outdated";
 
 /// A file on some volume.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Place {
     pub volume_id: String,
     pub path: String,
@@ -82,15 +82,21 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
 
 /// The contents of one or more files that are songs or documents.
 pub(crate) struct Known<F> {
+    pub hash: Vec<u8>,
     pub facts: F,
     pub print: Vec<u32>,
     pub files: Vec<Place>,
 }
 
-/// Every song or document of the index, by its contents.
-pub(crate) fn known<F: DeserializeOwned>(conn: &Connection, kind: &str) -> Result<Vec<Known<F>>> {
+/// Every song or document of the index, by its contents. `prints` says whether to
+/// read the fingerprints too, since those of a large collection of music take much memory.
+pub(crate) fn known<F: DeserializeOwned>(
+    conn: &Connection,
+    kind: &str,
+    prints: bool,
+) -> Result<Vec<Known<F>>> {
     let mut stmt = conn.prepare(
-        "SELECT l.content_hash, l.facts, l.print, e.volume_id, d.path, e.name, e.size, e.mtime_ns
+        "SELECT l.content_hash, l.facts, CASE WHEN ?2 THEN l.print ELSE x'' END, e.volume_id, d.path, e.name, e.size, e.mtime_ns
          FROM looks l JOIN entries e ON e.content_hash = l.content_hash
          JOIN dirs d ON d.dir_id = e.dir_id
          WHERE l.kind = ?1 AND e.kind = 'file' AND e.deleted_in_scan IS NULL
@@ -98,7 +104,7 @@ pub(crate) fn known<F: DeserializeOwned>(conn: &Connection, kind: &str) -> Resul
            AND NOT EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.entry_id)
          ORDER BY e.volume_id, d.path, e.name",
     )?;
-    let mut rows = stmt.query([kind])?;
+    let mut rows = stmt.query(params![kind, prints])?;
     let mut out: Vec<Known<F>> = Vec::new();
     let mut places: HashMap<Vec<u8>, usize> = HashMap::new();
     while let Some(r) = rows.next()? {
@@ -119,8 +125,9 @@ pub(crate) fn known<F: DeserializeOwned>(conn: &Connection, kind: &str) -> Resul
         let Ok(facts) = serde_json::from_str(r.get_ref(1)?.as_str()?) else {
             continue;
         };
-        places.insert(hash, out.len());
+        places.insert(hash.clone(), out.len());
         out.push(Known {
+            hash,
             facts,
             print: print_from(r.get_ref(2)?.as_blob()?),
             files: vec![file],

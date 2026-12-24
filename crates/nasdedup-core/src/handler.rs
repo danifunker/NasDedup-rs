@@ -87,7 +87,7 @@ impl Look {
                 serde_json::from_str::<crate::documents::Facts>(&self.facts).is_ok()
             }
         };
-        facts && self.facts.len() <= 16 << 10 && self.print.len() <= 4096
+        facts && self.facts.len() <= 16 << 10 && self.print.len() <= 16 << 10
     }
 
     pub(crate) fn print_bytes(&self) -> Vec<u8> {

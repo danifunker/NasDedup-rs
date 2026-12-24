@@ -36,7 +36,7 @@ pub use others::{keep_others, others, others_known, OtherCopy, OtherSize, Others
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 /// In the hub's combined index: which of the machines is the hub itself.
 pub(crate) const OWN: &str = "own_machine";

@@ -17,7 +17,7 @@ use anyhow::{bail, Context, Result};
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::sync::Others;
-use nasdedup_core::{alike, siblings, sync, whereabouts, Db, ScanMonitor};
+use nasdedup_core::{alike, siblings, songs, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
@@ -169,6 +169,8 @@ impl Store {
             sync::combine(&mut own, &me, true, &mut all, &|| false)?;
             // The hub's next comparison samples what other computers have files of the same size of.
             sync::want(&mut own, &sync::wanted(&all, &me)?)?;
+            // They are given on the pages, and kept where they are not made again.
+            songs::copy_answers(&own, &mut all)?;
         }
         for machine in self.known()? {
             // One that is no good must not keep the others out.

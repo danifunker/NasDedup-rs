@@ -36,8 +36,8 @@ use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
     DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport,
     Mark, Notify, Overview, PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport,
-    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SpaceReport,
-    Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
+    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SortedRow,
+    SpaceReport, Standing, UsageRow, Verify, VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -61,7 +61,9 @@ pub enum Page {
     Extracted,
     Siblings,
     Songs,
+    SongVersions,
     MusicFolders,
+    SortOut,
     Documents,
     Junk,
     Scans,
@@ -70,7 +72,7 @@ pub enum Page {
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 14] = [
+    pub const ALL: [Page; 16] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -80,7 +82,9 @@ impl Page {
         Page::Extracted,
         Page::Siblings,
         Page::Songs,
+        Page::SongVersions,
         Page::MusicFolders,
+        Page::SortOut,
         Page::Documents,
         Page::Junk,
         Page::Scans,
@@ -98,6 +102,8 @@ impl Page {
             Page::Extracted => "Unpacked archives",
             Page::Siblings => "Nearly the same",
             Page::Songs => "Same songs",
+            Page::SongVersions => "Song versions",
+            Page::SortOut => "Sort out music",
             Page::MusicFolders => "Music folders",
             Page::Documents => "Similar documents",
             Page::Junk => "Potential cleanup",
@@ -128,7 +134,13 @@ impl Page {
                 "The same recording in several files, whatever their format, quality or tags. The best comes first."
             }
             Page::MusicFolders => {
-                "What each folder's songs are to the rest. With no song \"Only here\" or \"Only worse elsewhere\", nothing would be lost with it."
+                "What each folder's songs are to the rest. With no song \"Only here\" or \"Only worse elsewhere\", nothing would be lost with it. Choose folders to sort out, and those to compare them with."
+            }
+            Page::SongVersions => {
+                "Cuts, remixes and other versions, which are not counted as the same song. Where that is not certain, you can say: your answer counts from the next check on."
+            }
+            Page::SortOut => {
+                "Every song of the folders you sort out, and whether the ones you compare with have it: as good, better, or not at all. Choose them on the page Music folders."
             }
             Page::Documents => {
                 "Drafts and other documents with much the same text, whatever their format. For keeping order: they are not copies."
@@ -153,6 +165,8 @@ impl Page {
             Page::Siblings => "No archive, disk image or folder is much like another.",
             Page::Songs => "No song in several versions among the music that was read in full.",
             Page::MusicFolders => "No music was read in full yet.",
+            Page::SongVersions => "No other versions among the music that was read in full.",
+            Page::SortOut => "Choose a folder to sort out on the page Music folders.",
             Page::Documents => "No documents much alike among those that were read in full.",
             Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
@@ -181,6 +195,13 @@ pub enum Command {
     SyncHub,
     /// Leave these pages for the home screen.
     Home,
+    /// Sort the selected music folder out, or no longer.
+    SortOut,
+    /// Compare with the selected music folder, or no longer.
+    CompareWith,
+    /// What the user says about the two songs of a row.
+    SameSong,
+    OtherSong,
     /// A tick box: scan names, sizes and dates only.
     Quick,
     /// A tick box: scan without giving way to other programs.
@@ -203,6 +224,10 @@ impl Command {
             Command::ConfirmCopies => "confirm-copies",
             Command::SyncHub => "sync-hub",
             Command::Home => "home",
+            Command::SortOut => "sort-out",
+            Command::CompareWith => "compare-with",
+            Command::SameSong => "same-song",
+            Command::OtherSong => "other-song",
             Command::Quick => "quick",
             Command::FullSpeed => "full-speed",
         }
@@ -366,6 +391,7 @@ struct Data {
     extracted: Vec<ExtractedRow>,
     siblings: SiblingReport,
     songs: SongReport,
+    sorted: Vec<SortedRow>,
     documents: DocumentReport,
     junk: JunkReport,
     computers: Vec<SenderRow>,
@@ -411,6 +437,7 @@ pub struct AppController {
     linking: bool,
     page: Page,
     data: Data,
+    sorting: alike::Sorting,
     /// The scan to list the problems of; the newest one with any until the user picks.
     problems_of: Option<i64>,
     selected: HashMap<Listing, String>,
@@ -456,6 +483,7 @@ impl AppController {
             version: version.to_string(),
             page: Page::Volumes,
             data: Data::default(),
+            sorting: alike::Sorting::default(),
             problems_of: None,
             selected: HashMap::new(),
             sorts: HashMap::new(),
@@ -771,13 +799,23 @@ impl AppController {
                 let confirm = known && d.unconfirmed_files > 0;
                 out.push(button(Command::ConfirmCopies, "Confirm...", confirm));
             }
+            Page::MusicFolders => {
+                let one = self.loading == 0 && self.chosen_folder().is_some();
+                out.push(button(Command::SortOut, "Sort out", one));
+                out.push(button(Command::CompareWith, "Compare with", one));
+            }
+            Page::SongVersions => {
+                let one = self.loading == 0 && self.chosen_songs().is_some();
+                out.push(button(Command::SameSong, "Same song", one));
+                out.push(button(Command::OtherSong, "Not the same", one));
+            }
             Page::Space
             | Page::Usage
             | Page::Folders
             | Page::Extracted
             | Page::Siblings
             | Page::Songs
-            | Page::MusicFolders
+            | Page::SortOut
             | Page::Documents
             | Page::Junk
             | Page::Problems => {}
@@ -856,6 +894,8 @@ impl AppController {
             Page::Siblings => self.siblings_table(),
             Page::Songs => self.songs_table(),
             Page::MusicFolders => self.music_folders_table(),
+            Page::SongVersions => self.song_versions_table(),
+            Page::SortOut => self.sorted_table(),
             Page::Documents => self.documents_table(),
             Page::Junk => self.junk_table(),
             Page::Scans => self.scans_table(),
@@ -1310,6 +1350,7 @@ impl AppController {
             limit: DUPLICATES_SHOWN,
         });
         self.ask(ShowAction::Songs);
+        self.ask_to_sort();
         self.ask(ShowAction::Documents);
         self.ask(ShowAction::Junk);
         self.ask_about_copies();
@@ -1590,6 +1631,10 @@ impl AppController {
                 }]
             }
             Command::Stop => self.stop(),
+            Command::SortOut => self.choose_folder(true),
+            Command::CompareWith => self.choose_folder(false),
+            Command::SameSong => self.answer_songs(true),
+            Command::OtherSong => self.answer_songs(false),
             Command::ScanVolume => {
                 if let Some(mount) = self.selected_volume().and_then(|v| v.mount_point.clone()) {
                     return self.scan_or_ask(mount.into());
@@ -1706,6 +1751,8 @@ impl AppController {
             ShowEffect::Extracted(rows) => self.data.extracted = rows,
             ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Songs(report) => self.data.songs = report,
+            ShowEffect::SortedOut(rows) => self.data.sorted = rows,
+            ShowEffect::Answered => self.ask(ShowAction::Songs),
             ShowEffect::Documents(report) => self.data.documents = report,
             ShowEffect::Junk(report) => self.data.junk = report,
             ShowEffect::Computers(rows) => self.data.computers = rows,
@@ -1809,9 +1856,12 @@ impl Controller for AppController {
                 }
                 return match self.page {
                     Page::Scans => self.command(Command::ShowProblems),
-                    Page::Songs | Page::MusicFolders | Page::Documents | Page::Junk => {
-                        self.show_place()
-                    }
+                    Page::Songs
+                    | Page::SongVersions
+                    | Page::MusicFolders
+                    | Page::SortOut
+                    | Page::Documents
+                    | Page::Junk => self.show_place(),
                     _ => Vec::new(),
                 };
             }
@@ -2167,6 +2217,35 @@ mod tests {
         assert!(fx.app.apply(AppAction::FolderPicked(None)).is_empty());
     }
 
+    // M7: music folders are chosen on their page, to sort out or to compare with.
+    #[test]
+    fn a_music_folder_is_chosen_to_be_sorted_out() {
+        let mut fx = Fixture::new();
+        fx.scan();
+        fx.app.data.songs.folders = vec![crate::MusicFolderRow {
+            volume_id: "v".into(),
+            path: "music/misc".into(),
+            songs: 3,
+            ..Default::default()
+        }];
+        fx.app.apply(AppAction::Open(Page::MusicFolders));
+        assert!(!fx.enabled(Command::SortOut));
+        fx.app.apply(AppAction::Select(Some(0)));
+        let chosen = |fx: &Fixture| match &fx.app.view().table.rows[0].cells[1] {
+            Cell::Text(t) => t.to_string(),
+            _ => panic!("no word for what is chosen"),
+        };
+        for (command, word) in [
+            (Command::SortOut, "Sort out"),
+            (Command::CompareWith, "Compare with"),
+            (Command::CompareWith, ""),
+        ] {
+            fx.app.apply(AppAction::Command(command));
+            assert_eq!(chosen(&fx), word);
+            assert!(fx.settle().is_empty());
+        }
+    }
+
     #[test]
     fn a_scan_fills_every_page() {
         let mut fx = Fixture::new();
@@ -2184,6 +2263,8 @@ mod tests {
             (Page::Siblings, 0),
             (Page::Songs, 0),
             (Page::MusicFolders, 0),
+            (Page::SongVersions, 0),
+            (Page::SortOut, 0),
             (Page::Documents, 0),
             (Page::Junk, 0),
             (Page::Problems, 0),

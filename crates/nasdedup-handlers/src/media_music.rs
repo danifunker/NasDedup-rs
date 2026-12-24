@@ -1,7 +1,8 @@
 //! Music: what the tags say, how good the sound is, and what it sounds like.
 //!
 //! Tags, formats and decoding are the `symphonia` crate's, all in Rust; the fingerprint
-//! is Chromaprint's, of the first [`SECONDS`]. What a format's header leaves open is found
+//! is Chromaprint's, of the whole song up to [`SECONDS`]: an extended mix often begins like the
+//! original. What a format's header leaves open is found
 //! here: an MP3 is gone through frame by frame, which gives its true length and average
 //! bitrate, whether that varies, and the encoder that signed it.
 //!
@@ -29,7 +30,7 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::StandardTag;
 
 /// So much of a song is decoded and fingerprinted.
-const SECONDS: u64 = 90;
+const SECONDS: u64 = 20 * 60;
 /// Letters kept of a tag.
 const TAG: usize = 200;
 
@@ -46,7 +47,7 @@ impl Handler for Music {
     }
 
     fn version(&self) -> u32 {
-        1
+        2
     }
 
     fn holds_files(&self) -> bool {
@@ -304,21 +305,41 @@ fn tags(format: &mut dyn FormatReader, facts: &mut Facts) {
     let whole = latest.media.tags.iter();
     let parts = latest.per_track.iter().flat_map(|t| t.metadata.tags.iter());
     for tag in whole.chain(parts).filter_map(|t| t.std.as_ref()) {
-        match tag {
-            StandardTag::TrackTitle(t) => facts.title = facts.title.take().or(text(t)),
-            StandardTag::Artist(t) => facts.artist = facts.artist.take().or(text(t)),
-            StandardTag::Album(t) => facts.album = facts.album.take().or(text(t)),
-            StandardTag::TrackNumber(n) => facts.track = u32::try_from(*n).ok(),
+        let number = |n: &u64| u32::try_from(*n).ok();
+        // The first that says something counts: a file may have two kinds of tags.
+        let (to, value) = match tag {
+            StandardTag::TrackTitle(t) => (&mut facts.title, t),
+            StandardTag::Artist(t) => (&mut facts.artist, t),
+            StandardTag::Album(t) => (&mut facts.album, t),
+            StandardTag::AlbumArtist(t) => (&mut facts.album_artist, t),
+            StandardTag::Genre(t) => (&mut facts.genre, t),
+            StandardTag::Composer(t) => (&mut facts.composer, t),
+            StandardTag::Label(t) => (&mut facts.label, t),
+            StandardTag::Version(t) | StandardTag::TrackSubtitle(t) => (&mut facts.mix, t),
+            StandardTag::Remixer(t) => (&mut facts.remixer, t),
+            StandardTag::MusicBrainzRecordingId(t) => (&mut facts.recording_id, t),
+            StandardTag::IdentIsrc(t) => (&mut facts.isrc, t),
+            StandardTag::Encoder(t) => (&mut facts.encoder, t),
+            StandardTag::TrackNumber(n) => {
+                facts.track = number(n);
+                continue;
+            }
+            StandardTag::DiscNumber(n) => {
+                facts.disc = number(n);
+                continue;
+            }
             StandardTag::ReleaseYear(y) | StandardTag::RecordingYear(y) => {
                 facts.year = Some(*y as u32);
+                continue;
             }
             StandardTag::ReleaseDate(d) | StandardTag::RecordingDate(d) => {
                 let year = d.get(..4).and_then(|y| y.parse().ok());
                 facts.year = facts.year.or(year);
+                continue;
             }
-            StandardTag::Encoder(t) => facts.encoder = facts.encoder.take().or(text(t)),
-            _ => {}
-        }
+            _ => continue,
+        };
+        *to = to.take().or(text(value));
     }
 }
 
