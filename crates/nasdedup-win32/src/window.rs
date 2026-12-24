@@ -475,7 +475,7 @@ impl State {
         let mut buttons = [HWND::default(); COMMANDS.len()];
         for (i, command) in COMMANDS.iter().enumerate() {
             let kind = match command {
-                Command::Quick | Command::FullSpeed => BS_CHECKBOX,
+                Command::Everywhere | Command::Quick | Command::FullSpeed => BS_CHECKBOX,
                 _ => BS_PUSHBUTTON,
             };
             buttons[i] = make(w!("BUTTON"), "", tab | kind as u32, ID_COMMANDS + i as i32)?;
@@ -1441,7 +1441,10 @@ impl State {
             nav_width,
             bottom - self.px(12),
         );
-        send(self.nav, LVM_SETCOLUMNWIDTH, 0, nav_width as isize);
+        // Beside its scroll bar, when the pages do not all fit.
+        let fits = send(self.nav, LVM_GETCOUNTPERPAGE, 0, 0) >= Page::ALL.len() as isize;
+        let bar = if fits { 0 } else { self.px(18) };
+        send(self.nav, LVM_SETCOLUMNWIDTH, 0, (nav_width - bar) as isize);
         // Cut off the divider the list draws after its last column. The window owns the region.
         // SAFETY: a region made here and handed over.
         unsafe {
@@ -1649,7 +1652,7 @@ impl State {
         send(self.title, WM_SETFONT, fonts.title.0 as usize, 1);
         for (hwnd, command) in self.buttons.iter().zip(COMMANDS) {
             match command {
-                Command::Quick | Command::FullSpeed => theme::tick_box(*hwnd),
+                Command::Everywhere | Command::Quick | Command::FullSpeed => theme::tick_box(*hwnd),
                 _ => theme::button(*hwnd),
             }
         }

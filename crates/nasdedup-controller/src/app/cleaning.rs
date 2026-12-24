@@ -10,8 +10,8 @@ use crate::script::places::LeftOut;
 use crate::script::{Owner, Plan, Root, Runner};
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    AlikePlace, Care, CleanupItem, Controller, FileCopy, Finding, ItemKind, JunkKind, JunkRow,
-    Obstacle, Pick, Reason, Relation, SortedRow,
+    AlikePlace, Care, CleanupItem, Controller, DuplicateItem, FileCopy, Finding, ItemKind,
+    JunkKind, JunkRow, Obstacle, Pick, Reason, Relation, Role, SortedRow,
 };
 
 /// One row that may go on a list.
@@ -26,6 +26,35 @@ struct Offer {
 enum What {
     One(Pick),
     Scattered(JunkRow),
+    /// Files or folders of which another one stays.
+    Copies(Vec<(ItemKind, (String, String))>),
+}
+
+/// The copies the figures count as extra: one stays on every volume.
+fn extras(i: &DuplicateItem) -> Option<Offer> {
+    let extra = i
+        .paths
+        .iter()
+        .filter(|c| c.role == Role::Extra && !c.reference);
+    let all: Vec<_> = extra
+        .map(|c| (i.kind, (c.volume_id.clone(), c.path.clone())))
+        .collect();
+    (!all.is_empty()).then(|| Offer {
+        key: super::copies_key(i),
+        what: What::Copies(all),
+        bytes: i.high,
+        clear: i.confirmed,
+    })
+}
+
+fn put(out: &mut Wanted, kind: ItemKind, place: (String, String)) {
+    match kind {
+        ItemKind::Folder => out.folders.push(place),
+        ItemKind::File => out.picks.push(Pick {
+            place,
+            ..Pick::default()
+        }),
+    }
 }
 
 /// The key of a row about one file or folder.
@@ -99,6 +128,7 @@ fn wanted(offers: impl IntoIterator<Item = Offer>) -> (Wanted, u64) {
         match o.what {
             What::One(p) => out.picks.push(p),
             What::Scattered(j) => out.scattered.push(j),
+            What::Copies(all) => all.into_iter().for_each(|(k, p)| put(&mut out, k, p)),
         }
     }
     (out, bytes)
@@ -162,6 +192,7 @@ impl AppController {
                 songs.chain(videos).chain(photos).collect()
             }
             Page::Junk => d.junk.rows.iter().filter_map(junk).collect(),
+            Page::Duplicates => d.duplicates.items.iter().filter_map(extras).collect(),
             _ => Vec::new(),
         }
     }
@@ -193,14 +224,7 @@ impl AppController {
         let mut all = self.data.duplicates.items.iter();
         if let Some(item) = all.find(|i| super::copies_key(i) == row) {
             for c in which.iter().filter_map(|n| item.paths.get(*n)) {
-                let place = (c.volume_id.clone(), c.path.clone());
-                match item.kind {
-                    ItemKind::Folder => out.folders.push(place),
-                    ItemKind::File => out.picks.push(Pick {
-                        place,
-                        ..Pick::default()
-                    }),
-                }
+                put(&mut out, item.kind, (c.volume_id.clone(), c.path.clone()));
             }
         }
         out
@@ -209,7 +233,12 @@ impl AppController {
     pub(super) fn can_be_cleaned(&self) -> bool {
         matches!(
             self.page,
-            Page::Songs | Page::Videos | Page::Photos | Page::SortOut | Page::Junk
+            Page::Duplicates
+                | Page::Songs
+                | Page::Videos
+                | Page::Photos
+                | Page::SortOut
+                | Page::Junk
         )
     }
 
@@ -225,7 +254,7 @@ impl AppController {
             (_, Some(key)) => wanted(self.offers(self.page).into_iter().filter(|o| o.key == *key)),
             _ => return Vec::new(),
         };
-        let n = picks.picks.len() + picks.scattered.len();
+        let n = picks.picks.len() + picks.scattered.len() + picks.folders.len();
         if n == 0 {
             return Vec::new();
         }
@@ -234,6 +263,7 @@ impl AppController {
             return vec![AppEffect::Redraw];
         }
         let what = match self.page {
+            Page::Duplicates => "One copy stays on every drive. Copies on another drive may be backups and are not meant.",
             Page::Junk => {
                 "Only what programs make again by themselves is meant, not what needs a look first."
             }

@@ -2591,6 +2591,14 @@ mod tests {
 
         // The old pages are one press away, and so is the way back.
         fx.press("Advanced");
+        // The extra copy of a duplicate can be put on the list there as well.
+        fx.app.apply(AppAction::Open(Page::Duplicates));
+        fx.app.apply(AppAction::Select(Some(0)));
+        fx.app.apply(AppAction::Command(Command::PutOnList));
+        assert!(fx.settle().is_empty());
+        let status = fx.app.view().status;
+        assert!(fx.app.last_result.contains("1 item put"), "{status}");
+        fx.app.apply(AppAction::Open(Page::Volumes));
         assert!(fx.app.view().screen.is_none());
         assert_eq!(fx.app.view().table.rows.len(), 1);
         fx.app.apply(AppAction::Command(Command::Home));
@@ -2741,7 +2749,7 @@ mod tests {
         fx.app.apply(AppAction::Open(Page::Duplicates));
         assert_eq!(
             usable(&fx),
-            ["home", "scan-folder", "find-copies", "refresh"]
+            ["home", "scan-folder", "find-copies", "open-list", "refresh"]
         );
         assert!(fx.app.view().table.rows.is_empty(), "nothing was read");
         fx.app.apply(AppAction::Command(Command::FindCopies));
@@ -2757,7 +2765,20 @@ mod tests {
         );
         assert_eq!(
             usable(&fx),
-            ["home", "scan-folder", "confirm-copies", "refresh"]
+            [
+                "home",
+                "scan-folder",
+                "confirm-copies",
+                "put-all-on-list",
+                "open-list",
+                "refresh"
+            ]
+        );
+        // Of all that may go at once, what is only likely is no part: the small files were read.
+        let all = fx.app.wanted(Page::Duplicates, None).picks;
+        assert!(
+            !all.is_empty() && all.iter().all(|p| !p.place.1.contains("big")),
+            "{all:?}"
         );
 
         let ask = fx.app.apply(AppAction::Command(Command::ConfirmCopies));
@@ -2778,8 +2799,14 @@ mod tests {
         assert_eq!(fx.app.view().table.rows[0].cells[4], text("File"));
         assert_eq!(
             usable(&fx),
-            ["home", "scan-folder", "refresh"],
-            "nothing is left"
+            [
+                "home",
+                "scan-folder",
+                "put-all-on-list",
+                "open-list",
+                "refresh"
+            ],
+            "nothing is left to confirm"
         );
     }
 

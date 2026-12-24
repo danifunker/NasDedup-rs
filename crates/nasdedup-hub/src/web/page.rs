@@ -883,7 +883,8 @@ pub fn table(f: &Frame<'_>, view: &View, offered: &HashMap<String, bool>) -> Str
         );
     }
     // A tick before each file that may go, and a look at songs, videos and pictures.
-    let picks = !offered.is_empty();
+    // Of duplicates one ticks the single copies, on a page of their own.
+    let picks = !offered.is_empty() && view.page != Page::Duplicates;
     if picks {
         out.push_str(&clean::form(view.page, offered));
     }
