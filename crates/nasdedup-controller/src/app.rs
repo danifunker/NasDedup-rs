@@ -35,9 +35,10 @@ use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DocumentReport, DuplicateItem,
     DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Group, ItemKind, JunkReport,
-    Mark, Notify, Overview, PathNaming, PathStyle, ReferenceItem, ReferenceQuery, ReferenceReport,
-    Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side, SongReport, SpaceReport,
-    Standing, UsageRow, Verify, VideoReport, VolumeFigures, VolumeState, VolumeStatus,
+    Mark, Notify, Overview, PathNaming, PathStyle, PhotoReport, ReferenceItem, ReferenceQuery,
+    ReferenceReport, Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side,
+    SongReport, SpaceReport, Standing, UsageRow, Verify, VideoReport, VolumeFigures, VolumeState,
+    VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -64,6 +65,8 @@ pub enum Page {
     SongVersions,
     Videos,
     VideoVersions,
+    Photos,
+    PhotoVersions,
     MediaFolders,
     SortOut,
     Documents,
@@ -74,7 +77,7 @@ pub enum Page {
 
 impl Page {
     /// In the order the navigation lists them.
-    pub const ALL: [Page; 18] = [
+    pub const ALL: [Page; 20] = [
         Page::Volumes,
         Page::Space,
         Page::Usage,
@@ -87,6 +90,8 @@ impl Page {
         Page::SongVersions,
         Page::Videos,
         Page::VideoVersions,
+        Page::Photos,
+        Page::PhotoVersions,
         Page::MediaFolders,
         Page::SortOut,
         Page::Documents,
@@ -108,9 +113,11 @@ impl Page {
             Page::Songs => "Same songs",
             Page::Videos => "Same videos",
             Page::VideoVersions => "Video versions",
+            Page::Photos => "Same pictures",
+            Page::PhotoVersions => "Picture versions",
             Page::SongVersions => "Song versions",
             Page::SortOut => "Sort out folders",
-            Page::MediaFolders => "Music and video folders",
+            Page::MediaFolders => "Media folders",
             Page::Documents => "Similar documents",
             Page::Junk => "Potential cleanup",
             Page::Scans => "Scans",
@@ -145,6 +152,12 @@ impl Page {
             Page::Videos => {
                 "One film or episode in several files, by what they show and not by their names. The best comes first. An extra copy is one that another file replaces, languages included."
             }
+            Page::Photos => {
+                "One picture in several files: smaller, saved again, in another format, or sent by a messenger. The best comes first. An extra copy is one that another file replaces, with when and where it was taken."
+            }
+            Page::PhotoVersions => {
+                "The same shot with other colours or cut to another shape, shots taken within seconds of each other, and what is not certain. None of them counts as a copy. Where it is not certain, you can say: your answer counts from the next check on."
+            }
             Page::VideoVersions => {
                 "Videos that have much in common and are not of one length, or not certain. Where it is not certain, you can say: your answer counts from the next check on."
             }
@@ -152,7 +165,7 @@ impl Page {
                 "Cuts, remixes and other versions, which are not counted as the same song. Where that is not certain, you can say: your answer counts from the next check on."
             }
             Page::SortOut => {
-                "Every song and video of the folders you sort out, and whether the ones you compare with have it: as good, better, or not at all. Choose them on the page Music and video folders."
+                "Every song, video and picture of the folders you sort out, and whether the ones you compare with have it: as good, better, or not at all. Choose them on the page Media folders."
             }
             Page::Documents => {
                 "Drafts and other documents with much the same text, whatever their format. For keeping order: they are not copies."
@@ -176,11 +189,13 @@ impl Page {
             Page::Extracted => "No archive or disc image has all of its contents on disk as well.",
             Page::Siblings => "No archive, disk image or folder is much like another.",
             Page::Songs => "No song in several versions among the music that was read in full.",
-            Page::MediaFolders => "No music or video was read in full yet.",
+            Page::MediaFolders => "No music, video or picture was read in full yet.",
             Page::Videos => "No video in several files among those that were read in full.",
+            Page::Photos => "No picture in several files among those that were read in full.",
+            Page::PhotoVersions => "No other versions among the pictures that were read in full.",
             Page::VideoVersions => "No other versions among the videos that were read in full.",
             Page::SongVersions => "No other versions among the music that was read in full.",
-            Page::SortOut => "Choose a folder to sort out on the page Music and video folders.",
+            Page::SortOut => "Choose a folder to sort out on the page Media folders.",
             Page::Documents => "No documents much alike among those that were read in full.",
             Page::Junk => "Nothing that looks like it could be tidied up.",
             Page::Scans => "Nothing has been scanned yet.",
@@ -213,7 +228,7 @@ pub enum Command {
     SortOut,
     /// Compare with the selected music folder, or no longer.
     CompareWith,
-    /// What the user says about the two songs or videos of a row.
+    /// What the user says about the two songs, videos or pictures of a row.
     SameSong,
     OtherSong,
     /// A tick box: scan names, sizes and dates only.
@@ -406,6 +421,7 @@ struct Data {
     siblings: SiblingReport,
     songs: SongReport,
     videos: VideoReport,
+    photos: PhotoReport,
     sorted: Sorted,
     documents: DocumentReport,
     junk: JunkReport,
@@ -819,7 +835,7 @@ impl AppController {
                 out.push(button(Command::SortOut, "Sort out", one));
                 out.push(button(Command::CompareWith, "Compare with", one));
             }
-            Page::SongVersions | Page::VideoVersions => {
+            Page::SongVersions | Page::VideoVersions | Page::PhotoVersions => {
                 let one = self.loading == 0 && self.chosen_pair().is_some();
                 out.push(button(Command::SameSong, "The same", one));
                 out.push(button(Command::OtherSong, "Not the same", one));
@@ -831,6 +847,7 @@ impl AppController {
             | Page::Siblings
             | Page::Songs
             | Page::Videos
+            | Page::Photos
             | Page::SortOut
             | Page::Documents
             | Page::Junk
@@ -913,6 +930,8 @@ impl AppController {
             Page::SongVersions => self.song_versions_table(),
             Page::Videos => self.videos_table(),
             Page::VideoVersions => self.video_versions_table(),
+            Page::Photos => self.photos_table(),
+            Page::PhotoVersions => self.photo_versions_table(),
             Page::SortOut => self.sorted_table(),
             Page::Documents => self.documents_table(),
             Page::Junk => self.junk_table(),
@@ -1369,6 +1388,7 @@ impl AppController {
         });
         self.ask(ShowAction::Songs);
         self.ask(ShowAction::Videos);
+        self.ask(ShowAction::Photos);
         self.ask_to_sort();
         self.ask(ShowAction::Documents);
         self.ask(ShowAction::Junk);
@@ -1772,9 +1792,11 @@ impl AppController {
             ShowEffect::Songs(report) => self.data.songs = report,
             ShowEffect::SortedOut(rows) => self.data.sorted = rows,
             ShowEffect::Videos(report) => self.data.videos = report,
+            ShowEffect::Photos(report) => self.data.photos = report,
             ShowEffect::Answered => {
                 self.ask(ShowAction::Songs);
                 self.ask(ShowAction::Videos);
+                self.ask(ShowAction::Photos);
             }
             ShowEffect::Documents(report) => self.data.documents = report,
             ShowEffect::Junk(report) => self.data.junk = report,
@@ -1883,6 +1905,8 @@ impl Controller for AppController {
                     | Page::SongVersions
                     | Page::Videos
                     | Page::VideoVersions
+                    | Page::Photos
+                    | Page::PhotoVersions
                     | Page::MediaFolders
                     | Page::SortOut
                     | Page::Documents
@@ -2291,6 +2315,8 @@ mod tests {
             (Page::SongVersions, 0),
             (Page::Videos, 0),
             (Page::VideoVersions, 0),
+            (Page::Photos, 0),
+            (Page::PhotoVersions, 0),
             (Page::SortOut, 0),
             (Page::Documents, 0),
             (Page::Junk, 0),

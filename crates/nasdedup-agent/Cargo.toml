@@ -19,7 +19,7 @@ name = "generate_cli_docs"
 path = "examples/generate_cli_docs.rs"
 
 [features]
-default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos"]
+default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos", "photos"]
 gzip = ["nasdedup-controller/gzip"]
 bzip2 = ["nasdedup-controller/bzip2"]
 xz = ["nasdedup-controller/xz"]
@@ -36,6 +36,7 @@ rar = ["nasdedup-controller/rar"]
 rb-disk = ["nasdedup-controller/rb-disk"]
 music = ["nasdedup-controller/music"]
 videos = ["nasdedup-controller/videos"]
+photos = ["nasdedup-controller/photos"]
 documents = ["nasdedup-controller/documents"]
 
 [lints]

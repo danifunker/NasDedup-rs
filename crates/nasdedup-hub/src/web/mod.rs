@@ -207,6 +207,7 @@ impl Web {
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
             (true, "/songs/answer", true) => self.answer_songs(ask, "/song-versions"),
+            (true, "/photos/answer", true) => self.answer_songs(ask, "/photo-versions"),
             (true, "/videos/answer", true) => self.answer_songs(ask, "/video-versions"),
             (true, _, _) => message(404, "There is no such page."),
             // Before anything else, whoever comes first chooses the password.
@@ -364,7 +365,7 @@ impl Web {
         }
     }
 
-    /// What the user says about two songs or videos. It is stored with the hub's own index, which is not
+    /// What the user says about two songs, videos or pictures. It is stored with the hub's own index, which is not
     /// made again, and in the one that is shown.
     fn answer_songs(&self, ask: &Ask, back: &str) -> Answer {
         let of = page::query_value(&ask.body, "of").unwrap_or_default();

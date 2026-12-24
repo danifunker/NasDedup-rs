@@ -19,7 +19,7 @@ workspace = true
 # A pure view over nasdedup_controller::app. Everything is gated on Windows, so
 # `cargo build --workspace` elsewhere builds a program that only says so.
 [dependencies]
-nasdedup-controller = { workspace = true, features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos"] }
+nasdedup-controller = { workspace = true, features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos", "photos"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

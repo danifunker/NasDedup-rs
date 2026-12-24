@@ -31,6 +31,7 @@ contents = [
     "**/*.{vhd,vhdx,vmdk,vdi,qcow,qcow2,dmg,sparseimage}",
     # Not opened but listened to and read, to find the same song or text in other files.
     "**/*.{mp3,mp2,m4a,m4b,aac,flac,ogg,oga,opus,wav,aif,aiff,caf,wma,ape,wv,mpc,mka}",
+    "**/*.{jpg,jpeg,jpe,png,heic,heif,hif,webp}",
     "**/*.{mp4,m4v,mov,mkv,webm,vob,mpg,mpeg,ts,mts,m2ts,m2t,tp,trp}",
     "**/*.{pdf,doc,docx,docm,dot,dotx,rtf,odt,epub,txt,md,rst,tex,htm,html}",
     "**/*.{xls,xlsx,xlsm,ods,ppt,pptx,pptm,pps,ppsx,odp}",

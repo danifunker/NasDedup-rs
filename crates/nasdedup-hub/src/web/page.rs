@@ -68,6 +68,8 @@ pub fn name(page: Page) -> &'static str {
         Page::SortOut => "sort-out",
         Page::Videos => "videos",
         Page::VideoVersions => "video-versions",
+        Page::Photos => "photos",
+        Page::PhotoVersions => "photo-versions",
         Page::MediaFolders => "media-folders",
         Page::Documents => "documents",
         Page::Junk => "cleanup",
@@ -596,6 +598,7 @@ pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
                 format!("/review?of={}&amp;group={}", encode(of), group_name(*group))
             }
             Some(Act::Between) => "/between".into(),
+            Some(Act::See(page)) => format!("/{}", name(*page)),
             Some(Act::Computers) if f.agents => "/computers".into(),
             _ => String::new(),
         };
@@ -804,12 +807,13 @@ pub fn table(f: &Frame<'_>, view: &View) -> String {
     }
     // Two ticks before each folder, and two buttons before each pair of songs.
     let folders = view.page == Page::MediaFolders;
-    let songs = matches!(view.page, Page::SongVersions | Page::VideoVersions);
-    let answers = if view.page == Page::VideoVersions {
-        "videos"
-    } else {
-        "songs"
+    let answers = match view.page {
+        Page::SongVersions => Some("songs"),
+        Page::VideoVersions => Some("videos"),
+        Page::PhotoVersions => Some("photos"),
+        _ => None,
     };
+    let (songs, answers) = (answers.is_some(), answers.unwrap_or_default());
     if folders {
         out.push_str(
             "<form method=\"get\" action=\"/sort-out\"><p>Tick the folders to sort out, and the ones to \

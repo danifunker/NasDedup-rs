@@ -100,7 +100,34 @@ fn set_password(tmp: &Path, password: &str) {
     assert!(child.wait().unwrap().success());
 }
 
-const PAGES: [&str; 21] = [
+/// A picture of blocks; `level` is how hard it is packed.
+fn picture(level: u32) -> Vec<u8> {
+    let mut rows = Vec::new();
+    for y in 0..200u32 {
+        rows.push(0);
+        rows.extend((0..240u32).map(|x| ((x / 30 * 7 + y / 25 * 11) * 37 % 251) as u8));
+    }
+    let mut packed = Vec::new();
+    let mut packer = flate2::write::ZlibEncoder::new(&mut packed, flate2::Compression::new(level));
+    packer.write_all(&rows).unwrap();
+    packer.finish().unwrap();
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let head = [
+        &240u32.to_be_bytes()[..],
+        &200u32.to_be_bytes(),
+        &[8, 0, 0, 0, 0],
+    ]
+    .concat();
+    for (name, body) in [(b"IHDR", head), (b"IDAT", packed), (b"IEND", Vec::new())] {
+        let body = [&name[..], &body].concat();
+        out.extend((body.len() as u32 - 4).to_be_bytes());
+        out.extend(&body);
+        out.extend(crc32fast::hash(&body).to_be_bytes());
+    }
+    out
+}
+
+const PAGES: [&str; 23] = [
     "/",
     "/figures",
     "/between",
@@ -117,6 +144,8 @@ const PAGES: [&str; 21] = [
     "/media-folders",
     "/videos",
     "/video-versions",
+    "/photos",
+    "/photo-versions",
     "/sort-out",
     "/documents",
     "/cleanup",
@@ -185,11 +214,17 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("R&D &lt;i&gt;.bin"), vec![7u8; 1 << 20]).unwrap();
         fs::write(folder.join("own.txt"), share).unwrap();
+        fs::write(
+            folder.join("saved.png"),
+            picture(if share == "A" { 9 } else { 0 }),
+        )
+        .unwrap();
     }
     let mut round = hub(tmp.path())
         .arg("serve")
         .arg("--shares")
         .arg(tmp.path().join("shares"))
+        .arg("--compare")
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -219,6 +254,8 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     // The first page says it in a line, and leads to the files.
     let first = web.ask("GET /", &[&cookie], "");
     assert!(first.contains("More than once on the NAS"), "{first}");
+    // The same picture, packed twice.
+    assert!(first.contains("href=\"/photos\""), "{first}");
     let at = first
         .find("/review?of=")
         .unwrap_or_else(|| panic!("{first}"));

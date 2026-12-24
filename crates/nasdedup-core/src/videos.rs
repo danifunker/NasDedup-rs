@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::alike::{known, stored, Groups, Known, Place};
 use crate::db::Db;
 use crate::songs::{answers, key_of, Answers, Judged};
-use crate::sorting::{sorted, Akin, Folder, FolderRow, Folders, Graded, SortedRow};
+use crate::sorting::{sorted, Akin, Folder, FolderRow, Folders, Graded, Media, SortedRow};
 
 mod rhythm;
 pub use rhythm::Rhythm;
@@ -484,7 +484,7 @@ pub(crate) fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Option<Vid
         ..VideoReport::default()
     };
     let mut folders = Folders::default();
-    folders.video = true;
+    folders.media = Media::Videos;
     for group in &groups {
         folders.add(&all, group);
         // Images that are byte for byte the same are found without this.

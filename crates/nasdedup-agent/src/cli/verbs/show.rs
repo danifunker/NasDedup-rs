@@ -8,9 +8,9 @@ use nasdedup_controller::show::{ShowAction, ShowController, ShowEffect, VersionI
 use nasdedup_controller::{
     local_time_at, Amount, ContainerRow, Contents, DocumentReport, DuplicateQuery, DuplicateReport,
     ErrorRow, ExtractedRow, Finding, FlagRow, FolderRow, Group, ItemKind, JunkReport, Kin,
-    Overview, ReferenceQuery, ReferenceReport, Related, RelatedVideo, Relation, Role, ScanRow,
-    SenderRow, SiblingReport, Side, SongReport, SortedRow, SpaceReport, Standing, Tally, UsageRow,
-    VideoKin, VideoReport, VolumeStatus,
+    Overview, PhotoKin, PhotoReport, ReferenceQuery, ReferenceReport, Related, RelatedPhoto,
+    RelatedVideo, Relation, Role, ScanRow, SenderRow, SiblingReport, Side, SongReport, SortedRow,
+    SpaceReport, Standing, Tally, UsageRow, VideoKin, VideoReport, VolumeStatus,
 };
 
 use crate::cli::drive::{self, Waker};
@@ -131,6 +131,28 @@ pub enum ShowCommand {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// List the pictures that are there in several files: smaller, saved again, in
+    /// another format or sent by a messenger. Read are JPEG, HEIC, PNG and WebP. Only
+    /// pictures that were read in full count.
+    Photos {
+        /// Compare each folder with pictures with everything outside it.
+        #[arg(long)]
+        folders: bool,
+        /// List edited, doubtful and next shots instead, which are not counted as the
+        /// same.
+        #[arg(long, conflicts_with = "folders")]
+        versions: bool,
+        /// Go through all pictures in this folder: is each one elsewhere, and as good?
+        /// May be given more than once.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["folders", "versions"])]
+        sort_out: Vec<PathBuf>,
+        /// With --sort-out: look only in this folder. May be given more than once.
+        #[arg(long, value_name = "DIR", requires = "sort_out")]
+        against: Vec<PathBuf>,
+        /// Show at most this many.
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
     /// List documents with much the same text, whatever their format, the newest
     /// of each group first. They are not copies and are in no other figure.
     Documents {
@@ -165,12 +187,16 @@ pub enum ShowCommand {
 pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
     let versions = matches!(
         &cmd,
-        ShowCommand::Songs { versions: true, .. } | ShowCommand::Videos { versions: true, .. }
+        ShowCommand::Songs { versions: true, .. }
+            | ShowCommand::Videos { versions: true, .. }
+            | ShowCommand::Photos { versions: true, .. }
     );
     let of_videos = matches!(&cmd, ShowCommand::Videos { .. });
+    let of_photos = matches!(&cmd, ShowCommand::Photos { .. });
     let (folders, limit) = match &cmd {
         ShowCommand::Songs { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Videos { folders, limit, .. } => (*folders, *limit),
+        ShowCommand::Photos { folders, limit, .. } => (*folders, *limit),
         ShowCommand::Documents { limit } | ShowCommand::Junk { limit } => (false, *limit),
         _ => (false, 0),
     };
@@ -204,6 +230,13 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
             tidy: against,
         },
         ShowCommand::Videos { .. } => ShowAction::Videos,
+        ShowCommand::Photos {
+            sort_out, against, ..
+        } if !sort_out.is_empty() => ShowAction::SortOutPaths {
+            messy: sort_out,
+            tidy: against,
+        },
+        ShowCommand::Photos { .. } => ShowAction::Photos,
         ShowCommand::Documents { .. } => ShowAction::Documents,
         ShowCommand::Junk { .. } => ShowAction::Junk,
         ShowCommand::Computers => ShowAction::Computers,
@@ -258,6 +291,22 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
                 false => print_videos(&r),
             }
         }
+        ShowEffect::Photos(mut r) => {
+            r.rows.truncate(limit);
+            r.folders.truncate(limit);
+            r.related.truncate(limit);
+            match json {
+                true => emit_envelope(&r, exit::SUCCESS)?,
+                false if folders => print_folders(&r.folders),
+                false if versions => print_photo_versions(&r),
+                false => print_photos(&r),
+            }
+        }
+        ShowEffect::SortedOut(r) if json && of_photos => {
+            let rows: Vec<_> = r.photos.iter().take(limit).collect();
+            emit_envelope(&rows, exit::SUCCESS)?;
+        }
+        ShowEffect::SortedOut(r) if of_photos => print_sorted(&r.photos, limit),
         ShowEffect::SortedOut(r) if json && of_videos => {
             emit_envelope(
                 &r.videos.iter().take(limit).collect::<Vec<_>>(),
@@ -749,6 +798,50 @@ fn print_sorted<F>(all: &[SortedRow<F>], limit: usize) {
             of().count(),
             format_size(bytes)
         );
+    }
+}
+
+fn print_photos(report: &PhotoReport) {
+    for picture in &report.rows {
+        println!("{}", picture.title);
+        for (n, v) in picture.versions.iter().enumerate() {
+            let how = match (n, v.copy, v.extra) {
+                (0, _, _) => "best",
+                (_, true, _) => "same file",
+                (_, _, true) => "extra copy",
+                _ => "has its own",
+            };
+            let f = &v.facts;
+            let (size, bytes) = (
+                format!("{}x{}", f.width, f.height),
+                format_size(v.file.bytes),
+            );
+            let place = v.file.shown();
+            println!("  {how:<11} {size:>10} {:<4} {bytes:>10} {place}", f.format);
+            if !v.own.is_empty() {
+                println!("  {:<11} {}", "", v.own.join(", "));
+            }
+        }
+    }
+    println!(
+        "{} pictures, {} in several files, {} in extra copies",
+        report.files,
+        report.pictures,
+        format_size(report.extra_bytes)
+    );
+}
+
+fn print_photo_versions(report: &PhotoReport) {
+    for r in &report.related {
+        let how = match r.kin {
+            PhotoKin::Unsure => "maybe the same",
+            PhotoKin::Edited => "edited",
+            PhotoKin::NextShot => "seconds apart",
+        };
+        let file = |r: &RelatedPhoto| r.files.first().map_or(String::new(), |f| f.shown());
+        let ask = if r.open { "? " } else { "  " };
+        println!("{ask}{how:<15} {}", file(&r.one));
+        println!("  {:>3}% alike      {}", r.alike, file(&r.other));
     }
 }
 

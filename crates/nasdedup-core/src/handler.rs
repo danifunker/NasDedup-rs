@@ -58,6 +58,7 @@ pub enum LookKind {
     Music,
     Document,
     Video,
+    Photo,
 }
 
 impl LookKind {
@@ -66,6 +67,7 @@ impl LookKind {
             LookKind::Music => "music",
             LookKind::Document => "document",
             LookKind::Video => "video",
+            LookKind::Photo => "photo",
         }
     }
 }
@@ -74,7 +76,8 @@ impl LookKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Look {
     pub kind: LookKind,
-    /// JSON: the `Facts` of [`crate::songs`], [`crate::documents`] or [`crate::videos`].
+    /// JSON: the `Facts` of [`crate::songs`], [`crate::documents`], [`crate::videos`] or
+    /// [`crate::photos`].
     pub facts: String,
     /// What it is recognised by; empty when it could not be made.
     pub print: Vec<u32>,
@@ -86,6 +89,7 @@ impl Look {
         let facts = match self.kind {
             LookKind::Music => serde_json::from_str::<crate::songs::Facts>(&self.facts).is_ok(),
             LookKind::Video => serde_json::from_str::<crate::videos::Facts>(&self.facts).is_ok(),
+            LookKind::Photo => serde_json::from_str::<crate::photos::Facts>(&self.facts).is_ok(),
             LookKind::Document => {
                 serde_json::from_str::<crate::documents::Facts>(&self.facts).is_ok()
             }

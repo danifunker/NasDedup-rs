@@ -27,6 +27,7 @@ pub mod junk;
 #[allow(unsafe_code)]
 pub mod lend;
 mod opener;
+pub mod photos;
 #[allow(unsafe_code)]
 pub mod platform;
 pub mod query;

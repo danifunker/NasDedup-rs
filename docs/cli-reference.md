@@ -196,6 +196,18 @@ List the films and episodes that are there in several files, by what they show a
 | `--against <DIR>` | With --sort-out: look only in this folder. May be given more than once |
 | `--limit <N>` | Show at most this many |
 
+### `nasdedup show photos`
+
+List the pictures that are there in several files: smaller, saved again, in another format or sent by a messenger. Read are JPEG, HEIC, PNG and WebP. Only pictures that were read in full count
+
+| Argument | Description |
+| --- | --- |
+| `--folders` | Compare each folder with pictures with everything outside it |
+| `--versions` | List edited, doubtful and next shots instead, which are not counted as the same |
+| `--sort-out <DIR>` | Go through all pictures in this folder: is each one elsewhere, and as good? May be given more than once |
+| `--against <DIR>` | With --sort-out: look only in this folder. May be given more than once |
+| `--limit <N>` | Show at most this many |
+
 ### `nasdedup show documents`
 
 List documents with much the same text, whatever their format, the newest of each group first. They are not copies and are in no other figure

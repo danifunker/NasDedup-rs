@@ -1,5 +1,5 @@
 //! What is worked out after a scan about songs ([`crate::songs`]), documents
-//! ([`crate::documents`]), videos ([`crate::videos`]) and what may be tidied up ([`crate::junk`]), and kept in `results`
+//! ([`crate::documents`]), videos ([`crate::videos`]), pictures ([`crate::photos`]) and what may be tidied up ([`crate::junk`]), and kept in `results`
 //! until the index changes. They share how they are kept and how files are read.
 
 use std::collections::HashMap;
@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::db::Db;
 use crate::handler::print_from;
 use crate::tree::join;
-use crate::{documents, junk, songs, videos};
+use crate::{documents, junk, photos, songs, videos};
 
 /// In `meta` while the results are older than the index.
 const OUTDATED: &str = "alike_outdated";
@@ -87,6 +87,10 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
             return Ok(false);
         };
         keep(db, videos::NAME, &videos)?;
+        let Some(photos) = photos::work_out(db, stopped)? else {
+            return Ok(false);
+        };
+        keep(db, photos::NAME, &photos)?;
         // Last: that it is there says that all are.
         keep(db, junk::NAME, &junk::work_out(db)?)?;
         anyhow::Ok(true)

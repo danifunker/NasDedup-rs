@@ -473,6 +473,9 @@ pub(crate) fn save_look(
         "DELETE FROM video_pairs WHERE one = ?1",
         "DELETE FROM video_pairs WHERE other = ?1",
         "DELETE FROM video_seen WHERE content_hash = ?1",
+        "DELETE FROM photo_pairs WHERE one = ?1",
+        "DELETE FROM photo_pairs WHERE other = ?1",
+        "DELETE FROM photo_seen WHERE content_hash = ?1",
     ] {
         conn.prepare_cached(sql)?.execute(params![hash])?;
     }
@@ -501,6 +504,7 @@ pub(crate) fn look_of(conn: &Connection, hash: &[u8]) -> Result<Option<crate::ha
             kind: match r.get_ref(0)?.as_str()? {
                 "music" => LookKind::Music,
                 "video" => LookKind::Video,
+                "photo" => LookKind::Photo,
                 _ => LookKind::Document,
             },
             facts: r.get(1)?,

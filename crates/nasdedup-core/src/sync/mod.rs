@@ -16,7 +16,7 @@
 //! - **Network shares are not sent**: the machine they are on sends its own files, and
 //!   they would look like copies of themselves.
 //! - **What is sent** is names, sizes, dates, owners and checksums, what is in archives, and of
-//!   songs and documents their tags or title and a fingerprint. Never the contents of a file.
+//!   songs, videos, pictures and documents their tags or title and a fingerprint. Never the contents of a file.
 //! - Copies on two machines are only found where both read them. So the hub answers with the
 //!   sizes ([`wanted`]) of which it knows files elsewhere, and the agent's next comparison
 //!   samples its files of these.

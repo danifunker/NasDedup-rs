@@ -30,6 +30,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (10, include_str!("../migrations/0010_looks.sql")),
     (11, include_str!("../migrations/0011_song_answers.sql")),
     (12, include_str!("../migrations/0012_videos.sql")),
+    (13, include_str!("../migrations/0013_photos.sql")),
 ];
 
 /// The schema version this binary reads and writes.

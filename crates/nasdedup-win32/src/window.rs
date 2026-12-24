@@ -105,6 +105,8 @@ fn glyph(page: Page) -> char {
         Page::SongVersions => '\u{E8CB}',
         Page::Videos => '\u{E714}',
         Page::VideoVersions => '\u{E8B2}',
+        Page::Photos => '\u{E91B}',
+        Page::PhotoVersions => '\u{E8B9}',
         Page::SortOut => '\u{E9D9}',
         Page::Documents => '\u{E8A5}',
         Page::Junk => '\u{E74D}',

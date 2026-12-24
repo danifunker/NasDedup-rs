@@ -1,4 +1,4 @@
-//! Folders with songs or videos against others: what each has that the rest of the index does not
+//! Folders with songs, videos or pictures against others: what each has that the rest of the index does not
 //! ([`FolderRow`]), and file by file whether chosen folders have what is in others ([`sorted`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -25,17 +25,25 @@ pub(crate) trait Graded: Clone {
     }
 }
 
-/// What a folder's songs or videos are to the rest of the index.
+/// What is looked at in a folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Media {
+    #[default]
+    Music,
+    Videos,
+    Photos,
+}
+
+/// What a folder's songs, videos or pictures are to the rest of the index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderRow {
-    /// Videos, not songs.
     #[serde(default)]
-    pub video: bool,
+    pub media: Media,
     pub volume_id: String,
     pub path: String,
     pub files: u64,
     pub bytes: u64,
-    /// Songs or films, however many files each has in the folder.
+    /// Songs, films or pictures, however many files each has in the folder.
     pub songs: u64,
     /// Elsewhere as good or better.
     pub covered: u64,
@@ -191,7 +199,7 @@ pub(crate) fn sorted<F: Graded>(
 #[derive(Default)]
 pub(crate) struct Folders {
     rows: HashMap<(String, String), FolderRow>,
-    pub video: bool,
+    pub media: Media,
 }
 
 impl Folders {
@@ -212,7 +220,7 @@ impl Folders {
         for ((volume, folder), here) in inside {
             let row = self.rows.entry((volume.to_string(), folder.to_string()));
             let row = row.or_insert_with(|| FolderRow {
-                video: self.video,
+                media: self.media,
                 volume_id: volume.to_string(),
                 path: folder.to_string(),
                 ..FolderRow::default()

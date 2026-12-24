@@ -4,17 +4,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nasdedup_core::{
-    db, documents, duplicates, junk, query, reference, siblings, songs, sorting, sync, videos,
-    volumes, whereabouts, Db, Rules,
+    db, documents, duplicates, junk, photos, query, reference, siblings, songs, sorting, sync,
+    videos, volumes, whereabouts, Db, Rules,
 };
 use serde::Serialize;
 
 use crate::job::{Job, Notify};
 use crate::{
     ContainerRow, Contents, Controller, DocumentReport, DuplicateQuery, DuplicateReport, ErrorRow,
-    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, MediaFolder, Overview, ReferenceQuery,
-    ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFacts, SongReport, SortedRow,
-    SpaceReport, UsageRow, VideoFacts, VideoReport, VolumeStatus,
+    ExtractedRow, Failure, FailureKind, FlagRow, JunkReport, MediaFolder, Overview, PhotoFacts,
+    PhotoReport, ReferenceQuery, ReferenceReport, ScanRow, SenderRow, SiblingReport, SongFacts,
+    SongReport, SortedRow, SpaceReport, UsageRow, VideoFacts, VideoReport, VolumeStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +53,9 @@ pub enum ShowAction {
     Songs,
     /// Films and episodes in several files.
     Videos,
-    /// Every song and video of some folders, and whether others have it.
+    /// Pictures in several files.
+    Photos,
+    /// Every song, video and picture of some folders, and whether others have it.
     SortOut {
         messy: Vec<MediaFolder>,
         tidy: Vec<MediaFolder>,
@@ -105,6 +107,7 @@ pub enum ShowEffect {
     Siblings(SiblingReport),
     Songs(SongReport),
     Videos(VideoReport),
+    Photos(PhotoReport),
     SortedOut(Sorted),
     /// It is stored, and the songs are to be read again.
     Answered,
@@ -178,12 +181,14 @@ fn open(path: &Path) -> Result<Db, Failure> {
 pub struct Sorted {
     pub songs: Vec<SortedRow<SongFacts>>,
     pub videos: Vec<SortedRow<VideoFacts>>,
+    pub photos: Vec<SortedRow<PhotoFacts>>,
 }
 
 fn sort_out(db: &Db, messy: &[MediaFolder], tidy: &[MediaFolder]) -> anyhow::Result<Sorted> {
     Ok(Sorted {
         songs: songs::sort_out(db, messy, tidy)?,
         videos: videos::sort_out(db, messy, tidy)?,
+        photos: photos::sort_out(db, messy, tidy)?,
     })
 }
 
@@ -234,6 +239,7 @@ impl Controller for ShowController {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
             ShowAction::Songs => self.query(|db| Ok(ShowEffect::Songs(songs::songs(db)?))),
+            ShowAction::Photos => self.query(|db| Ok(ShowEffect::Photos(photos::photos(db)?))),
             ShowAction::Videos => self.query(|db| Ok(ShowEffect::Videos(videos::videos(db)?))),
             ShowAction::SortOut { messy, tidy } => {
                 self.query(move |db| Ok(ShowEffect::SortedOut(sort_out(db, &messy, &tidy)?)))

@@ -32,3 +32,6 @@ sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# To make the picture that is looked at.
+crc32fast.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

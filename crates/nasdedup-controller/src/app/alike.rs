@@ -1,4 +1,4 @@
-//! The pages about songs, videos, documents and what may be tidied up. Each row is one file, those
+//! The pages about songs, videos, pictures, documents and what may be tidied up. Each row is one file, those
 //! that belong together one after the other, the best or newest first.
 
 use std::path::PathBuf;
@@ -7,8 +7,9 @@ use super::{counted, left, name_of, right, text, AppController, AppEffect, Page}
 use crate::show::ShowAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    Care, Finding, FolderRow, JunkRow, Kin, MediaFolder, Related, RelatedRow, RelatedVideo,
-    Relation, SongFacts, SortedRow, VideoFacts, VideoKin, VideoPair, VideoSound, VolumeState,
+    Care, Finding, FolderRow, JunkRow, Kin, Media, MediaFolder, PhotoFacts, PhotoKin, PhotoPair,
+    Related, RelatedPhoto, RelatedRow, RelatedVideo, Relation, SongFacts, SortedRow, VideoFacts,
+    VideoKin, VideoPair, VideoSound, VolumeState,
 };
 
 /// Files listed on one page; the status line has the figures of all.
@@ -119,6 +120,23 @@ fn tracks(f: &VideoFacts) -> String {
         true => "no sound".into(),
         false => f.sounds.iter().map(one).collect::<Vec<_>>().join(", "),
     }
+}
+
+/// `4032 x 3024 HEIC`, with what else says how good it is.
+fn shot(f: &PhotoFacts) -> String {
+    let mut out = format!("{} x {} {}", f.width, f.height, f.format);
+    if let Some(quality) = f.quality {
+        out.push_str(&format!(" {quality}%"));
+    }
+    if f.grey {
+        out.push_str(", grey");
+    }
+    out
+}
+
+/// By the camera's own clock.
+fn taken(f: &PhotoFacts) -> String {
+    f.taken_at().unwrap_or_default()
 }
 
 /// The languages of the subtitles, each once.
@@ -324,6 +342,88 @@ impl AppController {
         self.place(&file.volume_id, &file.shown())
     }
 
+    pub(super) fn photos_table(&self) -> Table {
+        let all = self.data.photos.rows.iter();
+        let all = all.flat_map(|p| p.versions.iter().enumerate().map(move |v| (p, v)));
+        let row = |(picture, (n, v)): (&crate::PhotoRow, (usize, &crate::PhotoVersion))| Row {
+            key: key(&v.file.volume_id, &v.file.path),
+            cells: vec![
+                text(picture.title.clone()),
+                text(match (n, v.copy, v.extra) {
+                    (0, _, _) => "Best version",
+                    (_, true, _) => "The same file",
+                    (_, _, true) => "Extra copy",
+                    _ if v.own.is_empty() => "Larger or finer",
+                    _ => "Has something of its own",
+                }),
+                text(v.own.join(", ")),
+                text(shot(&v.facts)),
+                text(taken(&v.facts)),
+                Cell::Size(Some(v.file.bytes)),
+                text(self.shown(&v.file)),
+                text(v.facts.camera.clone().unwrap_or_default()),
+                text(v.facts.edited_with.clone().unwrap_or_default()),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Picture", 30),
+                left("Compared", 24),
+                left("Not in the best", 26),
+                left("Size and format", 24),
+                left("Taken", 18),
+                right("Size", 11),
+                left("File", 80),
+                left("Camera", 24),
+                left("Edited with", 20),
+            ],
+            rows: all.take(SHOWN).map(row).collect(),
+        }
+    }
+
+    pub(super) fn photo_versions_table(&self) -> Table {
+        let place = |r: &RelatedPhoto| self.first_of(&r.files);
+        let row = |r: &PhotoPair| Row {
+            key: format!("{}|{}", r.one.key, r.other.key),
+            cells: vec![
+                text(if r.open { "Please say" } else { "" }),
+                text(match r.kin {
+                    PhotoKin::Unsure => "Maybe the same",
+                    PhotoKin::Edited => "The same shot, edited",
+                    PhotoKin::NextShot => "Taken seconds apart",
+                }),
+                text(place(&r.one)),
+                text(place(&r.other)),
+                text(format!("{}%", r.alike)),
+                text(shot(&r.one.facts)),
+                text(shot(&r.other.facts)),
+                text(taken(&r.one.facts)),
+                text(taken(&r.other.facts)),
+            ],
+        };
+        Table {
+            columns: vec![
+                left("Question", 12),
+                left("Compared", 24),
+                left("One file", 66),
+                left("Other file", 66),
+                right("Alike", 7),
+                left("Size and format", 24),
+                left("The other's", 24),
+                left("Taken", 18),
+                left("The other", 18),
+            ],
+            rows: self
+                .data
+                .photos
+                .related
+                .iter()
+                .take(SHOWN)
+                .map(row)
+                .collect(),
+        }
+    }
+
     /// The first of some files, and how many more there are.
     fn first_of(&self, files: &[crate::AlikePlace]) -> String {
         let at = files.first().map_or(String::new(), |f| self.shown(f));
@@ -409,6 +509,7 @@ impl AppController {
             .videos
             .iter()
             .map(|r| shown(r, film, r.facts.duration_ms));
+        let photos = sorted.photos.iter().map(|r| shown(r, shot, 0));
         let row = |r: Shown<'_>| {
             let (file, found) = r.row;
             let [here, there] = r.quality;
@@ -419,7 +520,10 @@ impl AppController {
                     text(finding(found)),
                     text(here),
                     text(there),
-                    text(length(r.ms)),
+                    text(match r.ms {
+                        0 => String::new(),
+                        ms => length(ms),
+                    }),
                     Cell::Size(Some(file.bytes)),
                     text(self.shown(file)),
                     text(r.other.map_or(String::new(), |f| self.shown(f))),
@@ -437,15 +541,24 @@ impl AppController {
                 left("File", 66),
                 left("The other one", 66),
             ],
-            rows: songs.chain(videos).take(SHOWN * 4).map(row).collect(),
+            rows: songs
+                .chain(videos)
+                .chain(photos)
+                .take(SHOWN * 4)
+                .map(row)
+                .collect(),
         }
     }
 
-    /// Those with music and those with videos, the larger first of each.
+    /// Those with music, with videos and with pictures, the larger first of each.
     fn media_folders(&self) -> impl Iterator<Item = &FolderRow> {
-        let (songs, videos) = (&self.data.songs.folders, &self.data.videos.folders);
-        let half = SHOWN / 2;
-        songs.iter().take(half).chain(videos.iter().take(half))
+        let data = &self.data;
+        let all = [
+            &data.songs.folders,
+            &data.videos.folders,
+            &data.photos.folders,
+        ];
+        all.into_iter().flat_map(|f| f.iter().take(SHOWN / 3))
     }
 
     pub(super) fn media_folders_table(&self) -> Table {
@@ -453,7 +566,11 @@ impl AppController {
             key: key(&f.volume_id, &f.path),
             cells: vec![
                 text(self.place(&f.volume_id, &f.path)),
-                text(if f.video { "Video" } else { "Music" }),
+                text(match f.media {
+                    Media::Music => "Music",
+                    Media::Videos => "Video",
+                    Media::Photos => "Pictures",
+                }),
                 text({
                     let here = |all: &[MediaFolder]| {
                         all.iter().any(|(v, p)| *v == f.volume_id && *p == f.path)
@@ -475,7 +592,7 @@ impl AppController {
         Table {
             columns: vec![
                 left("Folder", 56),
-                left("Holds", 7),
+                left("Holds", 9),
                 left("Chosen", 14),
                 right("Works", 8),
                 right("As good elsewhere", 18),
@@ -598,12 +715,30 @@ impl AppController {
                     "{pairs} of versions, {open} of them for you to say"
                 ))
             }
+            Page::Photos if self.data.photos.files > 0 => {
+                let p = &self.data.photos;
+                Some(format!(
+                    "{} looked at. {} in several files; the extra copies take {}",
+                    counted(p.files, "picture"),
+                    p.pictures,
+                    format_size(p.extra_bytes)
+                ))
+            }
+            Page::PhotoVersions if !self.data.photos.related.is_empty() => {
+                let all = &self.data.photos.related;
+                let open = all.iter().filter(|r| r.open).count();
+                let pairs = counted(all.len() as u64, "pair");
+                Some(format!(
+                    "{pairs} of versions, {open} of them for you to say"
+                ))
+            }
             Page::SortOut if !self.sorting.messy.is_empty() => {
                 let mut sums: std::collections::BTreeMap<Finding, (u64, u64)> = Default::default();
                 let sorted = &self.data.sorted;
                 let songs = sorted.songs.iter().map(|r| (r.finding, r.file.bytes));
                 let videos = sorted.videos.iter().map(|r| (r.finding, r.file.bytes));
-                for (finding, bytes) in songs.chain(videos) {
+                let photos = sorted.photos.iter().map(|r| (r.finding, r.file.bytes));
+                for (finding, bytes) in songs.chain(videos).chain(photos) {
                     let sum = sums.entry(finding).or_default();
                     *sum = (sum.0 + 1, sum.1 + bytes);
                 }
@@ -646,6 +781,11 @@ impl AppController {
             }
             Page::VideoVersions => {
                 let found = videos.iter().find(|r| pair(&r.one.key, &r.other.key, key));
+                found.and_then(|r| r.one.files.first())
+            }
+            Page::PhotoVersions => {
+                let mut all = self.data.photos.related.iter();
+                let found = all.find(|r| pair(&r.one.key, &r.other.key, key));
                 found.and_then(|r| r.one.files.first())
             }
             _ => None,

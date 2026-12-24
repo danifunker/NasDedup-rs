@@ -26,6 +26,7 @@ rar = ["nasdedup-handlers/rar"]
 rb-disk = ["nasdedup-handlers/rb-disk"]
 music = ["nasdedup-handlers/music"]
 videos = ["nasdedup-handlers/videos"]
+photos = ["nasdedup-handlers/photos"]
 documents = ["nasdedup-handlers/documents"]
 
 [lints]

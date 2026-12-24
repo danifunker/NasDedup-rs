@@ -1,6 +1,11 @@
 //! Songs and documents that are the same work in other files (docs/PLAN.md milestone 7), and how
 //! what is known of them comes to a hub.
-#![cfg(all(feature = "music", feature = "documents", feature = "videos"))]
+#![cfg(all(
+    feature = "music",
+    feature = "documents",
+    feature = "videos",
+    feature = "photos"
+))]
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,8 +13,9 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use nasdedup_core::songs::Relation;
+use nasdedup_core::sorting::Media;
 use nasdedup_core::{
-    alike, documents, junk, run_scan, songs, sync, videos, Db, Rules, ScanOptions,
+    alike, documents, junk, photos, run_scan, songs, sync, videos, Db, Rules, ScanOptions,
 };
 
 struct Fixture {
@@ -199,8 +205,8 @@ fn a_film_is_known_in_another_size_codec_and_language() {
         .find(|f| f.path.ends_with("new"))
         .unwrap();
     assert_eq!(
-        (folder.video, folder.files, folder.songs, folder.worse),
-        (true, 2, 1, 1)
+        (folder.media, folder.files, folder.songs, folder.worse),
+        (Media::Videos, 2, 1, 1)
     );
 }
 
@@ -307,6 +313,46 @@ fn an_encrypted_disc_says_so() {
     let sql = "SELECT note FROM containers";
     let note: Option<String> = fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
     assert!(note.unwrap().contains("encrypted"));
+}
+
+// M7: one picture as JPEG, HEIC, PNG and WebP, and sent small, is one, also when the JPEG lies on its
+// side; the edited one and the next shot are other pictures.
+#[test]
+fn a_picture_is_known_in_every_format_and_the_next_shot_is_another() {
+    let mut fx = Fixture::new();
+    let all = [
+        "photo.jpg",
+        "photo.heic",
+        "photo.png",
+        "photo.webp",
+        "photo-sent.jpg",
+        "photo-edited.jpg",
+        "photo-next.jpg",
+    ];
+    for file in all {
+        fx.write(&format!("pictures/{file}"), &data(file));
+    }
+    fx.scan();
+    let report = photos::photos(&fx.db).unwrap();
+    assert_eq!((report.files, report.pictures), (7, 1), "{report:#?}");
+    let versions = &report.rows[0].versions;
+    let best = &versions[0];
+    assert_eq!(name(&best.file.path), "photo.jpg");
+    assert_eq!((best.facts.width, best.facts.height), (800, 600));
+    assert_eq!(best.facts.camera.as_deref(), Some("Example One"));
+    assert_eq!(best.facts.taken_at().unwrap(), "2022-02-15 14:07");
+    assert!(best.facts.place && best.facts.edited_with.is_none());
+    assert!((80..90).contains(&best.facts.quality.unwrap()));
+    let mut names: Vec<String> = versions.iter().map(|v| name(&v.file.path)).collect();
+    names.sort();
+    let mut want = all[..5].to_vec();
+    want.sort();
+    assert_eq!(names, want);
+    assert!(versions[1..].iter().all(|v| v.extra), "{versions:#?}");
+    let kin: Vec<_> = report.related.iter().map(|r| r.kin).collect();
+    assert!(kin.contains(&photos::Kin::Edited) && kin.contains(&photos::Kin::NextShot));
+    assert!(!kin.contains(&photos::Kin::Unsure), "{:#?}", report.related);
+    assert_eq!(report.folders[0].media, Media::Photos);
 }
 
 // M7: the same text in eight formats is one family with the same words in nearly all, and another

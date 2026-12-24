@@ -478,6 +478,27 @@ impl AppController {
             one.amount = format_size(bytes);
             lines.push(one.with(Control::Button("Open"), Act::Lists));
         }
+        self.kinds(&mut lines);
+        let mut main = match working {
+            true => vec![press("Stop", Act::Stop)],
+            false => vec![
+                first("Check now", Act::CheckNow),
+                press("Full check...", Act::FullCheck),
+            ],
+        };
+        main.push(press("Settings", Act::Settings));
+        main.push(press("Advanced", Act::Advanced));
+        Screen {
+            title,
+            about,
+            lines,
+            buttons: main,
+            ..Screen::default()
+        }
+    }
+
+    /// What was found among songs, videos, pictures and documents, each with the page about it.
+    fn kinds(&self, lines: &mut Vec<Line>) {
         let (songs, documents, junk) = (&self.data.songs, &self.data.documents, &self.data.junk);
         let mut look = |title: &str, detail: String, bytes: Option<u64>, page| {
             let mut one = line(title, detail);
@@ -506,6 +527,15 @@ impl AppController {
                 Page::Videos,
             );
         }
+        let photos = &self.data.photos;
+        if photos.pictures > 0 {
+            look(
+                "The same picture in several files",
+                counted(photos.pictures, "picture"),
+                Some(photos.extra_bytes),
+                Page::Photos,
+            );
+        }
         if documents.families > 0 {
             let detail = format!(
                 "{} in {}",
@@ -517,22 +547,6 @@ impl AppController {
         if junk.bytes() > 0 {
             let detail = "Build output, caches, logs and the like".to_string();
             look("Potential cleanup", detail, Some(junk.bytes()), Page::Junk);
-        }
-        let mut main = match working {
-            true => vec![press("Stop", Act::Stop)],
-            false => vec![
-                first("Check now", Act::CheckNow),
-                press("Full check...", Act::FullCheck),
-            ],
-        };
-        main.push(press("Settings", Act::Settings));
-        main.push(press("Advanced", Act::Advanced));
-        Screen {
-            title,
-            about,
-            lines,
-            buttons: main,
-            ..Screen::default()
         }
     }
 
@@ -644,6 +658,7 @@ impl AppController {
             let one = line(title, detail("", &all.between)).size(&all.between);
             lines.push(one.with(Control::Button("Review"), Act::Between));
         }
+        self.kinds(&mut lines);
         let computers = match others().count() {
             0 => "None is connected yet".to_string(),
             n => format!("{} connected", counted(n as u64, "computer")),

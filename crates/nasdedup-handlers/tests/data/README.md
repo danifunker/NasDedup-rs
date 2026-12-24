@@ -13,3 +13,4 @@ the same few files (a line of text, the numbers from 1 to 3000, a tar of the fir
 | `gdi.chd`, `gdi01.bin`, `gdi02.raw`, `gdi03.bin` | A made-up Dreamcast disc as the tracks of a GDI, and the CHD that MAME's `chdman createcd` makes of them |
 | `film.*` | ffmpeg, from test pictures of random kind and length: H.264 with English sound, and that again as a smaller HEVC marked as Italian |
 | `film-dvd.iso`, `film-bd.iso` | The same film without its sound, by ffmpeg, on discs laid out by hand after the published formats: a DVD with one title set, of which the first title is the film, in two files, and the second the film backwards; and an AVCHD disc whose playlist joins two clips |
+| `photo*` | Drawn by Pillow: random spots, the JPEG on its side with a camera, date and place in EXIF; the same as HEIC (by `heic-rs`), WebP (by ffmpeg) and PNG; sent small without EXIF; with more contrast; and three seconds later, a little to the side |
