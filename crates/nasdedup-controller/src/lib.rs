@@ -19,6 +19,7 @@
 use std::path::PathBuf;
 
 pub mod app;
+pub mod background;
 pub mod compare;
 pub mod control;
 mod failure;

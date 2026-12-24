@@ -7,7 +7,7 @@ A cross-platform Rust tool that indexes files across a home network (computers a
 - Open work and risks: [OUTSTANDINGWORK.md](OUTSTANDINGWORK.md)
 - CLI reference: [docs/cli-reference.md](docs/cli-reference.md)
 
-**Nothing here modifies or deletes a scanned file.** Phases 1 and 2 are read-only; cleanup is phase 3 and does not exist yet.
+**Nothing here modifies or deletes a scanned file.** What you do not need goes on a cleanup list, and a list becomes a script that you read and run yourself.
 
 ## What works today
 
@@ -33,6 +33,9 @@ nasdedup show videos                                  # one film in several file
 nasdedup show photos                                  # one picture in several files
 nasdedup show documents                               # drafts and other versions of a text
 nasdedup show junk                                    # build output, caches, large logs
+nasdedup show search holiday 2019                     # every copy, whatever the others are called
+nasdedup show only                                    # what is on one disk only, so not backed up
+nasdedup background on --path D:\Photos               # check every day, also when nothing is open
 nasdedup show rules > rules.toml                      # edit, then: scan --rules rules.toml
 ```
 

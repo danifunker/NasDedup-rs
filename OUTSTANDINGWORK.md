@@ -57,11 +57,8 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Moved drives | A drive scanned on two machines stays with the first; the other is told so and leaves it out, until the first computer is removed on the hub | 5 |
 | Likely copies on two computers | Only a full read makes them certain, and the hub cannot ask an agent for one yet. A scan without `--quick` reads everything anyway | 6 |
 | Pairing with a hub without web pages | Not possible: a computer is let in on them, so `--agents` needs `--web` | 5 |
-| Checks while the app is closed | The app checks once a day when it is opened. Checking at night needs the Windows service (or a tray app on a Mac) | 8 |
 | Folders kept in OneDrive or iCloud | The app leaves them out and says so, until placeholders were tested on real ones | 8 |
-| The NAS's own duplicates in the native apps | Only on the web pages. The user wants them in each app too (2026-12-23): duplicates, nearly the same and similar, for lists of thousands. The hub would answer for them page by page, only to a computer that was allowed to see all of the NAS's file names; previews are a later step | 7 |
 | A hub at another port | The app only says that it cannot be reached. It could try the test container's port too, or say what to add | 5 |
-| Cleanup scripts | For Windows, and for files on the computer itself. Mac and Linux need one each, and the hub one for its own files | 7 |
 | Damaged files | A file whose contents changed without its size or dates is only found by reading it again. Nothing does that by itself yet | 6 |
 | Changing the hub's password | Only with `nasdedup-hub reset-password`; it belongs on the Settings page | 7 |
 | A report to save from the app | The hub writes `report.html` and `duplicates.csv`; the app has only its Advanced pages. The form is not decided | 7 |
@@ -95,9 +92,13 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Pictures | Read are JPEG, HEIC, PNG and WebP; camera raw files, TIFF, AVIF, GIF and BMP are not, so a raw file and its JPEG are not brought together. No HEIC from a real iPhone was tried, nor its preview. A copy that has lost its date cannot be told from a nearly identical neighbour in a series, and may be listed with that one. A crop is only found by the camera's date | 7 |
 | Videos | Read are MP4, MOV, MKV, WebM, MPEG, VOB, TS and M2TS; AVI, WMV and fragmented MP4 are not. A copy made faster for PAL (4 %), or another cut with scenes moved, is not found, nor anything under a minute and a half. The language is what the file says, which may be wrong. Tried on 76 real files and two whole seasons | 6 |
 | Films on discs | DVD and Blu-ray images, and a DVD in a folder, are compared by their titles. No DVD that was made in a factory was tried, only one laid out by hand and two AVCHD discs. A disc that is still encrypted is not compared. Not done: a Blu-ray folder whose film is cut into several clips, a DVD folder with several episodes in one title set, discs inside CHD or ZIP files, and the size of interlaced HEVC | 6 |
-| Folders that are sorted out | A list of what is there as good or better. Its rows cannot be put on a cleanup list: a script is only made when an exact copy stays, and there is none yet for files on the NAS | 7 |
 | Documents | Scanned pages have no text (no OCR), and nothing before Word 97 is read. Texts under 24 words say too little. Documents inside archives are not looked at | 6 |
-| Potential cleanup | A list only: its rows cannot be put on a cleanup list yet. Goes by names and places, so a scan with `--quick` is enough | 7 |
+| Potential cleanup | Recycle bins and what an old Windows left cannot be put on a list: the system empties those. Goes by names and places, so a scan with `--quick` is enough | 7 |
+| Cleanup scripts | Tried for real in PowerShell, Git Bash, WSL and Linux, on made-up files and copies of the test set. Not tried: on a Mac, on a Synology over SSH, and a share's `#recycle` when files are deleted over SMB. A path longer than Windows allows is left and logged. Whether a share has a recycle bin is seen by its `#recycle` folder, which some users may not see; then the script leaves the files | 7 |
+| All computers in the app | An answer about two songs, videos or pictures is only given on the hub's pages there. The hub still does all comparing; computers only read what it found. The copy takes as much disk as the hub's index, and the hub keeps one more of it | 7 |
+| Previews | A browser shows no HEIC but Safari, and plays no AVI and not every MKV; there is a playlist for VLC instead. Of a picture on another computer only a very small copy is shown | 7 |
+| Search | Reads every name each time: not measured with a million files on the NAS | 7 |
+| In the background | Only while the user is signed in. The Mac's launch agent and the Linux unit are only tried by CI | 8 |
 | Hashing parallelism | Parallel within one directory only; a folder of single large files hashes one at a time | 2 (measure on the NAS first: parallel reads on spinning disks may not help) |
 | Level 1 sniffing | Reads the first 64 KiB of each new or changed file, as the brief asks; on a build tree that is most of the scan time | 2 (measure, then consider a rule to turn it off) |
 | Windows last-access time | Reads do not update it on a default install, but the scanner does not suppress it where an admin has turned it on | 2 |
@@ -172,7 +173,7 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - Files the rules exclude are not in the index, so two folders called the same may differ in those. The help text says so; phase 3 must look at the disk.
   - A folder with a link, a placeholder, a tagged file or a file whose contents were not read is not compared as a whole; its files are.
   - An archive counts as unpacked when its files are anywhere on disk. Links and empty files inside it are not looked for, and members with only a CRC32 are matched by size and CRC32.
-  - No CSV export, and no filter by folder or size.
+  - No filter by folder or size, and only what is on one disk only can be saved as CSV.
 - **The hub's container** (`docker/`, `nasdedup-hub serve`). Open:
   - The hub only scans its own machine. Receiving and the central index are milestone 5. The web console shows this one index; choosing which scan's problems to list, search, and export are not there yet.
   - CI runs `docker/compose.yml` in Docker (`docker/hub/try-compose.sh`). It has not scanned on a NAS yet. Unknown there: the kernel's age, an older Docker's own system call filter on top of ours, and how DSM shows the volume in a container. CI scans a Btrfs volume laid out like one (`core/tests/btrfs.rs`).
@@ -181,5 +182,4 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - No check that the program is alive beyond the container's own restart.
   - The report is not sent anywhere; it is a file in the data folder.
   - The Windows service and the systemd unit (milestone 8) can use the same command and do not exist yet.
-- **Phase 3 as a review script:** the agent writes a script for the user to run instead of deleting anything itself. Under consideration, not decided.
 - **Findings of the review** that are not fixed: [clanker/REVIEW.md](clanker/REVIEW.md), "Still open".

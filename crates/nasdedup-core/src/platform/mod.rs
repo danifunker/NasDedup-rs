@@ -203,6 +203,15 @@ pub fn local_time_at(unix: i64) -> LocalTime {
     imp::local_time_at(unix)
 }
 
+/// The number of the user this runs as, where users have one.
+pub fn user_id() -> Option<u32> {
+    #[cfg(unix)]
+    // SAFETY: a plain query.
+    return Some(unsafe { libc::getuid() });
+    #[cfg(not(unix))]
+    None
+}
+
 /// Whether this process runs as root, on systems that have one.
 pub fn is_root() -> bool {
     #[cfg(unix)]

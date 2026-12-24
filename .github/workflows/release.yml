@@ -2,8 +2,8 @@ name: Release
 
 # Builds and tests every target on every push, from the first commit: the C
 # dependencies (SQLite, liblzma, libzstd) are the likeliest thing to
-# break on one platform. Installers and the release job itself arrive in
-# milestone 8 (docs/PLAN.md); until then this uploads plain binaries.
+# break on one platform. Installers (installer/README.md) are built and tried on
+# every push, and main makes a release of them.
 on:
   push:
     branches: ["**"]
@@ -116,6 +116,53 @@ jobs:
           name: nasdedup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}
           path: nasdedup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}.zip
 
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          $more = if ("${{ matrix.arch }}" -eq "arm64") { @("/DArm64") } else { @() }
+          & $iscc @more "/DMyAppVersion=${{ needs.generate-version.outputs.version }}" `
+            "/DSourceDir=$env:GITHUB_WORKSPACE\target\${{ matrix.target }}\release" `
+            "/FNasDedup-Setup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}" installer\nasdedup.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
+
+      # Installed, turned on in the background, off again, and removed.
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem installer\Output\*.exe
+          $done = Start-Process $setup.FullName "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "setup ended with $($done.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\NasDedup"
+          & $app\nasdedup.exe show version
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\files" | Out-Null
+          Set-Content "$env:RUNNER_TEMP\files\a.txt" "a"
+          & $app\nasdedup.exe background on --path "$env:RUNNER_TEMP\files"
+          if ($LASTEXITCODE -ne 0) { throw "background on failed" }
+          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          if ($run.NasDedup -notlike "*nasdedup-app.exe*--background") { throw "not started at sign-in: $($run.NasDedup)" }
+          $found = ""
+          foreach ($i in 1..60) {
+            $found = & $app\nasdedup.exe show search a.txt | Out-String
+            if ($found -like "*1 copies*") { break }
+            Start-Sleep 1
+          }
+          if ($found -notlike "*1 copies*") { throw "the background never checked: $found" }
+          & $app\nasdedup.exe background off
+          foreach ($i in 1..60) { if (-not (Get-Process nasdedup-app -ErrorAction SilentlyContinue)) { break }; Start-Sleep 1 }
+          if (Get-Process nasdedup-app -ErrorAction SilentlyContinue) { throw "it did not end" }
+          Start-Process "$app\unins000.exe" "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          Start-Sleep 3
+          if (Test-Path "$app\nasdedup.exe") { throw "it was not removed" }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-setup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}
+          path: installer\Output\*.exe
+
   build-macos:
     name: Build macOS (universal)
     needs: [generate-version]
@@ -171,6 +218,30 @@ jobs:
         with:
           name: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}
           path: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}.zip
+
+      - name: Build and try the installer
+        run: |
+          VERSION=${{ needs.generate-version.outputs.version }}
+          mkdir -p root/usr/local/bin
+          cp dist/nasdedup root/usr/local/bin/
+          PKG="nasdedup-macos-universal-$VERSION.pkg"
+          pkgbuild --root root --identifier com.nasdedup.cli --version "$(echo "$VERSION" | tr - .)" --install-location / "$PKG"
+          sudo installer -pkg "$PKG" -target /
+          /usr/local/bin/nasdedup show version
+          mkdir -p "$RUNNER_TEMP/files" && echo a > "$RUNNER_TEMP/files/a.txt"
+          # A runner has a session of its own to start it in, or none; both ways it must say so.
+          if nasdedup background on --path "$RUNNER_TEMP/files"; then
+            for i in $(seq 60); do nasdedup show search a.txt | grep -q "1 copies" && break; sleep 1; done
+            nasdedup show search a.txt | grep "1 copies"
+          fi
+          nasdedup background off
+          test ! -e "$HOME/Library/LaunchAgents/com.nasdedup.background.plist"
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-pkg-macos-universal-${{ needs.generate-version.outputs.version }}
+          path: "*.pkg"
 
   build-linux:
     name: Build Linux (${{ matrix.target }})
@@ -256,6 +327,68 @@ jobs:
         with:
           name: nasdedup-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}
           path: nasdedup-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}.tar.gz
+
+      # From the static binary, so that one package suits every distribution of any age.
+      - name: Install the packagers
+        if: ${{ matrix.apt != '' }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Build and try the packages
+        if: ${{ matrix.apt != '' }}
+        run: |
+          VERSION=$(echo "${{ needs.generate-version.outputs.version }}" | tr - .)
+          cargo deb -p nasdedup-agent --no-build --no-strip --target ${{ matrix.target }} --deb-version "$VERSION" --output nasdedup.deb
+          cargo generate-rpm -p crates/nasdedup-agent --target ${{ matrix.target }} --set-metadata "version = \"$VERSION\"" --output nasdedup.rpm
+          sudo dpkg -i nasdedup.deb
+          /usr/bin/nasdedup show version
+          mkdir -p "$RUNNER_TEMP/files" && echo a > "$RUNNER_TEMP/files/a.txt"
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for i in $(seq 20); do systemctl --user is-system-running >/dev/null 2>&1 && break; sleep 1; done
+          nasdedup background on --path "$RUNNER_TEMP/files"
+          for i in $(seq 60); do nasdedup show search a.txt | grep -q "1 copies" && break; sleep 1; done
+          nasdedup show search a.txt | grep "1 copies"
+          nasdedup background off
+          ! systemctl --user is-active nasdedup.service
+          sudo dpkg -r nasdedup-agent
+          sudo apt-get install -y rpm
+          rpm -qlp nasdedup.rpm | grep /usr/bin/nasdedup
+          for kind in deb rpm; do mv nasdedup.$kind "nasdedup-linux-$(uname -m)-${{ needs.generate-version.outputs.version }}.$kind"; done
+
+      - name: Upload packages
+        if: ${{ matrix.apt != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-packages-${{ matrix.target }}-${{ needs.generate-version.outputs.version }}
+          path: |
+            *.deb
+            *.rpm
+
+  # Everything a person installs, once all of it was built and tried. Only from main.
+  release:
+    name: Release
+    if: ${{ github.ref == 'refs/heads/main' }}
+    needs: [generate-version, lint, build-windows, build-macos, build-linux, publish-hub-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nasdedup-*
+          merge-multiple: true
+          path: files
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.generate-version.outputs.version }}
+        run: |
+          (cd files && sha256sum * | tee SHA256SUMS)
+          gh release create "$VERSION" files/* --repo ${{ github.repository }} --target ${{ github.sha }} \
+            --prerelease --title "NasDedup $VERSION" \
+            --notes "Update the hub's container and the app on your computers together: both have to be of one version. Nothing is signed, so Windows and macOS warn once."
 
   build-hub-image:
     name: Build hub image (linux/amd64)

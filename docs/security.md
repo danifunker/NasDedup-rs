@@ -73,15 +73,17 @@ Cost: one process boundary per container file, and the handle-passing code is pe
 - Agents connect out to the hub. The hub never connects to an agent and holds no credential for any machine.
 - **Pairing.** The agent connects to the address the user typed and both make a key nobody else has (Noise `NN`). From it each works out the same six digits. Somebody in between would have two connections with different numbers, and since each side commits to its share before it sees the other's, only a guess (one in a million) makes them agree. The hub shows the computer and its number on the Computers page and holds the line for 15 minutes; only somebody who is signed in can let it in, and a form from another site is refused. Then the agent gets the hub's public key and a key of its own. Anybody on the network can knock: at most 8 wait at once, and what they call themselves is only ever text.
 - The page an agent is told to open can only be a web address; the app opens nothing else.
-- After a sync the hub tells the computer where else **its own** files are, on the NAS and on other computers, by path (at most ten places for each). A computer never hears of a file it has no copy of.
+- After a sync the hub tells the computer where else **its own** files are, on the NAS and on other computers, by path (at most ten places for each). Beyond that it hears of other files only through the copy of the index (below), which the hub's user can turn off for it.
 - A computer can ask the hub to read files in full, by a digest of samples: only its own index says which those may be, and it is told nothing but the SHA-256 of files it has a copy of.
-- **Cleanup scripts** hold file names from the disks, so every text in them is quoted for PowerShell, whose quotes include the curly ones. They are written to the app's own folder and never run by it.
+- **Cleanup scripts** hold file names from the disks, so every text in them is quoted for the shell it is for; PowerShell's quotes include the curly ones. They are written to the app's own folder and never run by it.
 - **Clearing** a computer out deletes its key, its database, and its rows in the combined index.
 - **Later connections** (Noise `NKpsk0`) prove both sides and have fresh session keys. The agent's key is in `hub.json` beside its database, the hub's private key and those of the agents in `computers.json`, each for its own account only (on Windows, the user's own folder).
 - A paired computer writes only to its own database on the hub, and in the combined index only to its own volumes. A volume belongs to the first machine that sent it.
-- The hub takes these connections itself and not in the part that is shut in: before the handshake is done, a stranger reaches some hundred lines of safe Rust and the `snow` crate. At most 16 at once, each with 15 seconds to prove itself.
+- The hub takes these connections itself and not in the part that is shut in: before the handshake is done, a stranger reaches some hundred lines of safe Rust and the `snow` crate. At most 64 at once, since each computer keeps one open to hear of news, and each with 15 seconds to prove itself.
 - An agent sends metadata and hashes. File contents never leave the machine that holds them.
 - A compromised hub can read the index. It cannot read file contents, and it cannot delete anything without the signing key and a plan the agent validates against its own disk.
+
+**The index of all, on every computer (2026-12-24).** Each paired computer gets a copy of the hub's combined index, so it holds the names, sizes and checksums of the files on every other one. The hub's user can turn that off for a computer on the Computers page; it then deletes its copy the next time it hears from the hub. A copy that somebody made of it before is out of reach.
 
 ## Plans (phase 3)
 
@@ -89,15 +91,14 @@ Cost: one process boundary per container file, and the handle-passing code is pe
 - Before each removal the agent re-checks that the file still matches the hash in the plan and that the verified copy still exists.
 - The scanning service never holds write access (see above), so carrying out a plan is a different program run at a different privilege, not a mode of the scanner.
 
-### Under consideration: a script the user runs
+### Decided on 2026-12-24: a script the user runs
 
-Instead of acting, the agent writes the approved plan out as a script (bash, zsh or PowerShell) for the user to read and run in their own session. Nothing in the system then holds delete rights at all.
+Nothing in the system holds the right to delete. A cleanup list becomes a script that the user can read, runs in their own session, and answers a question of before it begins.
 
-- For: the strongest form of "nothing deletes by itself"; the user sees every path; no privileged write service to build or trust.
-- Against: a script has to re-check each file itself (hash still matches, verified copy still there) or it acts on stale data; file names with quotes, newlines or leading dashes must be quoted perfectly in three shell dialects; the hub learns the outcome only from the next scan.
-- A middle form: the script is a list of `nasdedup apply --plan <file> --item <n>` lines. The user still reviews and runs it, and the checks and quoting stay in Rust.
-
-Not decided. Phase 3.
+- It checks each file again right before it goes: size and SHA-256, that what stays is there with its size and date, that the two are not one file under two names, and that nothing in a folder of junk changed since. A link is never followed or removed.
+- Files go to the recycle bin. Where there is none they are left, unless the user asked for deleting for good.
+- Names from the disks are quoted for each shell and are never commands (`controller/src/script.rs`, tested with quotes of every kind, `$` and brackets).
+- A folder goes as a whole only when all of it is junk by its name, such as `node_modules`. Where only some files of a folder are junk, the list has those files.
 
 ## The console (milestone 7)
 
@@ -111,6 +112,8 @@ Not decided. Phase 3.
 - The pages have no script and the browser is told to run none. Names from the disks are escaped. After five wrong passwords an address has to wait, longer each time; behind a proxy all share its address.
 - The password's hash is in `accounts.json` beside the index, sessions are a file each in `sign-in`, named by the hash of their secret (`0600`). A session lasts a year, or 90 days without use, and over restarts. A new password ends them all, and so does `nasdedup-hub sign-out`.
 - The desktop shell does not use this path: it pairs like an agent.
+
+**Files on the pages (2026-12-24).** Somebody who is signed in can look at pictures and play sound and video of the hub's own shares. Only a file that is in the index is served, by its place there and not by a path from outside, never through a link, and only when its ending is one of a short list that no browser runs. The answers forbid the browser to guess another kind. The part that is on the network still opens no file: the bytes come from the hub.
 
 ## The index at rest
 

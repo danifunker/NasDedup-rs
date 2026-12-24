@@ -41,6 +41,12 @@ Paths can be shown as you would type them on the NAS itself, on Windows, a Mac o
 
 Nothing on them changes your files. They speak plain HTTP, so what crosses your network can be read there: do not forward the port to the internet. Away from home, use a VPN. With DSM's reverse proxy (Control Panel, Login Portal, Advanced) and its certificate in front of port 8420, add its address to the command: `--url=https://nas.example`.
 
+### Cleaning up
+
+Tick what you do not need on the pages of what was found, and it goes on a list under **Cleanup lists**. **Compare** shows the files beside each other first: pictures, and sound and video to play. A list becomes a script for whichever computer you want to run it on: PowerShell, Git Bash or WSL on Windows, a terminal on a Mac or Linux, or the NAS itself over SSH. For each shared folder you can say what it is called there, such as `M:\` or `/mnt/nas/media`.
+
+The script asks before it begins, checks every file again, goes on when one fails, and writes a log. Try it with `-CheckOnly` (PowerShell) or `--check-only` (bash) first. Files of the NAS go to the recycle bin of their share, so turn that on: Control Panel, Shared Folder, Edit, Enable Recycle Bin. Where there is none, files are left alone unless you ask for deleting for good.
+
 ## Your other computers
 
 Each computer scans its own files and sends the hub what it found: names, sizes, dates and checksums, never what is in a file. Copies on two computers are then found, also when the NAS has none.

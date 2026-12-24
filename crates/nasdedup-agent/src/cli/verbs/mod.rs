@@ -2,6 +2,7 @@
 //! controller and renders the effect; the work is in `nasdedup-controller` and
 //! below it.
 
+pub mod background;
 pub mod compare;
 pub mod hub;
 pub mod mark;

@@ -61,6 +61,13 @@ pub enum Command {
     /// a background service runs. Reads only.
     Service(verbs::service::ServiceArgs),
 
+    /// Check chosen folders every day without a window, from when you sign in. It uses the same
+    /// folders, database and hub as the app, and needs no administrator. Reads only.
+    Background {
+        #[command(subcommand)]
+        cmd: verbs::background::BackgroundCommand,
+    },
+
     /// Join the hub on your NAS, and send it this computer's index, so that copies on two computers
     /// are found.
     Hub {
@@ -83,6 +90,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         Command::Compare(args) => verbs::compare::run(&cli.globals, args),
         Command::Mark(args) => verbs::mark::run(&cli.globals, args),
         Command::Service(args) => verbs::service::run(&cli.globals, args),
+        Command::Background { cmd } => verbs::background::run(&cli.globals, cmd),
         Command::Hub { cmd } => verbs::hub::run(&cli.globals, cmd),
         Command::Show { cmd } => verbs::show::run(&cli.globals, cmd),
     }

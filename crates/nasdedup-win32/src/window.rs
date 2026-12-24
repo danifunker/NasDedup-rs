@@ -227,6 +227,12 @@ struct State {
     wake: Arc<Wake>,
 }
 
+pub const VERSION: &str = env!("APP_VERSION");
+
+pub fn database() -> PathBuf {
+    std::env::var_os("NASDEDUP_DB").map_or_else(default_db_path, PathBuf::from)
+}
+
 pub fn run() -> windows::core::Result<()> {
     // SAFETY: start-up calls on the program's only UI thread.
     unsafe {
@@ -554,8 +560,7 @@ impl State {
         }
 
         let wake = Arc::new(Wake::default());
-        let db = std::env::var_os("NASDEDUP_DB").map_or_else(default_db_path, PathBuf::from);
-        let app = AppController::new(wake.clone(), db, env!("APP_VERSION"));
+        let app = AppController::new(wake.clone(), database(), VERSION);
         let view = Rc::new(app.view());
         // SAFETY: a plain query.
         let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;

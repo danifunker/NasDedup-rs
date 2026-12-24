@@ -47,6 +47,17 @@ What each one must not lose from the brief:
 | Console login | One password, chosen on the first visit; nothing is scanned before that (2026-12-23). It is reset from inside the container (`nasdedup-hub reset-password`), so access to the container is the recovery path. | Milestone 7 |
 | Console transport | A browser cannot speak Noise, so the web console sits behind the user's reverse proxy, which holds the certificate. The hub serves the console as plain HTTP on a port of its own, meant for the proxy only; the bind address is a setting and defaults to localhost. | Milestone 7 |
 
+### Settled on 2026-12-24
+
+| Topic | Decision | Lands in |
+| --- | --- | --- |
+| Cleaning up | By **scripts the user runs**, in place of the brief's plans that agents carry out. There is no quarantine: the way back is the recycle bin, of the computer or of the NAS share. The script checks each file again, logs, and goes on after a failure. A signed plan and the hub's signing key are not needed for that. | Milestone 7 |
+| What may go | A copy when an identical one stays, a version when the user chose another that stays, and junk. A file of the NAS only when what stays is on the NAS too. | Milestone 7 |
+| Every computer sees everything | Each keeps a copy of the hub's combined index, unless the hub's user turns that off for it. | Milestone 7 |
+| In the background | Per user, started at sign-in, with the app's own database and hub. Not a system service: that would have another user's rights, files and pairing. | Milestone 8 |
+| Windows installer | Inno Setup for one user, as rusty-backup has it, in place of an MSI. | Milestone 8 |
+| Set aside | Recommendations to convert files (ISO to CHD, WAV to FLAC, H.264 to H.265). | Later |
+
 Still open: the privilege model in [docs/security.md](security.md) has not been tried on the NAS.
 
 ## Build targets
@@ -218,6 +229,10 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
   - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*
   - [ ] macOS (AppKit), needs a Mac to build and look at.
   - [ ] Linux (GTK 4).
+- [x] **Cleanup lists take versions and junk, and scripts run anywhere** (asked for on 2026-12-24): PowerShell, and bash for Linux, a Mac, a Synology, Git Bash and WSL, with each folder as it is called where the script runs. The hub's pages have ticks, lists and the script too. *(`sync::a_cleanup_list_takes_versions_and_junk_and_never_more_than_was_meant`, `a_file_of_the_hub_goes_only_when_a_copy_stays_there`; `controller/src/script.rs` runs the scripts on real files; `hub/tests/web.rs`)*
+- [x] **Looking before deciding** (same day): files beside each other, pictures shown and sound and video played on the hub's pages, previews and the user's own player in the Windows app. *(`controller::app::beside`, `hub/src/web/media.rs`, `win32/src/look.rs`)*
+- [x] **Search, and what is on one disk only** (same day). *(`sync::a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only`)*
+- [x] **All computers in the app** (same day): the hub's index is copied to each computer in blocks, as soon as it changes. *(`share::only_what_changed_travels_and_the_copy_is_the_same`, `hub/tests/computers.rs`)*
 - [ ] Every milestone 6 report browsable; CSV and JSON export.
 - [ ] Scan status per agent, with every unreadable path listed.
 
@@ -230,10 +245,10 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Milestone checks**
 
-- [ ] macOS `.pkg` with a launchd plist; Full Disk Access instructions on first run.
-- [ ] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`.
-- [ ] Windows MSI (`cargo-wix`) and a zip; the agent runs as a Windows service.
-- [ ] A release job; unsigned builds install and run; signing is optional.
+- [ ] macOS `.pkg` with a launchd plist; Full Disk Access instructions on first run. *(Built and tried by CI; the instructions are in installer/README.md, and nothing shows them yet)*
+- [ ] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`. *(Written; CI has not run it yet. The unit is the user's own and written by `nasdedup background on`)*
+- [ ] Windows installer and a zip; checks go on in the background. *(Inno Setup and a program of the user's, see "Settled on 2026-12-24"; CI has not run it yet)*
+- [ ] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional.
 
 ---
 

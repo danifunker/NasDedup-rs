@@ -2606,7 +2606,7 @@ mod tests {
         let settings = fx.screen();
         assert!(settings.lines[1].detail.ends_with("tree"), "{settings:?}");
         fx.press("Read files in full, to be certain they are the same");
-        assert!(fx.screen().lines[4].control == Control::Tick(true));
+        assert!(fx.screen().lines[5].control == Control::Tick(true));
     }
 
     #[test]

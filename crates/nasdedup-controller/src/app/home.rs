@@ -14,6 +14,7 @@ use super::cleaning::Prefixes;
 use super::{
     counted, left, native, right, text, AppController, AppEffect, Listing, Page, Question,
 };
+use crate::background;
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
@@ -120,6 +121,7 @@ pub enum Act {
     AskForHub,
     LeaveHub,
     CheckOnOpen,
+    Background,
     Thorough,
     FullSpeed,
     Settings,
@@ -160,6 +162,9 @@ struct Choices {
     runner: String,
     prefixes: Prefixes,
     for_good: bool,
+    /// A program of ours checks every day, at this time; [`crate::background`] reads both.
+    background: bool,
+    background_at: Option<String>,
 }
 
 impl Default for Choices {
@@ -174,6 +179,8 @@ impl Default for Choices {
             runner: String::new(),
             prefixes: Prefixes::new(),
             for_good: false,
+            background: false,
+            background_at: None,
         }
     }
 }
@@ -662,6 +669,11 @@ impl AppController {
             line("Check again when I open this app, once a day", "")
                 .with(Control::Tick(c.on_open), Act::CheckOnOpen),
             line(
+                "Check every day in the background",
+                "Also when this app is closed, while you are signed in.",
+            )
+            .with(Control::Tick(c.background), Act::Background),
+            line(
                 "Read files in full, to be certain they are the same",
                 "Takes much longer.",
             )
@@ -845,7 +857,9 @@ impl AppController {
 
     // --- doing ------------------------------------------------------------
 
-    pub(super) fn save(&self) -> Vec<AppEffect> {
+    pub(super) fn save(&mut self) -> Vec<AppEffect> {
+        // It may have been turned on or off from the command line meanwhile.
+        self.home.choices.background = background::is_on(&self.db);
         let kept = serde_json::to_vec_pretty(&self.home.choices).map_err(std::io::Error::from);
         let kept = kept.and_then(|t| nasdedup_link::write_private(&file(&self.db), &t));
         match kept {
@@ -957,6 +971,20 @@ impl AppController {
             Act::CheckOnOpen => {
                 self.home.choices.on_open = !self.home.choices.on_open;
                 out.extend(self.save());
+            }
+            Act::Background => {
+                let on = !self.home.choices.background;
+                // What was chosen has to be there for it to read.
+                out.extend(self.save());
+                let done = match on {
+                    true => background::turn_on(&self.db, &[], None),
+                    false => background::turn_off(&self.db),
+                };
+                self.home.choices.background = background::is_on(&self.db);
+                out.extend(done.err().map(|f| AppEffect::Alert {
+                    title: "That could not be changed".into(),
+                    text: f.message,
+                }));
             }
             Act::Thorough => {
                 self.home.choices.thorough = !self.home.choices.thorough;

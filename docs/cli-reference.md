@@ -74,6 +74,31 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | `--full-speed` | Compete with other programs for the CPU and the disk |
 | `--once` | Do one round now and end |
 
+## `nasdedup background`
+
+Check chosen folders every day without a window, from when you sign in. It uses the same folders, database and hub as the app, and needs no administrator. Reads only
+
+### `nasdedup background on`
+
+Start it now and whenever you sign in
+
+| Argument | Description |
+| --- | --- |
+| `--path <DIR>` | A folder to check, in place of those chosen before. Give it once for each |
+| `--at <HH:MM>` | When to check, every day. One that was missed is made up for |
+
+### `nasdedup background off`
+
+End it, and do not start it any more
+
+### `nasdedup background status`
+
+Say whether it is on, and what it checks
+
+### `nasdedup background run`
+
+Be that program. This is what the system starts; it ends when it is turned off
+
 ## `nasdedup hub`
 
 Join the hub on your NAS, and send it this computer's index, so that copies on two computers are found
