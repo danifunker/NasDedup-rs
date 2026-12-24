@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use super::cleaning::{junk_key, key};
 use super::{counted, left, name_of, right, text, AppController, AppEffect, Page};
 use crate::show::ShowAction;
 use crate::table::{format_size, Cell, Row, Table};
@@ -152,11 +153,6 @@ fn subtitles(f: &VideoFacts) -> String {
         }
     }
     all.join(", ")
-}
-
-/// Its row's key, with which [`AppController::show_place`] finds the file again.
-fn key(volume: &str, path: &str) -> String {
-    format!("{volume}|{path}")
 }
 
 fn folder_of(key: &str) -> Option<MediaFolder> {
@@ -652,7 +648,7 @@ impl AppController {
 
     pub(super) fn junk_table(&self) -> Table {
         let row = |j: &JunkRow| Row {
-            key: key(&j.volume_id, &j.path),
+            key: junk_key(j),
             cells: vec![
                 text(match j.path.is_empty() {
                     true => format!("All over {}", self.volume_name(&j.volume_id)),
@@ -790,7 +786,12 @@ impl AppController {
             }
             _ => None,
         });
-        let first = first.map(|f| key(&f.volume_id, &f.path));
+        let scattered = row.and_then(|key| {
+            let mut all = self.data.junk.rows.iter().filter(|j| j.scattered);
+            let found = all.find(|j| self.page == Page::Junk && junk_key(j) == *key)?;
+            Some(super::cleaning::key(&found.volume_id, &found.path))
+        });
+        let first = first.map(|f| key(&f.volume_id, &f.path)).or(scattered);
         let path = first.as_ref().or(row).and_then(|key| {
             let (volume, path) = key.split_once('|')?;
             let v = self.volume(volume).filter(|v| v.computer.is_none())?;

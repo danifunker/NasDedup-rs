@@ -192,12 +192,14 @@ pub(super) struct Review {
     copy: usize,
     pub(super) menu: Vec<MenuItem>,
     /// The list files are picked for, and what is on it.
-    list: Option<CleanupList>,
+    pub(super) list: Option<CleanupList>,
     picked: HashSet<Place>,
     pub(super) lists: Vec<CleanupList>,
-    items: Vec<CleanupItem>,
+    pub(super) items: Vec<CleanupItem>,
     /// What the name field of a list says.
     name: String,
+    /// What a folder is called where a script runs, as it is typed.
+    pub(super) prefix: String,
     pub(super) kept: Vec<Kept>,
     loading: bool,
 }
@@ -820,17 +822,12 @@ impl AppController {
 
     pub(super) fn list_screen(&self) -> Screen {
         let r = &self.review;
-        let reach = self.reach();
-        let can_go = |i: &&CleanupItem| {
-            let stays = i.go.as_ref().map_or(&[][..], |pair| &pair.1);
-            stays.iter().any(|c| reach.path(c).is_some())
-        };
-        let ready = r.items.iter().filter(can_go);
+        let ready = r.items.iter().filter(|i| i.go.is_ok());
         let bytes: u64 = ready.clone().map(|i| i.bytes).sum();
         let ready = ready.count();
         let unsure = |i: &&CleanupItem| i.go.as_ref().err() == Some(&Obstacle::NotCertain);
         let unsure = r.items.iter().filter(unsure).count();
-        let mut script = first("Create script", Act::CreateScript);
+        let mut script = first("Create script...", Act::CreateScript);
         script.enabled = ready > 0;
         let mut compare = press("Compare fully", Act::CompareFully);
         compare.enabled = unsure > 0 && !self.working();
@@ -838,7 +835,7 @@ impl AppController {
         off.enabled = self.selected.contains_key(&Listing::Cleanup);
         let mut about = format!(
             "{} ready, {}. Nothing is removed until you run the script.",
-            counted(ready as u64, "file"),
+            counted(ready as u64, "item"),
             format_size(bytes)
         );
         if unsure > 0 {
@@ -861,41 +858,6 @@ impl AppController {
                 press("Back", Act::Lists),
             ],
             ..Screen::default()
-        }
-    }
-
-    pub(super) fn list_table(&self) -> Table {
-        let row = |i: &CleanupItem| {
-            let (state, stays) = match &i.go {
-                Ok(pair) => {
-                    let reach = self.reach();
-                    match pair.1.iter().find_map(|c| reach.path(c)) {
-                        Some(path) => ("Ready", path),
-                        None => ("Other copy out of reach", String::new()),
-                    }
-                }
-                Err(Obstacle::NotCertain) => ("Compare fully first", String::new()),
-                Err(Obstacle::LastCopy) => ("All copies are on the list", String::new()),
-                Err(Obstacle::Gone) => ("Has no copy any more", String::new()),
-            };
-            Row {
-                key: format!("{}|{}", i.volume_id, i.path),
-                cells: vec![
-                    text(self.whole(&i.volume_id, &i.path)),
-                    Cell::Size(Some(i.bytes)),
-                    text(state),
-                    text(stays),
-                ],
-            }
-        };
-        Table {
-            columns: vec![
-                left("File", 62),
-                right("Size", 11),
-                left("State", 26),
-                left("Copy that stays", 62),
-            ],
-            rows: self.review.items.iter().map(row).collect(),
         }
     }
 
@@ -943,22 +905,6 @@ impl AppController {
         self.review.picked.clear();
         self.files.apply(FilesAction::Remove(list));
         self.open_lists();
-    }
-
-    pub(super) fn create_script(&mut self) -> Vec<AppEffect> {
-        if !cfg!(windows) {
-            return vec![AppEffect::Alert {
-                title: "Not on this system yet".into(),
-                text: "Scripts are made for Windows so far.".into(),
-            }];
-        }
-        self.store_name();
-        if let Some(list) = self.review.list.clone() {
-            let reach = self.reach();
-            let whole = Box::new(move |c: &FileCopy| reach.path(c));
-            self.files.apply(FilesAction::Script { list, whole });
-        }
-        Vec::new()
     }
 
     // --- answers ----------------------------------------------------------
@@ -1016,16 +962,28 @@ impl AppController {
                     }
                     r.version += 1;
                 }
+                FilesEffect::Added { list, files } => {
+                    self.last_result =
+                        format!("{} put on the cleanup list", counted(files as u64, "item"));
+                    let new = self.review.list.as_ref().map(|l| l.list_id) != Some(list);
+                    self.files.apply(FilesAction::Items(Some(list)));
+                    if new {
+                        self.files.apply(FilesAction::Lists);
+                    }
+                }
                 FilesEffect::Written {
                     path,
                     files,
                     left_out,
                 } => {
+                    let how = match path.extension().is_some_and(|e| e == "ps1") {
+                        true => "Right-click it and choose \"Run with PowerShell\".",
+                        false => "Run it with bash, followed by its name.",
+                    };
                     let mut text = format!(
-                        "It has {}. Right-click it and choose \"Run with PowerShell\". It lists what \
-                         it will do and asks before it begins, checks each file again, and moves it \
-                         to the Recycle Bin.",
-                        counted(files as u64, "file")
+                        "It has {}. {how} It lists what it will do and asks before it begins, checks \
+                         each file again, uses the recycle bin, and writes a log beside itself.",
+                        counted(files as u64, "item")
                     );
                     if left_out > 0 {
                         let files = counted(left_out as u64, "file");

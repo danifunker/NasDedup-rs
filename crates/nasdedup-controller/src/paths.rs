@@ -66,7 +66,7 @@ pub struct PathNaming {
     pub server: String,
 }
 
-const HIDDEN: &str = "@syno/";
+pub(crate) const HIDDEN: &str = "@syno/";
 
 /// `/volume1` of a folder on a Synology's volume, such as `/volume1/Media`.
 pub(crate) fn nas_volume(mount: &str) -> Option<&str> {

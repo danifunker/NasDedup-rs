@@ -14,6 +14,7 @@
 //! console, which shows the index and sees none of the disks.
 
 mod alike;
+mod cleaning;
 mod home;
 mod review;
 
@@ -171,7 +172,7 @@ impl Page {
                 "Drafts and other documents with much the same text, whatever their format. For keeping order: they are not copies."
             }
             Page::Junk => {
-                "Build output, caches, logs and the like, by their names. Only a list to look through: nothing here is removed."
+                "Build output, caches, logs and the like, by their names. Put what you do not need on a cleanup list; a script you run then removes it."
             }
             Page::Scans => "Past scans, newest first.",
             Page::Problems => "What a scan could not read. Nothing there was marked deleted.",
@@ -231,6 +232,10 @@ pub enum Command {
     /// What the user says about the two songs, videos or pictures of a row.
     SameSong,
     OtherSong,
+    /// Put the selected row on the cleanup list, or all that are clearly not needed.
+    PutOnList,
+    PutAllOnList,
+    OpenList,
     /// A tick box: scan names, sizes and dates only.
     Quick,
     /// A tick box: scan without giving way to other programs.
@@ -257,6 +262,9 @@ impl Command {
             Command::CompareWith => "compare-with",
             Command::SameSong => "same-song",
             Command::OtherSong => "other-song",
+            Command::PutOnList => "put-on-list",
+            Command::PutAllOnList => "put-all-on-list",
+            Command::OpenList => "open-list",
             Command::Quick => "quick",
             Command::FullSpeed => "full-speed",
         }
@@ -441,6 +449,8 @@ enum Question {
     /// Where the script is that was made.
     Script(PathBuf),
     DeleteList(i64),
+    /// Put all that a page clearly does not need on the list.
+    PutAll,
     /// Read every file in full.
     FullCheck,
     Close,
@@ -554,7 +564,7 @@ impl AppController {
             empty: if self.loading > 0 {
                 ""
             } else if self.listing() == Listing::Cleanup {
-                "Nothing is on this list. Tick files where they are listed."
+                "Nothing is on this list. Pick files where they are listed."
             } else if matches!(self.listing(), Listing::Review(_)) {
                 "No file passes the filters."
             } else if self.viewer && self.page == Page::Volumes {
@@ -853,6 +863,8 @@ impl AppController {
             | Page::Junk
             | Page::Problems => {}
         }
+        let cleaning = self.cleaning_buttons().into_iter();
+        out.extend(cleaning.map(|(command, label, enabled)| button(command, label, enabled)));
         out.push(button(Command::Refresh, "Refresh", self.loading == 0));
         for (command, label, ticked) in [
             (Command::Quick, "Quick scan", self.quick),
@@ -940,7 +952,7 @@ impl AppController {
         };
         let mut table = match self.listing() {
             Listing::Review(group) => self.files_columns(group),
-            Listing::Cleanup => self.list_table(),
+            Listing::Cleanup => self.cleanup_table(&self.review.items),
             Listing::Page(_) => of_page(),
         };
         if let Some(sort) = self.sorts.get(&self.listing()) {
@@ -1515,6 +1527,10 @@ impl AppController {
                 self.list_deleted(list);
                 vec![AppEffect::Redraw]
             }
+            (Some(Question::PutAll), Some(0)) => {
+                self.put_all();
+                vec![AppEffect::Redraw]
+            }
             (Some(Question::FullCheck), Some(0)) => self.check(true),
             (Some(Question::Close), Some(0)) => {
                 if !self.working() {
@@ -1674,6 +1690,9 @@ impl AppController {
             Command::CompareWith => self.choose_folder(false),
             Command::SameSong => self.answer_songs(true),
             Command::OtherSong => self.answer_songs(false),
+            Command::PutOnList => return self.put_on_list(false),
+            Command::PutAllOnList => return self.put_on_list(true),
+            Command::OpenList => return self.show_list(),
             Command::ScanVolume => {
                 if let Some(mount) = self.selected_volume().and_then(|v| v.mount_point.clone()) {
                     return self.scan_or_ask(mount.into());
@@ -1840,10 +1859,10 @@ impl Controller for AppController {
             }
             // The shell shows it already.
             AppAction::Typed(text) => {
-                if self.home.step == Step::List {
-                    self.list_name(text);
-                } else {
-                    self.typed(text);
+                match self.home.step {
+                    Step::List => self.list_name(text),
+                    Step::Prefix(_) => self.review.prefix = text,
+                    _ => self.typed(text),
                 }
                 return Vec::new();
             }
@@ -2463,20 +2482,33 @@ mod tests {
         assert_eq!(view.listing, Listing::Cleanup);
         assert_eq!(view.table.rows[0].cells[2], text("Ready"));
         fx.app.apply(AppAction::Typed("My list".into()));
-        if cfg!(windows) {
-            fx.press("Create script");
-            let told = fx.settle();
-            let AppEffect::Ask { text, .. } = &told[0] else {
-                panic!("{told:?}");
-            };
-            assert!(text.contains("It has 1 file."), "{text}");
-            let shown = fx.app.apply(AppAction::Answer(Some(0)));
-            let AppEffect::Reveal(path) = &shown[0] else {
-                panic!("{shown:?}");
-            };
-            let script = std::fs::read_to_string(path).unwrap();
-            assert!(path.ends_with("My list.ps1") && script.contains("copy.txt"));
-        }
+        // It is made for any computer: another one needs to be told what the folder is called there.
+        fx.press("Create script...");
+        fx.press("On another Linux PC, in a terminal");
+        assert!(!fx.screen().buttons[0].enabled, "{:?}", fx.screen());
+        fx.press("Change...");
+        fx.app.apply(AppAction::Typed("/mnt/pc".into()));
+        fx.press("Use this");
+        assert!(fx.screen().buttons[0].enabled);
+        fx.press("Create script");
+        let told = fx.settle();
+        let AppEffect::Ask { text, .. } = &told[0] else {
+            panic!("{told:?}");
+        };
+        assert!(text.contains("It has 1 item."), "{text}");
+        let shown = fx.app.apply(AppAction::Answer(Some(0)));
+        let AppEffect::Reveal(path) = &shown[0] else {
+            panic!("{shown:?}");
+        };
+        let script = std::fs::read_to_string(path).unwrap();
+        assert!(path.ends_with("My list.sh") && !script.contains('\r'));
+        let line = script.lines().find(|l| l.starts_with("copy '")).unwrap();
+        assert!(
+            line.starts_with("copy '/mnt/pc/") && line.contains("copy.txt' 5 "),
+            "{line}"
+        );
+        fx.press("Back");
+        assert!(fx.settle().is_empty());
         // Nothing but that text was made.
         assert!(fx.tmp.path().join("tree/copy.txt").exists());
         fx.press("Back");

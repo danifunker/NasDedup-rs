@@ -40,7 +40,7 @@ pub use job::{NoNotify, Notify};
 pub use paths::{PathNaming, PathStyle};
 
 pub use nasdedup_core::alike::Place as AlikePlace;
-pub use nasdedup_core::cleanup::{CleanupItem, CleanupList, Obstacle};
+pub use nasdedup_core::cleanup::{CleanupItem, CleanupList, Obstacle, Pick, Reason};
 pub use nasdedup_core::compare::{CompareOptions, CompareReport};
 pub use nasdedup_core::documents::{DocumentReport, Draft, FamilyRow};
 pub use nasdedup_core::duplicates::{

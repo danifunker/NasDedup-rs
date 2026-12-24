@@ -564,3 +564,97 @@ fn a_cleanup_list_names_a_copy_that_stays_for_every_file_that_goes() {
     cleanup::remove(&mut pc.db, list).unwrap();
     assert!(cleanup::lists(&pc.db).unwrap().is_empty());
 }
+
+// Another version may stay instead of a copy, junk needs nothing to stay, and what is only small
+// files in a folder never becomes the folder.
+#[test]
+fn a_cleanup_list_takes_versions_and_junk_and_never_more_than_was_meant() {
+    use nasdedup_core::cleanup::{self, Obstacle, Pick, Reason};
+    use nasdedup_core::junk;
+    let mut pc = Machine::new("pc");
+    pc.write("music/song.mp3", &[1; 3000]);
+    pc.write("music/song.flac", &[2; 9000]);
+    pc.write("work/Cargo.toml", b"x");
+    pc.write("work/target/debug/a.bin", &[3; 5000]);
+    pc.write("work/target/b.txt", &[3; 10]);
+    pc.write("work/targets/keep.txt", &[4; 10]);
+    pc.write("c/main.c", b"int main;");
+    pc.write("c/main.o", &[5; 700]);
+    pc.write("c/util.o", &[6; 700]);
+    pc.scan(2);
+    let list = cleanup::create(&pc.db, "All").unwrap();
+    let volume = {
+        let mut stmt = pc.db.conn.prepare("SELECT volume_id FROM volumes").unwrap();
+        stmt.query_row([], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let at = |end: &str| {
+        let all = cleanup::files_in(&pc.db, &volume, "").unwrap();
+        all.into_iter().find(|p| p.1.ends_with(end)).unwrap()
+    };
+    let (mp3, flac) = (at("song.mp3"), at("song.flac"));
+    let report = junk::junk(&pc.db).unwrap();
+    let target = report.rows.iter().find(|r| r.path.ends_with("work/target"));
+    let target = target.unwrap();
+    assert!(target.folder && !target.scattered);
+    let objects = report.rows.iter().find(|r| r.path.ends_with("/c")).unwrap();
+    assert!(objects.scattered && objects.files == 2);
+    let gathered = junk::gathered(&pc.db, objects).unwrap();
+    let mut names: Vec<&str> = gathered.iter().map(|p| &p.1[p.1.len() - 6..]).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["main.o", "util.o"]);
+    let folder = Pick {
+        place: (volume.clone(), target.path.clone()),
+        reason: Reason::Junk,
+        folder: true,
+        ..Pick::default()
+    };
+    let song = Pick {
+        place: mp3.clone(),
+        reason: Reason::Alike,
+        stays: Some(flac.clone()),
+        folder: false,
+    };
+    cleanup::add(&mut pc.db, list, &[folder.clone(), song.clone()]).unwrap();
+    let items = cleanup::items(&pc.db, list).unwrap();
+    let of = |end: &str| items.iter().find(|i| i.path.ends_with(end)).unwrap();
+    // The folder is all that is in it, and not the one whose name only begins the same.
+    let whole = of("target").go.as_ref().unwrap();
+    assert!(of("target").folder && whole.0.size == 5010 && whole.0.mtime_ns.is_some());
+    let kept = of("song.mp3").go.as_ref().unwrap();
+    assert!(kept.1[0].path.ends_with("song.flac") && kept.1[0].hash != kept.0.hash);
+
+    // Not when the one that stays goes as well, nor when it is gone.
+    let back = Pick {
+        place: flac.clone(),
+        stays: Some(mp3.clone()),
+        ..song.clone()
+    };
+    cleanup::add(&mut pc.db, list, &[back]).unwrap();
+    let items = cleanup::items(&pc.db, list).unwrap();
+    let songs = items.iter().filter(|i| i.path.contains("song."));
+    assert!(songs.clone().count() == 2);
+    for i in songs {
+        assert_eq!(i.go.as_ref().unwrap_err(), &Obstacle::LastCopy);
+    }
+    cleanup::pick(&mut pc.db, list, &[flac], false).unwrap();
+    let song_file = pc.root.join("music/song.flac");
+    std::fs::remove_file(song_file).unwrap();
+    pc.scan(2);
+    let items = cleanup::items(&pc.db, list).unwrap();
+    let left = items.iter().find(|i| i.path.ends_with("song.mp3")).unwrap();
+    assert_eq!(left.go.as_ref().unwrap_err(), &Obstacle::NoOther);
+
+    // Only junk goes as a whole folder, and never a whole volume.
+    for bad in [
+        Pick {
+            reason: Reason::Same,
+            ..folder.clone()
+        },
+        Pick {
+            place: (volume, String::new()),
+            ..folder
+        },
+    ] {
+        assert!(cleanup::add(&mut pc.db, list, &[bad]).is_err());
+    }
+}

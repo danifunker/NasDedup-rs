@@ -806,6 +806,12 @@ pub struct FileCopy {
     pub entry_id: Option<i64>,
 }
 
+/// Whether [`copies`] can tell the places of single files; an index of several computers has them
+/// in its entries instead.
+pub(crate) fn has_findings(db: &Db) -> Result<bool> {
+    Ok(db.meta(LISTED)?.is_some())
+}
+
 /// Every known place of a file, itself first, then the hub's.
 pub fn copies(db: &Db, entry_id: i64) -> Result<Vec<FileCopy>> {
     let mut stmt = db.conn.prepare(

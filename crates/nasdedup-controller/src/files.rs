@@ -5,17 +5,51 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nasdedup_core::cleanup::{self, CleanupItem, CleanupList, Place};
-use nasdedup_core::{whereabouts, Db};
+use nasdedup_core::{junk, whereabouts, Db};
 
 use crate::job::{Job, Notify};
-use crate::script::{self, Step};
-use crate::{local_time, Controller, Failure, FileCopy, FileRow, Group, Kept};
+use crate::script::{self, Plan, Step};
+use crate::{
+    local_time, Controller, Failure, FileCopy, FileRow, Group, JunkRow, Kept, Pick, Reason,
+    VolumeStatus,
+};
 
 /// Files listed of one group. More would take more memory than a list is worth.
 pub const MOST: usize = 200_000;
 
-/// Where a file is on this computer or on the network, if it can be reached from here.
-type Whole = Box<dyn Fn(&FileCopy) -> Option<String> + Send>;
+/// What a page has for a cleanup list.
+#[derive(Debug, Clone, Default)]
+pub struct Wanted {
+    pub picks: Vec<Pick>,
+    /// Rows that stand for many small files.
+    pub scattered: Vec<JunkRow>,
+    /// Folders whose files are all somewhere else as well.
+    pub folders: Vec<Place>,
+}
+
+impl Wanted {
+    /// Every single file or whole folder of it, looked up in `index`.
+    pub fn picks(self, index: &Db) -> anyhow::Result<Vec<Pick>> {
+        let mut out = self.picks;
+        for row in &self.scattered {
+            let of = |place| Pick {
+                place,
+                reason: Reason::Junk,
+                ..Pick::default()
+            };
+            out.extend(junk::gathered(index, row)?.into_iter().map(of));
+        }
+        for (volume, folder) in &self.folders {
+            let of = |place| Pick {
+                place,
+                ..Pick::default()
+            };
+            let files = cleanup::files_in(index, volume, folder)?;
+            out.extend(files.into_iter().map(of));
+        }
+        Ok(out)
+    }
+}
 
 pub enum FilesAction {
     List(Group),
@@ -37,10 +71,17 @@ pub enum FilesAction {
         places: Vec<Place>,
         on: bool,
     },
+    /// Put files on a list, each for its own reason.
+    Add {
+        list: Option<i64>,
+        wanted: Wanted,
+    },
     /// Write the script for a list into a folder of ours.
     Script {
         list: CleanupList,
-        whole: Whole,
+        plan: Box<Plan>,
+        volumes: Vec<VolumeStatus>,
+        for_good: bool,
     },
 }
 
@@ -55,6 +96,11 @@ pub enum FilesEffect {
     Items {
         list: Option<CleanupList>,
         items: Vec<CleanupItem>,
+    },
+    /// Files were put on a list.
+    Added {
+        list: i64,
+        files: usize,
     },
     /// Where the script is, how many files it has, and how many it leaves out.
     Written {
@@ -183,26 +229,31 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
             cleanup::pick(&mut db, list, &places, on)?;
             lists(&db)
         }
-        FilesAction::Script { list, whole } => {
+        FilesAction::Add { list, wanted } => {
+            let picks = wanted.picks(&db)?;
+            let id = match list_of(&db, list)? {
+                Some(list) => list.list_id,
+                None => cleanup::create(&db, "Cleanup")?,
+            };
+            cleanup::add(&mut db, id, &picks)?;
+            let files = picks.len();
+            Ok(FilesEffect::Added { list: id, files })
+        }
+        FilesAction::Script {
+            list,
+            plan,
+            volumes,
+            for_good,
+        } => {
             let items = cleanup::items(&db, list.list_id)?;
             let all = items.len();
-            let step = |item: CleanupItem| {
-                let (goes, stay) = *item.go.ok()?;
-                let mut stay = stay.into_iter().filter_map(|c| Some((whole(&c)?, c)));
-                let (stays_at, stays) = stay.next()?;
-                Some(Step {
-                    path: whole(&goes)?,
-                    size: goes.size,
-                    sha256: nasdedup_core::hash::hex(&goes.hash?),
-                    stays: stays_at,
-                    stays_mtime_ns: stays.mtime_ns,
-                    stays_here: stays.also.is_none(),
-                })
-            };
-            let steps: Vec<Step> = items.into_iter().filter_map(step).collect();
+            let steps = items.iter().filter_map(|i| plan.step(i, &volumes).ok());
+            let steps: Vec<Step> = steps.collect();
             let folder = path.with_file_name("cleanup");
-            let file = folder.join(format!("{}.ps1", script::file_name(&list.name)));
-            let text = script::powershell(&list.name, &local_time().to_string(), &steps);
+            let made = local_time().to_string();
+            let (text, ending) =
+                script::write(plan.runner.shell, &list.name, &made, &steps, for_good);
+            let file = folder.join(format!("{}.{ending}", script::file_name(&list.name)));
             // The app's own folder, never one of the user's.
             #[allow(clippy::disallowed_methods)]
             let written =

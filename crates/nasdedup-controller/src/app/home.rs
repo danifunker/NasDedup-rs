@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use nasdedup_core::platform;
 use serde::{Deserialize, Serialize};
 
+use super::cleaning::Prefixes;
 use super::{
     counted, left, native, right, text, AppController, AppEffect, Listing, Page, Question,
 };
@@ -97,6 +98,13 @@ pub enum Act {
     OpenList(Option<i64>),
     NewList,
     CreateScript,
+    /// Where a script will run, by its place among all.
+    Runner(usize),
+    /// Say what a folder is called there.
+    Prefix(usize),
+    KeepPrefix(usize),
+    ForGood,
+    WriteScript,
     TakeOff,
     DeleteList,
     FullCheck,
@@ -124,6 +132,8 @@ pub(super) enum Step {
     Lists,
     /// The files on one cleanup list.
     List,
+    Script,
+    Prefix(usize),
     Kept,
 }
 
@@ -139,6 +149,10 @@ struct Choices {
     full_speed: bool,
     on_open: bool,
     last_check: Option<i64>,
+    /// Where the last script was to run.
+    runner: String,
+    prefixes: Prefixes,
+    for_good: bool,
 }
 
 impl Default for Choices {
@@ -150,6 +164,9 @@ impl Default for Choices {
             full_speed: false,
             on_open: true,
             last_check: None,
+            runner: String::new(),
+            prefixes: Prefixes::new(),
+            for_good: false,
         }
     }
 }
@@ -218,6 +235,26 @@ impl Home {
 
     pub(super) fn at_full_speed(&self) -> bool {
         self.choices.full_speed
+    }
+
+    pub(super) fn script_choices(&self) -> (&str, &Prefixes) {
+        (&self.choices.runner, &self.choices.prefixes)
+    }
+
+    pub(super) fn set_runner(&mut self, id: String) {
+        self.choices.runner = id;
+    }
+
+    pub(super) fn set_prefix(&mut self, runner: &str, root: &str, to: String) {
+        let all = self.choices.prefixes.entry(runner.to_string()).or_default();
+        match to.is_empty() {
+            true => all.remove(root),
+            false => all.insert(root.to_string(), to),
+        };
+    }
+
+    pub(super) fn for_good(&self) -> bool {
+        self.choices.for_good
     }
 
     pub(super) fn checking(&self) -> bool {
@@ -334,6 +371,8 @@ impl AppController {
             Step::Settings => self.settings_screen(),
             Step::Lists => self.lists_screen(),
             Step::List => self.list_screen(),
+            Step::Script => self.script_screen(),
+            Step::Prefix(at) => self.prefix_screen(at),
             Step::Kept => self.kept_screen(),
         })
     }
@@ -781,7 +820,7 @@ impl AppController {
 
     // --- doing ------------------------------------------------------------
 
-    fn save(&self) -> Vec<AppEffect> {
+    pub(super) fn save(&self) -> Vec<AppEffect> {
         let kept = serde_json::to_vec_pretty(&self.home.choices).map_err(std::io::Error::from);
         let kept = kept.and_then(|t| nasdedup_link::write_private(&file(&self.db), &t));
         match kept {
@@ -860,7 +899,18 @@ impl AppController {
             }
             Act::OpenList(which) => self.open_list(which),
             Act::NewList => self.new_list(),
-            Act::CreateScript => out.extend(self.create_script()),
+            Act::CreateScript => {
+                self.store_name();
+                self.home.step = Step::Script;
+            }
+            Act::Runner(at) => out.extend(self.choose_runner(at)),
+            Act::Prefix(at) => self.open_prefix(at),
+            Act::KeepPrefix(at) => out.extend(self.keep_prefix(at)),
+            Act::ForGood => {
+                self.home.choices.for_good = !self.home.choices.for_good;
+                out.extend(self.save());
+            }
+            Act::WriteScript => self.write_script(),
             Act::TakeOff => self.take_off(),
             Act::DeleteList => out.extend(self.delete_list()),
             Act::Stop => self.stop(),

@@ -70,6 +70,9 @@ pub struct JunkRow {
     /// A folder or file; empty for small files all over the volume.
     pub path: String,
     pub folder: bool,
+    /// Not all that is there, but single files: [`gathered`] has them. Results from before this
+    /// was told apart cannot be read, and are worked out again.
+    pub scattered: bool,
     pub files: u64,
     pub bytes: u64,
     /// What gives it away.
@@ -277,7 +280,16 @@ fn file_kind(
     })
 }
 
+/// The single files a scattered row stands for.
+pub fn gathered(db: &Db, of: &JunkRow) -> Result<Vec<(String, String)>> {
+    Ok(walk(db, Some(of))?.1)
+}
+
 pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
+    Ok(walk(db, None)?.0)
+}
+
+fn walk(db: &Db, wanted: Option<&JunkRow>) -> Result<(JunkReport, Vec<(String, String)>)> {
     // Every folder, also one that was only counted as a whole, with what lies directly in it.
     let mut ids: HashMap<i64, usize> = HashMap::new();
     let mut folders: Vec<Folder> = Vec::new();
@@ -350,6 +362,7 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
                 volume_id: folder.volume_id.clone(),
                 path: join(&folder.path, &name),
                 folder: false,
+                scattered: false,
                 files: 1,
                 bytes: size,
                 why: why.into(),
@@ -389,6 +402,7 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
             volume_id: folder.volume_id.clone(),
             path: folder.path.clone(),
             folder: true,
+            scattered: false,
             files: 0,
             bytes: 0,
             why,
@@ -411,6 +425,7 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
         }
     }
     let mut small: BTreeMap<(JunkKind, String, String), JunkRow> = BTreeMap::new();
+    let mut files = Vec::new();
     for (dir, _, row) in found {
         if inside.contains(&dir) || of_a_program(&folders[dir].path) {
             continue;
@@ -424,6 +439,13 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
             }
             _ => String::new(),
         };
+        let is_wanted = wanted.is_some_and(|w| {
+            let same = (w.kind, &w.volume_id, &w.path, &w.why);
+            w.scattered && same == (row.kind, &row.volume_id, &place, &row.why)
+        });
+        if is_wanted {
+            files.push((row.volume_id.clone(), row.path.clone()));
+        }
         let key = (
             row.kind,
             row.volume_id.clone(),
@@ -432,6 +454,7 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
         let sum = small.entry(key).or_insert_with(|| JunkRow {
             path: place,
             folder: true,
+            scattered: true,
             files: 0,
             bytes: 0,
             changed_at: None,
@@ -453,10 +476,11 @@ pub(crate) fn work_out(db: &Db) -> Result<JunkReport> {
     let kinds = kinds
         .into_iter()
         .map(|(k, (bytes, files))| (k, bytes, files));
-    Ok(JunkReport {
+    let report = JunkReport {
         rows: out,
         kinds: kinds.collect(),
-    })
+    };
+    Ok((report, files))
 }
 
 fn of_a_program(path: &str) -> bool {
