@@ -41,8 +41,12 @@ mod image_disc;
 #[cfg(feature = "rb-disk")]
 mod image_disk;
 
+#[cfg(feature = "disc")]
+mod media_disc;
 #[cfg(feature = "music")]
 mod media_music;
+#[cfg(feature = "videos")]
+mod media_stream;
 #[cfg(feature = "videos")]
 mod media_video;
 #[cfg(feature = "disc")]

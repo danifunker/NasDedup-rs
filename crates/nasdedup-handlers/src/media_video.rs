@@ -6,8 +6,9 @@
 //! out: many encoders make one every two seconds, a beat which all of their films share.
 //!
 //! MP4 and QuickTime files have the size of every picture in a table; Matroska and WebM have it in
-//! front of each. Both are read front to back, so a file that is being hashed is read once. Not
-//! read: fragmented MP4, and other formats such as AVI, MPEG and WMV.
+//! front of each. The streams of discs, camcorders and television have neither (`media_stream.rs`).
+//! All are read front to back, so a file that is being hashed is read once. Not read: fragmented
+//! MP4, and other formats such as AVI and WMV.
 
 use std::io::{ErrorKind, Read, SeekFrom};
 
@@ -15,12 +16,19 @@ use anyhow::{bail, Context, Result};
 use nasdedup_core::handler::{Confidence, Handler, IndexCtx, Look, LookKind, ReadSeek};
 use nasdedup_core::videos::{Facts, Rhythm, Sound};
 
+use crate::media_stream::{self, Clock, Stream};
+
 /// The tables of a whole day of video.
 const MAX_TABLES: u64 = 256 << 20;
 /// Pictures looked at where the file only claims to have them.
 const MAX_FRAMES: u64 = 50_000_000;
 /// Tracks and languages kept of a file.
-const TRACKS: usize = 64;
+pub(crate) const TRACKS: usize = 64;
+
+const ENDINGS: [&str; 14] = [
+    "mp4", "m4v", "mov", "mkv", "webm", "vob", "mpg", "mpeg", "ts", "mts", "m2ts", "m2t", "tp",
+    "trp",
+];
 
 pub struct Video;
 
@@ -42,13 +50,14 @@ impl Handler for Video {
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
-        let named = crate::by_extension(name, &["mp4", "m4v", "mov", "mkv", "webm"]);
+        let named = crate::by_extension(name, &ENDINGS);
         if named == Confidence::No {
             return named;
         }
         let boxes = [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"];
         let mp4 = |at: &[u8]| boxes.iter().any(|b| at == &b[..]);
-        match head.starts_with(&EBML) || head.get(4..8).is_some_and(mp4) {
+        let stream = media_stream::is_program(head) || media_stream::packets_of(head).is_some();
+        match stream || head.starts_with(&EBML) || head.get(4..8).is_some_and(mp4) {
             true => Confidence::Yes,
             false => named,
         }
@@ -60,7 +69,11 @@ impl Handler for Video {
             buf: Vec::new(),
             at: 0,
         };
-        let matroska = src.peek(4)? == EBML;
+        let head = src.peek(2048)?;
+        if let Some(stream) = Stream::new(&head) {
+            return streamed(&mut src, stream, ctx);
+        }
+        let matroska = head.starts_with(&EBML);
         let film = match matroska {
             true => self::matroska(&mut src, ctx)?,
             false => mp4(&mut src, ctx)?,
@@ -69,14 +82,7 @@ impl Handler for Video {
             return Ok(());
         };
         facts.container = if matroska { "Matroska" } else { "MP4" }.into();
-        if let Some(kbps) = pictures
-            .bytes
-            .saturating_mul(8)
-            .checked_div(facts.duration_ms)
-        {
-            facts.kbps = u32::try_from(kbps).unwrap_or(u32::MAX);
-            facts.fps = (pictures.count as f64 * 1e5 / facts.duration_ms as f64).round() / 100.0;
-        }
+        summed_up(&mut facts, &pictures);
         ctx.emit_look(Look {
             kind: LookKind::Video,
             facts: serde_json::to_string(&facts)?,
@@ -84,6 +90,47 @@ impl Handler for Video {
         });
         Ok(())
     }
+}
+
+/// Work out what the pictures say together: how many there are a second, and their bitrate.
+pub(crate) fn summed_up(facts: &mut Facts, pictures: &Pictures) {
+    let bits = pictures.bytes.saturating_mul(8);
+    if let Some(kbps) = bits.checked_div(facts.duration_ms) {
+        facts.kbps = u32::try_from(kbps).unwrap_or(u32::MAX);
+        facts.fps = (pictures.count as f64 * 1e5 / facts.duration_ms as f64).round() / 100.0;
+    }
+}
+
+/// A file of a DVD, a Blu-ray disc, a camcorder or television.
+fn streamed(src: &mut Ahead<'_>, mut stream: Stream, ctx: &mut dyn IndexCtx) -> Result<()> {
+    let mut piece = vec![0; 256 << 10];
+    loop {
+        match src.read(&mut piece) {
+            Ok(0) => break,
+            Ok(n) => stream.feed(&piece[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let counted = stream.done();
+    if counted.locked {
+        bail!("it is encrypted");
+    }
+    if counted.frames.is_empty() {
+        return Ok(());
+    }
+    let mut clock = Clock::default();
+    let mut facts = counted.facts;
+    counted.frames.iter().for_each(|f| clock.add(f, facts.fps));
+    facts.container = "MPEG".into();
+    facts.duration_ms = clock.duration_ms();
+    summed_up(&mut facts, &clock.pictures);
+    ctx.emit_look(Look {
+        kind: LookKind::Video,
+        facts: serde_json::to_string(&facts)?,
+        print: clock.pictures.rhythm().print(),
+    });
+    Ok(())
 }
 
 /// Reads small pieces out of large ones, and gets past what is of no interest.
@@ -179,7 +226,7 @@ impl Ahead<'_> {
 
 /// Every picture's bytes, at its time.
 #[derive(Default)]
-struct Pictures {
+pub(crate) struct Pictures {
     count: u64,
     bytes: u64,
     between: Rhythm,
@@ -188,7 +235,7 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn add(&mut self, at_ms: u64, bytes: u64, key: bool) {
+    pub fn add(&mut self, at_ms: u64, bytes: u64, key: bool) {
         self.count += 1;
         self.bytes = self.bytes.saturating_add(bytes);
         self.all.add(at_ms, bytes);
@@ -199,7 +246,7 @@ impl Pictures {
     }
 
     /// Of a film whose pictures are nearly all whole ones, such as DV, all count.
-    fn rhythm(&self) -> &Rhythm {
+    pub fn rhythm(&self) -> &Rhythm {
         match self.keys * 2 > self.count {
             true => &self.all,
             false => &self.between,

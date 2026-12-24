@@ -70,11 +70,11 @@ impl LookKind {
     }
 }
 
-/// What is known of a song or document beyond its bytes.
+/// What is known of a song, document or video beyond its bytes; of a disc, what films are on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Look {
     pub kind: LookKind,
-    /// JSON: [`crate::songs::Facts`] or [`crate::documents::Facts`].
+    /// JSON: the `Facts` of [`crate::songs`], [`crate::documents`] or [`crate::videos`].
     pub facts: String,
     /// What it is recognised by; empty when it could not be made.
     pub print: Vec<u32>,
@@ -139,7 +139,7 @@ pub trait IndexCtx {
     fn scratch_copy(&mut self, src: &mut dyn ReadSeek, name: &str) -> Result<ScratchFile>;
     /// Count bytes that were decompressed only to get past them.
     fn skipped(&mut self, bytes: u64) -> Result<()>;
-    /// What the file itself is like, for a handler that holds no files.
+    /// What the file itself is like, for a handler that holds no files, or for a disc of films.
     fn emit_look(&mut self, look: Look);
     /// A warning about one member.
     fn note_entry(&mut self, entry: EntryId, note: &str);

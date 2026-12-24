@@ -1734,6 +1734,7 @@ dependencies = [
  "liblzma",
  "log",
  "md-5 0.11.0",
+ "memchr",
  "nasdedup-core",
  "nasdedup-imageopen",
  "pdf-extract",

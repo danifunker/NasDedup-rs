@@ -164,7 +164,7 @@ impl AppController {
                 text(quality(&v.facts)),
                 text(length(v.facts.duration_ms)),
                 Cell::Size(Some(v.file.bytes)),
-                text(self.place(&v.file.volume_id, &v.file.path)),
+                text(self.shown(&v.file)),
                 text(v.facts.album.clone().unwrap_or_default()),
                 text(v.facts.encoder.clone().unwrap_or_default()),
             ],
@@ -246,6 +246,7 @@ impl AppController {
                 text(film.title.clone()),
                 text(match (n, v.copy, v.extra) {
                     (0, _, _) => "Best version",
+                    _ if v.file.title > 0 => "On a disc",
                     (_, true, _) => "The same file",
                     (_, _, true) => "Extra copy",
                     _ if v.own.is_empty() => "Better picture or sound",
@@ -256,7 +257,7 @@ impl AppController {
                 text(tracks(&v.facts)),
                 text(length(v.facts.duration_ms)),
                 Cell::Size(Some(v.file.bytes)),
-                text(self.place(&v.file.volume_id, &v.file.path)),
+                text(self.shown(&v.file)),
                 text(subtitles(&v.facts)),
             ],
         };
@@ -319,11 +320,13 @@ impl AppController {
         }
     }
 
+    fn shown(&self, file: &crate::AlikePlace) -> String {
+        self.place(&file.volume_id, &file.shown())
+    }
+
     /// The first of some files, and how many more there are.
     fn first_of(&self, files: &[crate::AlikePlace]) -> String {
-        let at = files
-            .first()
-            .map_or(String::new(), |f| self.place(&f.volume_id, &f.path));
+        let at = files.first().map_or(String::new(), |f| self.shown(f));
         match files.len().saturating_sub(1) {
             0 => at,
             n => format!("{at} (and {} more)", counted(n as u64, "file")),
@@ -418,11 +421,8 @@ impl AppController {
                     text(there),
                     text(length(r.ms)),
                     Cell::Size(Some(file.bytes)),
-                    text(self.place(&file.volume_id, &file.path)),
-                    text(
-                        r.other
-                            .map_or(String::new(), |f| self.place(&f.volume_id, &f.path)),
-                    ),
+                    text(self.shown(file)),
+                    text(r.other.map_or(String::new(), |f| self.shown(f))),
                 ],
             }
         };
@@ -511,7 +511,7 @@ impl AppController {
                 Cell::Count(d.facts.words),
                 Cell::Time(d.file.changed_at),
                 Cell::Size(Some(d.file.bytes)),
-                text(self.place(&d.file.volume_id, &d.file.path)),
+                text(self.shown(&d.file)),
                 text(d.facts.title.clone().unwrap_or_default()),
                 text(d.facts.start.clone()),
             ],

@@ -20,6 +20,8 @@ use std::io::{self, Read, SeekFrom};
 use anyhow::{bail, Context, Result};
 use nasdedup_core::handler::{Confidence, EntryMeta, Handler, IndexCtx, ReadSeek};
 
+use crate::media_disc::Films;
+
 pub(crate) const SECTOR: u64 = 2048;
 
 /// Folders inside folders; more is a loop in a damaged image.
@@ -39,7 +41,7 @@ impl Handler for Iso {
     }
 
     fn version(&self) -> u32 {
-        2
+        3
     }
 
     fn sniff(&self, head: &[u8], name: &str) -> Confidence {
@@ -50,14 +52,19 @@ impl Handler for Iso {
     }
 
     fn index(&self, src: &mut dyn ReadSeek, _: &str, ctx: &mut dyn IndexCtx) -> Result<()> {
+        let mut films = Films::default();
         if crate::udf::is_there(src) {
-            match crate::udf::index(src, ctx) {
-                Ok(()) => return mac_side(src, ctx),
+            match crate::udf::index(src, &mut films, ctx) {
+                Ok(()) => {
+                    films.done(ctx)?;
+                    return mac_side(src, ctx);
+                }
                 // Before anything was listed; a limit that was spent ends the next step at once.
                 Err(e) => ctx.emit_note(&format!("its UDF side could not be read: {e:#}")),
             }
         }
-        self.iso_side(src, ctx)?;
+        self.iso_side(src, &mut films, ctx)?;
+        films.done(ctx)?;
         mac_side(src, ctx)
     }
 }
@@ -71,7 +78,12 @@ fn mac_side(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
 }
 
 impl Iso {
-    fn iso_side(&self, src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+    fn iso_side(
+        &self,
+        src: &mut dyn ReadSeek,
+        films: &mut Films,
+        ctx: &mut dyn IndexCtx,
+    ) -> Result<()> {
         let disc = Disc::open(src)?;
         let mut seen = HashSet::from([disc.root.sector]);
         let mut folders = vec![(disc.root, String::new(), 0)];
@@ -97,7 +109,9 @@ impl Iso {
                     ..EntryMeta::default()
                 })?;
                 match file.kind {
-                    "file" => ctx.emit_child_stream(id, &mut Pieces::new(src, &file.pieces))?,
+                    "file" => films.watch(&path, &mut Pieces::new(src, &file.pieces), |file| {
+                        ctx.emit_child_stream(id, file)
+                    })?,
                     "dir" if depth + 1 >= MAX_DEPTH => ctx.note_entry(id, "nested too deeply"),
                     "dir" => {
                         let at = file.pieces[0];

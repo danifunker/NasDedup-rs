@@ -44,14 +44,19 @@ impl Fixture {
     }
 
     fn scan(&mut self) {
+        // They are no archives, in no figure about these.
+        assert_eq!(self.scan_with_discs(), 0);
+    }
+
+    /// Returns how many containers were opened.
+    fn scan_with_discs(&mut self) -> u64 {
         let mut opts = ScanOptions::new(&self.root, Rules::builtin());
         opts.handlers = nasdedup_handlers::registry(&[]);
         opts.scratch_dir = Some(self.tmp.path().join("scratch"));
         let report = run_scan(&mut self.db, &opts).unwrap();
         assert_eq!(report.counts.errors, 0, "{:?}", report.errors);
-        // They are no archives, in no figure about these.
-        assert_eq!(report.counts.containers, 0);
         alike::refresh(&self.db, true, &|| false).unwrap();
+        report.counts.containers
     }
 }
 
@@ -197,6 +202,111 @@ fn a_film_is_known_in_another_size_codec_and_language() {
         (folder.video, folder.files, folder.songs, folder.worse),
         (true, 2, 1, 1)
     );
+}
+
+/// First sector of the DVD's title set, its sectors, and those of the first title.
+const DVD: (usize, usize, usize) = (24, 3351, 1676);
+
+// M7: an extracted film is found on the DVD and the Blu-ray disc it may be from, by the disc's own
+// tables, with the disc's languages; a disc is never an extra copy, and stays an archive with files.
+#[test]
+fn an_extracted_film_is_found_on_its_disc() {
+    let mut fx = Fixture::new();
+    fx.write("discs/Film DVD.iso", &data("film-dvd.iso"));
+    fx.write("discs/Film BD.iso", &data("film-bd.iso"));
+    fx.write("films/extracted.mkv", &data("film.mkv"));
+    assert_eq!(fx.scan_with_discs(), 2);
+    let report = videos::videos(&fx.db).unwrap();
+    // Two titles and one, and the file.
+    assert_eq!((report.files, report.films), (4, 1), "{report:?}");
+    let versions = &report.rows[0].versions;
+    let mut files: Vec<String> = versions.iter().map(|v| name(&v.file.shown())).collect();
+    files.sort();
+    let want = [
+        "Film BD.iso (title 1)",
+        "Film DVD.iso (title 1)",
+        "extracted.mkv",
+    ];
+    assert_eq!(files, want);
+    assert_eq!(report.rows[0].title, "extracted");
+    let of = |end: &str| {
+        versions
+            .iter()
+            .find(|v| v.file.path.ends_with(end))
+            .unwrap()
+    };
+    let dvd = &of("DVD.iso").facts;
+    assert_eq!(
+        (dvd.container.as_str(), dvd.codec.as_str()),
+        ("DVD", "MPEG-2")
+    );
+    // The first title has one of the set's two sound tracks.
+    assert_eq!(
+        (dvd.languages(), dvd.subtitles.len()),
+        (vec!["eng".into()], 1)
+    );
+    assert!((190_000..192_000).contains(&dvd.duration_ms) && dvd.fps > 29.9);
+    let bd = &of("BD.iso").facts;
+    assert_eq!(
+        (bd.container.as_str(), bd.codec.as_str()),
+        ("Blu-ray", "H.264")
+    );
+    assert_eq!(
+        (bd.width, bd.height, bd.languages()),
+        (64, 48, vec!["eng".into()])
+    );
+    assert!((190_000..192_000).contains(&bd.duration_ms));
+    assert!(versions.iter().all(|v| !v.extra || v.file.title == 0));
+    // What it takes on the disc, not the disc.
+    let dvd_bytes = of("DVD.iso").file.bytes;
+    assert!((1 << 20..data("film-dvd.iso").len() as u64 / 2).contains(&dvd_bytes));
+
+    // A second scan opens nothing, and the disc's own files are listed as before.
+    assert_eq!(fx.scan_with_discs(), 0);
+    let sql = "SELECT COUNT(*) FROM members WHERE path LIKE 'VIDEO_TS/%.VOB'";
+    let vobs: i64 = fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(vobs, 2);
+}
+
+// M7: a DVD that lies in a folder is one film, not the pieces it is cut into.
+#[test]
+fn a_dvds_files_in_a_folder_are_one_film() {
+    let mut fx = Fixture::new();
+    let disc = data("film-dvd.iso");
+    let (start, _, first) = DVD;
+    let film = &disc[start * 2048..(start + first) * 2048];
+    let (one, two) = film.split_at(700 * 2048);
+    fx.write("rip/VIDEO_TS/VTS_01_1.VOB", one);
+    fx.write("rip/VIDEO_TS/VTS_01_2.VOB", two);
+    fx.write("films/extracted.mkv", &data("film.mkv"));
+    fx.scan();
+    let report = videos::videos(&fx.db).unwrap();
+    assert_eq!((report.files, report.films), (2, 1), "{report:?}");
+    let rip = report.rows[0].versions.iter().find(|v| v.file.title > 0);
+    let rip = rip.unwrap();
+    assert_eq!((rip.file.bytes, rip.extra), (film.len() as u64, false));
+    assert!((190_000..192_500).contains(&rip.facts.duration_ms));
+}
+
+// M7: a disc that is still encrypted is listed, and says why its films are not compared.
+#[test]
+fn an_encrypted_disc_says_so() {
+    let mut fx = Fixture::new();
+    let mut disc = data("film-dvd.iso");
+    let (start, sectors, _) = DVD;
+    for sector in disc[start * 2048..(start + sectors) * 2048].chunks_exact_mut(2048) {
+        // Every packet of video has a mark behind its head.
+        if sector[14..18] == [0, 0, 1, 0xE0] {
+            sector[20] |= 0x10;
+            sector[200..].fill(0xA5);
+        }
+    }
+    fx.write("discs/locked.iso", &disc);
+    assert_eq!(fx.scan_with_discs(), 1);
+    assert_eq!(videos::videos(&fx.db).unwrap().files, 0);
+    let sql = "SELECT note FROM containers";
+    let note: Option<String> = fx.db.conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    assert!(note.unwrap().contains("encrypted"));
 }
 
 // M7: the same text in eight formats is one family with the same words in nearly all, and another

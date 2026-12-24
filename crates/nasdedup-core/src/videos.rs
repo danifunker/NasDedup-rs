@@ -8,6 +8,10 @@
 //! better one lacks is not counted as an extra copy, and no version is called as good as
 //! another without the languages of that one, its surround sound and its commentary.
 //!
+//! A **disc image** has several films, each with a rhythm of its own; [`all_known`] makes a video of each,
+//! so that an extracted episode is found on its disc. The disc is never an extra copy, since it
+//! has more than the one film. The files of a DVD that lies in a folder are put together there too.
+//!
 //! A longer or shorter one, and what cannot be told for certain, are no duplicates: they are in
 //! [`VideoReport::related`]. The user's answers are kept with those about songs
 //! ([`crate::songs::answer`]).
@@ -17,6 +21,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use anyhow::Result;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::alike::{known, stored, Groups, Known, Place};
 use crate::db::Db;
@@ -58,6 +63,20 @@ pub struct Facts {
     pub sounds: Vec<Sound>,
     /// The language of each; empty when it does not say.
     pub subtitles: Vec<String>,
+    /// Of a disc, whose facts are those of its longest film: every film on it.
+    pub titles: Vec<DiscTitle>,
+}
+
+/// A film on a DVD or Blu-ray disc.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscTitle {
+    pub facts: Facts,
+    /// What it takes on the disc.
+    pub bytes: u64,
+    /// Where in the disc's print its rhythm is, and how many numbers it has.
+    pub start: u32,
+    pub numbers: u32,
 }
 
 /// One spelling for each language: files have two letters or three, of two standards.
@@ -287,13 +306,176 @@ pub fn videos(db: &Db) -> Result<VideoReport> {
 
 type Pairs = Vec<(usize, usize, Likeness)>;
 
+/// Where the rhythm of a video is: the print of these contents, or a part of it.
+struct Source {
+    hash: Vec<u8>,
+    start: usize,
+    numbers: usize,
+    /// Where it begins in the whole film.
+    begins_ms: u64,
+}
+
+/// Every video, and what each is recognised by.
+struct Videos {
+    all: Vec<Known<Facts>>,
+    /// Of each of `all`, by its hash, where that is not simply the print of its contents.
+    made: HashMap<Vec<u8>, Vec<Source>>,
+}
+
+impl Videos {
+    fn print(&self, db: &Db, i: usize) -> Result<Vec<u32>> {
+        let read = |hash: &[u8]| -> Result<Vec<u32>> {
+            let sql = "SELECT print FROM looks WHERE content_hash = ?1";
+            let mut stmt = db.conn.prepare_cached(sql)?;
+            let print: Vec<u8> = stmt.query_row([hash], |r| r.get(0))?;
+            Ok(crate::handler::print_from(&print))
+        };
+        let hash = &self.all[i].hash;
+        let Some(parts) = self.made.get(hash) else {
+            return read(hash);
+        };
+        // Each part begins where the clock says, or its half seconds would drift apart.
+        let mut out = Vec::new();
+        for part in parts {
+            let all = read(&part.hash)?;
+            let end = part.start.saturating_add(part.numbers).min(all.len());
+            let numbers = all.get(part.start..end).unwrap_or_default();
+            out.resize((part.begins_ms as f64 / 500.0).round() as usize, 0);
+            out.extend(numbers.iter().flat_map(|n| n.to_le_bytes()));
+        }
+        out.resize(out.len().next_multiple_of(4), 0);
+        let out = crate::handler::print_from(&out);
+        Ok(out)
+    }
+}
+
+/// `video_ts/vts_01` and 2, of the second file of a DVD's first set of titles.
+fn part_of_dvd(path: &str) -> Option<(String, u32)> {
+    let path = path.to_lowercase();
+    let stem = path.strip_suffix(".vob")?;
+    let (set, n) = stem.rsplit_once('_')?;
+    let named = set.rsplit('/').next()?.starts_with("vts_");
+    let n = n.parse().ok().filter(|n| (1..=9).contains(n))?;
+    named.then(|| (set.to_string(), n))
+}
+
+/// All videos of the index, each film of a disc for itself, sorted by length.
+fn all_known(db: &Db) -> Result<Videos> {
+    let mut out = Videos {
+        all: Vec::new(),
+        made: HashMap::new(),
+    };
+    // Volume and set, to the files that belong to it.
+    type Parts = BTreeMap<u32, (Vec<u8>, Facts, Place)>;
+    let mut dvds: BTreeMap<(String, String), Parts> = BTreeMap::new();
+    for mut k in known::<Facts>(&db.conn, "video", false)? {
+        let titles = std::mem::take(&mut k.facts.titles);
+        for (n, title) in titles.iter().enumerate() {
+            // The facts are in it, so that a disc that is read anew is compared anew.
+            let mut hash = Sha256::new();
+            hash.update(&k.hash);
+            hash.update(serde_json::to_vec(title)?);
+            let hash = hash.finalize().to_vec();
+            let part = |f: &Place| Place {
+                title: n as u32 + 1,
+                bytes: title.bytes.min(f.bytes),
+                ..f.clone()
+            };
+            out.made.insert(
+                hash.clone(),
+                vec![Source {
+                    hash: k.hash.clone(),
+                    start: title.start as usize,
+                    numbers: title.numbers as usize,
+                    begins_ms: 0,
+                }],
+            );
+            out.all.push(Known {
+                hash,
+                facts: title.facts.clone(),
+                print: Vec::new(),
+                files: k.files.iter().map(part).collect(),
+            });
+        }
+        if !titles.is_empty() {
+            continue;
+        }
+        k.files.retain(|file| {
+            let Some((set, n)) = part_of_dvd(&file.path) else {
+                return true;
+            };
+            let dvd = dvds.entry((file.volume_id.clone(), set)).or_default();
+            dvd.insert(n, (k.hash.clone(), k.facts.clone(), file.clone()));
+            false
+        });
+        if !k.files.is_empty() {
+            out.all.push(k);
+        }
+    }
+    let mut joined: HashMap<Vec<u8>, usize> = HashMap::new();
+    for ((_, set), files) in dvds {
+        // Like a film of a disc: there are menus and more beside it.
+        let set_number = set.rsplit('_').next().and_then(|n| n.parse().ok());
+        let set_number = set_number.unwrap_or(1).max(1);
+        let mut hash = Sha256::new();
+        files.values().for_each(|(part, _, _)| hash.update(part));
+        let hash = hash.finalize().to_vec();
+        let mut whole: Option<(Facts, Place)> = None;
+        let mut parts = Vec::new();
+        for (part, facts, mut file) in files.into_values() {
+            file.title = set_number;
+            parts.push(Source {
+                hash: part,
+                start: 0,
+                numbers: usize::MAX,
+                begins_ms: whole.as_ref().map_or(0, |w| w.0.duration_ms),
+            });
+            match &mut whole {
+                None => whole = Some((facts, file)),
+                Some((all, place)) => {
+                    let ms = (all.duration_ms + facts.duration_ms).max(1);
+                    let bits = |f: &Facts| f.kbps as u64 * f.duration_ms;
+                    all.kbps = ((bits(all) + bits(&facts)) / ms) as u32;
+                    all.duration_ms = ms;
+                    place.bytes += file.bytes;
+                }
+            }
+        }
+        let Some((facts, place)) = whole else {
+            continue;
+        };
+        if let Some(i) = joined.get(&hash) {
+            out.all[*i].files.push(place);
+            continue;
+        }
+        joined.insert(hash.clone(), out.all.len());
+        out.made.insert(hash.clone(), parts);
+        out.all.push(Known {
+            hash,
+            facts,
+            print: Vec::new(),
+            files: vec![place],
+        });
+    }
+    out.all.sort_by_key(|k| k.facts.duration_ms);
+    Ok(out)
+}
+
+/// Whether two are films of the same disc.
+fn on_one_disc(a: &Known<Facts>, b: &Known<Facts>) -> bool {
+    a.files
+        .iter()
+        .zip(&b.files)
+        .any(|(a, b)| a.title > 0 && b.title > 0 && a.path == b.path && a.volume_id == b.volume_id)
+}
+
 /// `None` when stopped.
 pub(crate) fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Option<VideoReport>> {
-    let mut all: Vec<Known<Facts>> = known(&db.conn, "video", false)?;
-    all.sort_by_key(|k| k.facts.duration_ms);
-    if !compare_new(db, &all, stopped)? {
+    let videos = all_known(db)?;
+    if !compare_new(db, &videos, stopped)? {
         return Ok(None);
     }
+    let all = videos.all;
     let found = pairs(db, &all)?;
     let (groups, related) = group(&all, found, &answers(db)?);
     let mut report = VideoReport {
@@ -305,7 +487,9 @@ pub(crate) fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Option<Vid
     folders.video = true;
     for group in &groups {
         folders.add(&all, group);
-        if group.len() < 2 && all[group[0]].files.len() < 2 {
+        // Images that are byte for byte the same are found without this.
+        let first = &all[group[0]].files;
+        if group.len() < 2 && (first.len() < 2 || first[0].title > 0) {
             continue;
         }
         let row = film(&all, group);
@@ -390,7 +574,8 @@ fn called(path: &str) -> String {
 
 /// Compare what was not seen before with everything of a like length or name. False when stopped;
 /// what was done until then is kept.
-fn compare_new(db: &Db, all: &[Known<Facts>], stopped: &dyn Fn() -> bool) -> Result<bool> {
+fn compare_new(db: &Db, videos: &Videos, stopped: &dyn Fn() -> bool) -> Result<bool> {
+    let all = &videos.all[..];
     let mut seen: Vec<bool> = {
         let sql = "SELECT EXISTS (SELECT 1 FROM video_seen WHERE content_hash = ?1)";
         let mut stmt = db.conn.prepare(sql)?;
@@ -415,12 +600,7 @@ fn compare_new(db: &Db, all: &[Known<Facts>], stopped: &dyn Fn() -> bool) -> Res
             namesakes[*i].extend(same.iter().filter(|j| *j != i));
         }
     }
-    let read = |i: usize| -> Result<Vec<f32>> {
-        let sql = "SELECT print FROM looks WHERE content_hash = ?1";
-        let mut stmt = db.conn.prepare_cached(sql)?;
-        let print: Vec<u8> = stmt.query_row([&all[i].hash], |r| r.get(0))?;
-        Ok(beats(&crate::handler::print_from(&print)))
-    };
+    let read = |i: usize| anyhow::Ok(beats(&videos.print(db, i)?));
     // All of about one length are held at once; the window moves up with the length.
     let mut held: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
     let mut comparer = Comparer::default();
@@ -447,7 +627,8 @@ fn compare_new(db: &Db, all: &[Known<Facts>], stopped: &dyn Fn() -> bool) -> Res
         };
         // Those that are new too and come later will look for this one.
         let with = (first..=last).chain(namesakes[a].iter().copied());
-        let with: Vec<usize> = with.filter(|b| *b != a && (seen[*b] || *b < a)).collect();
+        let with = with.filter(|b| *b != a && (seen[*b] || *b < a));
+        let with: Vec<usize> = with.filter(|b| !on_one_disc(&all[a], &all[*b])).collect();
         let mut apart: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
         for b in with.iter().filter(|_| one.len() >= LEAST) {
             let to = match (first..=last).contains(b) {
@@ -624,11 +805,13 @@ fn film(all: &[Known<Facts>], group: &[usize]) -> VideoRow {
                 file: file.clone(),
                 facts: k.facts.clone(),
                 copy: n > 0,
-                extra: n > 0 || covered,
+                // A disc has more than this film.
+                extra: file.title == 0 && (n > 0 || covered),
             });
         }
     }
-    let title = name_of(&versions[0].file.path).to_string();
+    let named = versions.iter().find(|v| v.file.title == 0);
+    let title = name_of(&named.unwrap_or(&versions[0]).file.path).to_string();
     let extra = versions.iter().filter(|v| v.extra);
     VideoRow {
         title,
@@ -641,7 +824,7 @@ fn film(all: &[Known<Facts>], group: &[usize]) -> VideoRow {
 /// folders they are compared with everything outside them.
 pub fn sort_out(db: &Db, messy: &[Folder], tidy: &[Folder]) -> Result<Vec<SortedRow<Facts>>> {
     let report = videos(db)?;
-    let all: Vec<Known<Facts>> = known(&db.conn, "video", false)?;
+    let all = all_known(db)?.all;
     let rows = report.rows.iter();
     let groups: Vec<_> = rows
         .map(|r| r.versions.iter().map(|v| (&v.file, &v.facts)).collect())

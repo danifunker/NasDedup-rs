@@ -186,7 +186,7 @@ List the songs that are there in several files, whatever their format, quality o
 
 ### `nasdedup show videos`
 
-List the films and episodes that are there in several files, by what they show and not by their names, with the languages of each. Read are MP4, MOV, MKV and WebM. Only videos that were read in full count
+List the films and episodes that are there in several files, by what they show and not by their names, with the languages of each. Read are MP4, MOV, MKV, WebM and MPEG files, and the films on DVD and Blu-ray images. Only what was read in full counts
 
 | Argument | Description |
 | --- | --- |

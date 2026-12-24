@@ -858,6 +858,8 @@ mod tests {
                 path: path.into(),
                 bytes: kbps as u64,
                 changed_at: None,
+
+                title: 0,
             }],
         }
     }

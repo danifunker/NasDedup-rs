@@ -30,14 +30,14 @@ mac = ["dep:nasdedup-imageopen"]
 cab = ["dep:cab"]
 # Pure Rust.
 chd = ["dep:chd"]
-# ISO 9660 and raw sectors, read by this crate itself.
-disc = []
+# ISO 9660 and raw sectors, read by this crate itself; and the films of DVD and Blu-ray.
+disc = ["videos"]
 # Unpacks what is in a RAR, in Rust. RAR files are listed without it.
 rar = ["dep:rars"]
 # Tags, decoding and fingerprints of songs. Pure Rust, and symphonia is MPL-2.0.
 music = ["dep:symphonia", "dep:rusty-chromaprint", "dep:md-5", "dep:sha2"]
 # Size, tracks and rhythm of videos.
-videos = []
+videos = ["dep:memchr"]
 # Words of documents.
 documents = ["dep:pdf-extract", "dep:cfb", "zip"]
 # rusty-backup's disk-image crates, reached through nasdedup-imageopen (milestone 4).
@@ -83,6 +83,7 @@ pdf-extract = { version = "0.12", optional = true }
 rusty-chromaprint = { version = "0.3", optional = true }
 sha2 = { workspace = true, optional = true }
 symphonia = { version = "0.6", optional = true, default-features = false, features = ["opt-simd", "all-meta", "all-formats", "all-codecs"] }
+memchr = { version = "2.8", optional = true }
 chd = { version = "0.4", optional = true }
 delharc = { version = "0.6", optional = true }
 cab = { version = "0.6", optional = true }

@@ -322,6 +322,8 @@ mod tests {
                 path: changed_at.to_string(),
                 bytes: 1,
                 changed_at: Some(changed_at),
+
+                title: 0,
             }],
         }
     }

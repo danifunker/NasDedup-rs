@@ -14,6 +14,7 @@ use anyhow::{bail, ensure, Context, Result};
 use nasdedup_core::handler::{EntryMeta, IndexCtx, ReadSeek};
 
 use crate::image_disc::{Piece, Pieces, MAX_DEPTH, SECTOR};
+use crate::media_disc::Films;
 
 /// A folder, or the list of a file's pieces, in memory.
 const LARGEST: u64 = 64 << 20;
@@ -98,7 +99,7 @@ fn sector(src: &mut dyn ReadSeek, n: u64) -> Result<Vec<u8>> {
 }
 
 /// List everything on the disc.
-pub fn index(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
+pub fn index(src: &mut dyn ReadSeek, films: &mut Films, ctx: &mut dyn IndexCtx) -> Result<()> {
     let (udf, root) = Udf::open(src)?;
     let mut entered = HashSet::from([root]);
     let mut folders = vec![(root, String::new(), 0)];
@@ -139,9 +140,13 @@ pub fn index(src: &mut dyn ReadSeek, ctx: &mut dyn IndexCtx) -> Result<()> {
                 ..EntryMeta::default()
             })?;
             match (kind, node.body) {
-                ("file", Body::Here(data)) => ctx.emit_child_stream(id, &mut &data[..])?,
+                ("file", Body::Here(data)) => films.watch(&path, &mut &data[..], |file| {
+                    ctx.emit_child_stream(id, file)
+                })?,
                 ("file", Body::There(pieces)) => {
-                    ctx.emit_child_stream(id, &mut Pieces::new(src, &pieces))?;
+                    films.watch(&path, &mut Pieces::new(src, &pieces), |file| {
+                        ctx.emit_child_stream(id, file)
+                    })?;
                 }
                 ("dir", _) if depth + 1 >= MAX_DEPTH => ctx.note_entry(id, "nested too deeply"),
                 ("dir", _) if entered.insert(at) => folders.push((at, path, depth + 1)),

@@ -110,7 +110,8 @@ pub enum ShowCommand {
     },
     /// List the films and episodes that are there in several files, by what they
     /// show and not by their names, with the languages of each. Read are MP4, MOV,
-    /// MKV and WebM. Only videos that were read in full count.
+    /// MKV, WebM and MPEG files, and the films on DVD and Blu-ray images. Only what
+    /// was read in full counts.
     Videos {
         /// Compare each folder with videos with everything outside it.
         #[arg(long)]
@@ -757,6 +758,7 @@ fn print_videos(report: &VideoReport) {
         for (n, v) in film.versions.iter().enumerate() {
             let how = match (n, v.copy, v.extra) {
                 (0, _, _) => "best",
+                _ if v.file.title > 0 => "on a disc",
                 (_, true, _) => "same file",
                 (_, _, true) => "extra copy",
                 _ => "has its own",
@@ -764,7 +766,7 @@ fn print_videos(report: &VideoReport) {
             let f = &v.facts;
             let size = format!("{}x{}", f.width, f.height);
             let spoken = f.languages().join(",");
-            let place = &v.file.path;
+            let place = v.file.shown();
             println!(
                 "  {how:<11} {size:>9} {:<6} {:>6} kbps {spoken:<8} {place}",
                 f.codec, f.kbps
@@ -789,7 +791,7 @@ fn print_video_versions(report: &VideoReport) {
             VideoKin::PartOf => "shorter or longer",
             VideoKin::InPart => "partly the same",
         };
-        let file = |r: &RelatedVideo| r.files.first().map_or(String::new(), |f| f.path.clone());
+        let file = |r: &RelatedVideo| r.files.first().map_or(String::new(), |f| f.shown());
         let ask = if r.open { "? " } else { "  " };
         println!("{ask}{how:<18} {}", file(&r.one));
         println!(

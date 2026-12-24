@@ -24,6 +24,19 @@ pub struct Place {
     pub bytes: u64,
     /// Unix seconds.
     pub changed_at: Option<i64>,
+    /// One film of several on a disc image, counted from one; zero for the whole file.
+    #[serde(default)]
+    pub title: u32,
+}
+
+impl Place {
+    /// Its path, and which film on the disc it is.
+    pub fn shown(&self) -> String {
+        match self.title {
+            0 => self.path.clone(),
+            n => format!("{} (title {n})", self.path),
+        }
+    }
 }
 
 /// Other files came in than a scan of this machine finds.
@@ -119,6 +132,7 @@ pub(crate) fn known<F: DeserializeOwned>(
             changed_at: r
                 .get::<_, Option<i64>>(7)?
                 .map(|ns| ns.div_euclid(1_000_000_000)),
+            title: 0,
         };
         let hash: Vec<u8> = r.get(0)?;
         if let Some(i) = places.get(&hash) {
