@@ -242,15 +242,15 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Brief acceptance checks**
 
-- [ ] CI builds and tests all targets in the Build section, including the three Windows targets and the macOS universal binary. *(With installers.)*
+- [x] CI builds and tests all targets in the Build section, including the three Windows targets and the macOS universal binary. *(With installers.)*
 - [ ] Nothing on any scanned volume is modified, verified by comparing checksums of the test trees before and after. *(End to end: installed agent, scheduled scan, sync.)*
 
 **Milestone checks**
 
 - [ ] macOS `.pkg` with a launchd plist; Full Disk Access instructions on first run. *(Built and tried by CI; the instructions are in installer/README.md, and nothing shows them yet)*
-- [ ] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`. *(Written; CI has not run it yet. The unit is the user's own and written by `nasdedup background on`)*
-- [ ] Windows installer and a zip; checks go on in the background. *(Inno Setup and a program of the user's, see "Settled on 2026-12-24"; CI has not run it yet)*
-- [ ] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional.
+- [x] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`. *(Installed and tried by CI on 2026-12-24. The unit is the user's own and written by `nasdedup background on`)*
+- [x] Windows installer and a zip; checks go on in the background. *(Inno Setup and a program of the user's, see "Settled on 2026-12-24"; installed and tried by CI, not yet on a user's computer)*
+- [x] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional.
 
 ---
 
