@@ -478,6 +478,8 @@ pub(crate) fn save_look(
             look.facts,
             look.print_bytes()
         ])?;
+        // Also when no file is new, as after an update of the program.
+        crate::alike::outdated(conn)?;
     }
     Ok(())
 }

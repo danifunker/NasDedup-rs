@@ -108,6 +108,25 @@ fn a_song_is_known_in_every_format_and_with_other_tags() {
     assert_eq!(music.unwrap().worse, 1);
 }
 
+// M7: songs that were hashed before anything here listened to them are found by the next scan.
+#[test]
+fn songs_known_from_before_an_update_are_listened_to() {
+    let mut fx = Fixture::new();
+    fx.write("a.flac", &data("song.flac"));
+    fx.write("b.mp3", &data("song.mp3"));
+    let mut opts = ScanOptions::new(&fx.root, Rules::builtin());
+    run_scan(&mut fx.db, &opts).unwrap();
+    alike::refresh(&fx.db, true, &|| false).unwrap();
+    assert_eq!(songs::songs(&fx.db).unwrap().files, 0);
+    opts.handlers = nasdedup_handlers::registry(&[]);
+    let again = run_scan(&mut fx.db, &opts).unwrap();
+    assert_eq!((again.counts.unchanged, again.counts.hashed_files), (2, 0));
+    // Nothing is new to the scan, and yet there is something to work out.
+    alike::refresh(&fx.db, false, &|| false).unwrap();
+    let report = songs::songs(&fx.db).unwrap();
+    assert_eq!((report.files, report.songs), (2, 1));
+}
+
 // M7: the same text in eight formats is one family with the same words in nearly all, and another
 // text is none of it.
 #[test]
