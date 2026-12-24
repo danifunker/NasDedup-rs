@@ -122,7 +122,7 @@ jobs:
           choco install innosetup --no-progress -y
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
-          $more = if ("${{ matrix.arch }}" -eq "arm64") { @("/DArm64") } else { @() }
+          $more = @(if ("${{ matrix.arch }}" -eq "arm64") { "/DArm64" })
           & $iscc @more "/DMyAppVersion=${{ needs.generate-version.outputs.version }}" `
             "/DSourceDir=$env:GITHUB_WORKSPACE\target\${{ matrix.target }}\release" `
             "/FNasDedup-Setup-windows-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}" installer\nasdedup.iss
