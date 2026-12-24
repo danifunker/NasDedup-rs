@@ -711,7 +711,9 @@ pub fn computers(
 ) -> String {
     let mut out = String::from(
         "<p class=\"soft\">Each scans its own files and sends what it found: names, sizes, dates \
-         and checksums, never what is in a file. Copies on two computers are then found here.</p>",
+         and checksums, never what is in a file. Copies on two computers are then found here. In \
+         return each keeps a copy of the index of all of them, unless you turn that off, so that it \
+         can show the duplicates of the NAS too.</p>",
     );
     let button = |action: &str, of: &str, text: &str| {
         format!(
@@ -743,10 +745,14 @@ pub fn computers(
                 out,
                 "<tr><td>{}</td><td class=\"n\">{files}</td><td class=\"n\">{size}</td>\
                  <td class=\"t\">{last}</td><td class=\"t\">{}</td>\
-                 <td class=\"t\"><code>{}</code></td><td>{}</td></tr>",
+                 <td class=\"t\"><code>{}</code></td><td>{}{}</td></tr>",
                 escape(&c.name),
                 Plain.time(c.added),
                 escape(&c.fingerprint()),
+                match c.sees_all {
+                    true => button("hide", &c.machine_id, "Keep the others' files from it"),
+                    false => button("see", &c.machine_id, "Let it see all files"),
+                },
                 button("remove", &c.machine_id, "Clear")
             );
         }

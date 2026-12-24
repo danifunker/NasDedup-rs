@@ -9,6 +9,7 @@ use nasdedup_core::{junk, whereabouts, Db};
 
 use crate::job::{Job, Notify};
 use crate::script::{self, Plan, Step};
+use crate::share;
 use crate::{
     local_time, Controller, Failure, FileCopy, FileRow, Group, JunkRow, Kept, Pick, Reason,
     VolumeStatus,
@@ -79,6 +80,8 @@ pub enum FilesAction {
     Add {
         list: Option<i64>,
         wanted: Wanted,
+        /// The index they are from, when it is not the own one.
+        index: Option<PathBuf>,
     },
     /// Write the script for a list into a folder of ours.
     Script {
@@ -179,8 +182,17 @@ impl Controller for FilesController {
     }
 }
 
-fn list_of(db: &Db, wanted: Option<i64>) -> Result<Option<CleanupList>, Failure> {
-    let mut all = cleanup::lists(db)?.into_iter();
+/// This computer's index and, if it has one, its copy of the hub's.
+fn indexes<'a>(own: &'a Db, shared: &'a Option<Db>) -> Vec<&'a Db> {
+    std::iter::once(own).chain(shared).collect()
+}
+
+fn list_of(
+    db: &Db,
+    shared: &Option<Db>,
+    wanted: Option<i64>,
+) -> Result<Option<CleanupList>, Failure> {
+    let mut all = cleanup::lists_among(db, &indexes(db, shared))?.into_iter();
     Ok(match wanted {
         Some(id) => all.find(|l| l.list_id == id),
         None => all.next(),
@@ -189,7 +201,11 @@ fn list_of(db: &Db, wanted: Option<i64>) -> Result<Option<CleanupList>, Failure>
 
 fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failure> {
     let mut db = Db::open(path)?;
-    let lists = |db: &Db| Ok(FilesEffect::Lists(cleanup::lists(db)?));
+    let shared = share::current(path).and_then(|(p, _)| Db::open(&p).ok());
+    let lists = |db: &Db| {
+        let all = cleanup::lists_among(db, &indexes(db, &shared))?;
+        Ok(FilesEffect::Lists(all))
+    };
     match action {
         FilesAction::List(group) => {
             let files = whereabouts::files(&db, group, MOST)?;
@@ -204,15 +220,15 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
         }
         FilesAction::Lists => lists(&db),
         FilesAction::Items(wanted) => {
-            let list = match list_of(&db, wanted)? {
+            let list = match list_of(&db, &shared, wanted)? {
                 None if wanted.is_none() => {
                     cleanup::create(&db, "Cleanup")?;
-                    list_of(&db, None)?
+                    list_of(&db, &shared, None)?
                 }
                 found => found,
             };
             let items = match &list {
-                Some(list) => cleanup::items(&db, list.list_id)?,
+                Some(list) => cleanup::items_among(&db, &indexes(&db, &shared), list.list_id)?,
                 None => Vec::new(),
             };
             Ok(FilesEffect::Items { list, items })
@@ -233,9 +249,14 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
             cleanup::pick(&mut db, list, &places, on)?;
             lists(&db)
         }
-        FilesAction::Add { list, wanted } => {
-            let picks = wanted.picks(&db)?;
-            let id = match list_of(&db, list)? {
+        FilesAction::Add {
+            list,
+            wanted,
+            index,
+        } => {
+            let index = index.map(|p| Db::open(&p)).transpose()?;
+            let picks = wanted.picks(index.as_ref().unwrap_or(&db))?;
+            let id = match list_of(&db, &shared, list)? {
                 Some(list) => list.list_id,
                 None => cleanup::create(&db, "Cleanup")?,
             };
@@ -249,7 +270,7 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
             volumes,
             for_good,
         } => {
-            let items = cleanup::items(&db, list.list_id)?;
+            let items = cleanup::items_among(&db, &indexes(&db, &shared), list.list_id)?;
             let all = items.len();
             let steps = items.iter().filter_map(|i| plan.step(i, &volumes).ok());
             let steps: Vec<Step> = steps.collect();

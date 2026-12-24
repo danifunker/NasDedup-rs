@@ -19,6 +19,13 @@ pub struct Computer {
     pub machine_id: String,
     pub name: String,
     pub added: i64,
+    /// It gets the index of all computers, and not only what is said of its own files.
+    #[serde(default = "yes")]
+    pub sees_all: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,6 +169,7 @@ impl Computers {
                 machine_id: machine_id.to_string(),
                 name: name.chars().take(100).collect(),
                 added: now(),
+                sees_all: true,
             });
             (s.identity.clone(), key)
         })
@@ -178,6 +186,14 @@ impl Computers {
 
     pub fn all(&self) -> Result<Vec<Computer>> {
         Ok(self.read()?.map_or(Vec::new(), |s| s.computers))
+    }
+
+    /// Whether a computer gets the index of all. False when there is no such one.
+    pub fn let_see(&self, machine_id: &str, all: bool) -> Result<bool> {
+        self.change(|s| {
+            let found = s.computers.iter_mut().find(|c| c.machine_id == machine_id);
+            found.map(|c| c.sees_all = all).is_some()
+        })
     }
 
     /// Shut a computer out. False when there is no such one.

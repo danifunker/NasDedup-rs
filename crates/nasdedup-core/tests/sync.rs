@@ -65,6 +65,7 @@ impl Machine {
             os: "test".into(),
             arch: "test".into(),
             version: "0".into(),
+            watch: false,
         }
     }
 
@@ -709,4 +710,50 @@ fn a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only() {
     assert_eq!(alone, ["100%_sure.txt", "only here.bin", "same size.bin"]);
     let report = only::only(&hub).unwrap();
     assert_eq!((report.certain.files, report.maybe.files), (3, 0));
+}
+
+// Brief, phase 3: on the NAS a file only goes when a copy stays on the NAS; one on a computer is no
+// backup of it. The other way round it may.
+#[test]
+fn a_file_of_the_hub_goes_only_when_a_copy_stays_there() {
+    use nasdedup_core::cleanup::{self, Obstacle, Pick, Reason};
+    let mut pc = Machine::new("pc");
+    pc.write("a.bin", &[1; 500]);
+    pc.scan(2);
+    let mut nas = Machine::new("nas");
+    nas.write("a.bin", &[1; 500]);
+    nas.write("worse.bin", &[2; 100]);
+    nas.scan(2);
+    let mut all = Db::open_in_memory().unwrap();
+    let (me, hub) = (
+        pc.db.machine_id("test").unwrap(),
+        nas.db.machine_id("test").unwrap(),
+    );
+    nasdedup_core::sync::combine(&mut nas.db, &hub, true, &mut all, &|| false).unwrap();
+    nasdedup_core::sync::combine(&mut pc.db, &me, false, &mut all, &|| false).unwrap();
+    all.set_meta("viewer_machine", &me).unwrap();
+    let list = cleanup::create(&pc.db, "All").unwrap();
+    let place = |volume: &str, end: &str| {
+        let files = cleanup::files_in(&all, volume, "").unwrap();
+        files.into_iter().find(|p| p.1.ends_with(end)).unwrap()
+    };
+    let (there, here) = (place("test:nas", "a.bin"), place("test:pc", "a.bin"));
+    let worse = Pick {
+        place: place("test:nas", "worse.bin"),
+        reason: Reason::Alike,
+        stays: Some(here.clone()),
+        folder: false,
+    };
+    cleanup::pick(&mut pc.db, list, std::slice::from_ref(&there), true).unwrap();
+    cleanup::add(&mut pc.db, list, &[worse]).unwrap();
+    let go = |pc: &Machine| cleanup::items_among(&pc.db, &[&pc.db, &all], list).unwrap();
+    for i in go(&pc) {
+        assert_eq!(i.go.as_ref().unwrap_err(), &Obstacle::NotOnHub, "{i:?}");
+    }
+    cleanup::remove(&mut pc.db, list).unwrap();
+    let list = cleanup::create(&pc.db, "All").unwrap();
+    cleanup::pick(&mut pc.db, list, &[here], true).unwrap();
+    let items = cleanup::items_among(&pc.db, &[&all], list).unwrap();
+    let (goes, stay) = &**items[0].go.as_ref().unwrap();
+    assert!(goes.also.is_none() && !goes.on_hub && stay[0].on_hub);
 }

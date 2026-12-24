@@ -10,10 +10,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use nasdedup_controller::share;
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::sync::Others;
@@ -31,6 +32,27 @@ pub struct Store {
     looking: Arc<AtomicBool>,
     /// Samples of files a computer wants to be certain of.
     asked: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The stamp of the combined index, once somebody asked for it.
+    now: Arc<Mutex<Option<String>>>,
+    /// The copy of it that computers fetch.
+    shot: Arc<Mutex<Option<Snapshot>>>,
+}
+
+/// A copy of the combined index at rest, and what each of its blocks is.
+pub struct Snapshot {
+    pub stamp: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub sums: Vec<share::BlockSum>,
+}
+
+/// Whatever becomes of a change, its stamp is looked at again.
+struct News<'a>(&'a Store);
+
+impl Drop for News<'_> {
+    fn drop(&mut self) {
+        self.0.is_news();
+    }
 }
 
 struct Unwatched;
@@ -67,7 +89,52 @@ impl Store {
             all,
             looking: Arc::default(),
             asked: Arc::default(),
+            now: Arc::default(),
+            shot: Arc::default(),
         }
+    }
+
+    /// The stamp of the combined index, empty while there is none. Asked every few seconds by each
+    /// computer that waits for news, so no disk is touched while nothing happened.
+    pub fn stamp(&self) -> Result<String> {
+        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = &*now {
+            return Ok(known.clone());
+        }
+        let stamp = match self.all.exists() {
+            true => share::stamp(&Db::open(&self.all)?)?,
+            false => String::new(),
+        };
+        *now = Some(stamp.clone());
+        Ok(stamp)
+    }
+
+    fn is_news(&self) {
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The copy computers fetch, made anew when the index changed. Held while one is served.
+    pub fn snapshot(&self) -> Result<MutexGuard<'_, Option<Snapshot>>> {
+        let mut shot = self.shot.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = self.alone()?;
+        if !self.all.exists() {
+            bail!("the hub has no combined index yet");
+        }
+        let db = Db::open(&self.all)?;
+        let stamp = share::stamp(&db)?;
+        if shot.as_ref().is_none_or(|s| s.stamp != stamp) {
+            let path = self.all.with_file_name("hub-snapshot.db");
+            *shot = None;
+            delete(&path)?;
+            share::snapshot(&db, &path)?;
+            *shot = Some(Snapshot {
+                stamp,
+                size: std::fs::metadata(&path)?.len(),
+                sums: share::sums(&path)?,
+                path,
+            });
+        }
+        Ok(shot)
     }
 
     /// What the reports read now.
@@ -151,6 +218,7 @@ impl Store {
             return Ok(());
         }
         let _alone = self.alone()?;
+        let _news = News(self);
         match self.bring_together() {
             Err(e) if is_damaged(&e) => {
                 log::warn!("the combined index was damaged and is made again: {e:#}");
@@ -293,6 +361,7 @@ impl Store {
     pub fn clear(&self, machine: &str) -> Result<()> {
         let path = self.of(machine)?;
         let _alone = self.alone()?;
+        let _news = News(self);
         delete(&path)?;
         if self.known()?.is_empty() {
             return delete(&self.all);

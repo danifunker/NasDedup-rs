@@ -72,7 +72,7 @@ const ID_FULL: i32 = 442;
 const ID_COPIES: i32 = 443;
 
 /// Every command, in tab order.
-const COMMANDS: [Command; 22] = [
+const COMMANDS: [Command; 23] = [
     Command::Home,
     Command::ScanFolder,
     Command::Stop,
@@ -93,6 +93,7 @@ const COMMANDS: [Command; 22] = [
     Command::PutAllOnList,
     Command::OpenList,
     Command::Refresh,
+    Command::Everywhere,
     Command::Quick,
     Command::FullSpeed,
 ];

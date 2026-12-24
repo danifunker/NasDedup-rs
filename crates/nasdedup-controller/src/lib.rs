@@ -33,6 +33,7 @@ mod report;
 pub mod scan;
 pub mod script;
 pub mod service;
+pub mod share;
 pub mod show;
 pub mod table;
 pub mod volumes;

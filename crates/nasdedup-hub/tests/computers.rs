@@ -5,22 +5,25 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command as Program, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nasdedup_controller::link::{Approval, LinkAction, LinkController, LinkEffect, SyncReport};
+use nasdedup_controller::app::{AppAction, AppController, Command, Page};
+use nasdedup_controller::link::{
+    Approval, LinkAction, LinkController, LinkEffect, SyncReport, Watched,
+};
 use nasdedup_controller::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
 use nasdedup_controller::{Controller, NoNotify, Verify};
 
-fn command(tmp: &Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_nasdedup-hub"));
+fn command(tmp: &Path) -> Program {
+    let mut c = Program::new(env!("CARGO_BIN_EXE_nasdedup-hub"));
     c.env("NASDEDUP_DB", tmp.join("data/nas-agent.db"));
     c.env_remove("NASDEDUP_NAS_NAME");
     c
 }
 
-fn printed(command: &mut Command) -> String {
+fn printed(command: &mut Program) -> String {
     let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     String::from_utf8(out.stdout).unwrap()
@@ -191,6 +194,96 @@ fn a_computer_is_let_in_sends_its_index_and_is_cleared_out_again() {
     assert!(page.contains("Fingerprint"), "{page}");
     let again = sync(&db).unwrap();
     assert_eq!((again.folders, again.entries), (0, 0));
+    // It hears of what the hub knows, gets a copy of it, and then only what changed.
+    let watch = || match link(&db, LinkAction::Watch(0)) {
+        LinkEffect::Watched(w) => w,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(watch(), Watched::News);
+    let copy = || {
+        let folder = tmp.path().join("agent/shared");
+        let files = fs::read_dir(folder).unwrap().map(|f| f.unwrap().path());
+        let dbs: Vec<PathBuf> = files
+            .filter(|f| f.extension().is_some_and(|e| e == "db"))
+            .collect();
+        assert_eq!(dbs.len(), 1);
+        dbs[0].clone()
+    };
+    let there = |word: &str| {
+        let found = nasdedup_controller::search(&copy(), word, false, 10).unwrap();
+        found.hits.len()
+    };
+    assert_eq!((there("holiday"), there("new")), (1, 0));
+    // With nothing new it waits, until there is.
+    let mut waiting = LinkController::new(Arc::new(NoNotify), db.clone(), "test");
+    waiting.apply(LinkAction::Watch(0));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(waiting.tick().is_empty());
+    fs::write(files.join("Photos/new.jpg"), b"another").unwrap();
+    scan(files.clone(), db.clone());
+    sync(&db).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let news = loop {
+        if let Some(effect) = waiting.tick().pop() {
+            break effect;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        matches!(news, LinkEffect::Watched(Watched::News)),
+        "{news:?}"
+    );
+    assert_eq!(there("new"), 1);
+    drop(waiting);
+
+    // The app shows the files of all from that copy, and of its own as before.
+    let mut app = AppController::new(Arc::new(NoNotify), db.clone(), "test");
+    let settle = |app: &mut AppController| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            app.tick();
+            if !app.loading()
+                && app
+                    .view()
+                    .buttons
+                    .iter()
+                    .any(|b| b.command == Command::Everywhere)
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline);
+        }
+    };
+    settle(&mut app);
+    app.apply(AppAction::Open(Page::Volumes));
+    let shown = |app: &AppController| {
+        let button = |b: &nasdedup_controller::app::Button| b.command == Command::Everywhere;
+        app.view().buttons.into_iter().find(button).unwrap().ticked
+    };
+    assert_eq!(shown(&app), Some(false));
+    app.apply(AppAction::Command(Command::Everywhere));
+    settle(&mut app);
+    assert_eq!(shown(&app), Some(true));
+    // This computer's own drive is told as its own there too.
+    let rows = app.view().table.rows;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        !format!("{:?}", rows[0].cells[0]).contains(" on "),
+        "{rows:?}"
+    );
+    drop(app);
+    // The hub's user may keep it from a computer, which then has none any more.
+    let id = page.split("name=\"of\" value=\"").nth(1).unwrap();
+    let of = format!("of={}", id.split('"').next().unwrap());
+    let done = hub.page("POST /computers/hide", cookie, &of);
+    assert!(done.contains("Location: /computers"), "{done}");
+    assert_eq!(watch(), Watched::NotForYou);
+    assert!(!tmp.path().join("agent/shared").exists());
+    hub.page("POST /computers/see", cookie, &of);
+    assert_eq!(watch(), Watched::News);
+
     // A database of its own.
     let own = || fs::read_dir(tmp.path().join("data/computers")).unwrap();
     let is_db = |e: std::io::Result<fs::DirEntry>| {
@@ -218,5 +311,6 @@ fn a_computer_is_let_in_sends_its_index_and_is_cleared_out_again() {
     // Let in again, it sends everything anew.
     let yes = pair(&db, &hub.agents, |a| decide("approve", a));
     assert!(matches!(yes, LinkEffect::Paired(_)), "{yes:?}");
-    assert_eq!(sync(&db).unwrap().entries, first.entries);
+    // And the picture that came since.
+    assert_eq!(sync(&db).unwrap().entries, first.entries + 1);
 }

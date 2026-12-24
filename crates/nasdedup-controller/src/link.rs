@@ -16,7 +16,7 @@ use nasdedup_link::{connect, pair, write_private, Channel, DeviceKey, Secret, PO
 use serde::{Deserialize, Serialize};
 
 use crate::job::{Job, JobCtx, Notify};
-use crate::{lock, Controller, Failure, FailureKind};
+use crate::{lock, share, Controller, Failure, FailureKind};
 
 /// How long the hub may take to answer: it may be storing a large batch, or be asleep.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -66,6 +66,9 @@ pub enum LinkAction {
     },
     /// The same after so many seconds, since the hub has more to say then.
     SyncSoon(u64),
+    /// Wait until the hub has another index than this computer's copy of it, and fetch it. After
+    /// so many seconds.
+    Watch(u64),
     /// Which hub this computer has.
     Status,
     /// Forget the hub. It keeps what it has until it is told to forget too.
@@ -112,7 +115,18 @@ pub enum LinkEffect {
     Synced(SyncReport),
     Status(LinkStatus),
     Left(LinkStatus),
+    /// Of [`LinkAction::Watch`]: the copy of the hub's index is a new one, or it could not be had.
+    Watched(Watched),
     Failed(Failure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Watched {
+    News,
+    /// The hub's user keeps the other computers' files to themselves.
+    NotForYou,
+    /// It is off, or was updated and this computer was not. No reason to alarm anybody.
+    NotNow(String),
 }
 
 pub struct LinkController {
@@ -201,15 +215,18 @@ fn act(
             LinkEffect::Synced(sync_now(db, version, compare, &confirm, &stopped)?)
         }
         LinkAction::SyncSoon(seconds) => {
-            let until = std::time::Instant::now() + Duration::from_secs(seconds);
-            while std::time::Instant::now() < until {
-                if ctx.cancelled() {
-                    return Ok(LinkEffect::Status(status(hub_of(db)?)));
-                }
-                std::thread::sleep(Duration::from_millis(100));
+            if !pause(seconds, &|| ctx.cancelled()) {
+                return Ok(LinkEffect::Status(status(hub_of(db)?)));
             }
             let _alone = lock(db)?;
             LinkEffect::Synced(sync_now(db, version, false, &[], &|| ctx.cancelled())?)
+        }
+        LinkAction::Watch(seconds) => {
+            if !pause(seconds, &|| ctx.cancelled()) {
+                return Ok(LinkEffect::Watched(Watched::NotNow("stopped".into())));
+            }
+            let watched = watch(db, version, &|| ctx.cancelled());
+            LinkEffect::Watched(watched.unwrap_or_else(|e| Watched::NotNow(format!("{e:#}"))))
         }
         LinkAction::Status | LinkAction::Cancel => LinkEffect::Status(status(hub_of(db)?)),
         LinkAction::Leave => {
@@ -224,8 +241,99 @@ fn act(
             if db.exists() {
                 sync::reset(&Db::open(db)?)?;
             }
+            // What the others have is not for a computer that left.
+            if let Err(e) = share::forget(db) {
+                log::warn!("the copy of the hub's index could not be deleted: {e:#}");
+            }
             LinkEffect::Left(status(None))
         }
+    })
+}
+
+/// False when it was stopped.
+fn pause(seconds: u64, stopped: &dyn Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(seconds);
+    while std::time::Instant::now() < until {
+        if stopped() {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Hold a line to the hub until its index is another than the copy here, then fetch what differs.
+pub(crate) fn watch(
+    path: &Path,
+    version: &str,
+    stopped: &dyn Fn() -> bool,
+) -> anyhow::Result<Watched> {
+    let hub = hub_of(path).map_err(|f| anyhow::anyhow!(f.message))?;
+    let hub = hub.context("this computer has no hub")?;
+    let mut channel = connect(reach(&hub.address)?, &hub.public, &hub.key)?;
+    channel.send(&hello(&Db::open(path)?, version, true)?)?;
+    if let Welcome::Refused(why) = channel.receive()? {
+        bail!("the hub refused: {why}");
+    }
+    let have = share::current(path);
+    channel.send(&Say::Wait(
+        have.as_ref()
+            .map_or(String::new(), |(_, c)| c.stamp.clone()),
+    ))?;
+    loop {
+        match channel.receive()? {
+            Reply::Still if stopped() => bail!("stopped"),
+            Reply::Still => {}
+            Reply::News(_) => break,
+            Reply::NotForYou => {
+                share::forget(path)?;
+                return Ok(Watched::NotForYou);
+            }
+            _ => bail!("the hub answered something else"),
+        }
+    }
+    let mine = match &have {
+        Some((file, _)) => share::sums(file)?,
+        None => Vec::new(),
+    };
+    channel.send(&Say::Fetch)?;
+    channel.send_bytes(&share::packed(&mine))?;
+    let (stamp, size, total) = match channel.receive()? {
+        Reply::Share { stamp, size, total } => (stamp, size, total),
+        Reply::NotForYou => return Ok(Watched::NotForYou),
+        _ => bail!("the hub answered something else"),
+    };
+    let mut new = share::Assembly::begin(path, &stamp, size)?;
+    loop {
+        let message = channel.receive_bytes()?;
+        if message.is_empty() {
+            break;
+        }
+        let mut rest = &message[..];
+        while let Some((len, after)) = rest.split_first_chunk::<4>() {
+            let len = u32::from_le_bytes(*len) as usize;
+            let block = after.get(..len).context("a block was cut short")?;
+            new.add(block)?;
+            rest = &after[len..];
+        }
+        if stopped() {
+            bail!("stopped");
+        }
+    }
+    new.finish(&total, &Db::open(path)?.machine_id(version)?)?;
+    Ok(Watched::News)
+}
+
+fn hello(db: &Db, version: &str, watch: bool) -> anyhow::Result<Hello> {
+    Ok(Hello {
+        protocol: sync::PROTOCOL,
+        schema: db::SCHEMA_VERSION,
+        machine_id: db.machine_id(version)?,
+        hostname: platform::hostname(),
+        os: std::env::consts::OS.into(),
+        arch: std::env::consts::ARCH.into(),
+        version: version.into(),
+        watch,
     })
 }
 
@@ -408,15 +516,7 @@ fn once(
     stopped: &dyn Fn() -> bool,
 ) -> anyhow::Result<(Sent, Findings)> {
     let mut channel = connect(reach(&hub.address)?, &hub.public, &hub.key)?;
-    channel.send(&Hello {
-        protocol: sync::PROTOCOL,
-        schema: db::SCHEMA_VERSION,
-        machine_id: db.machine_id(version)?,
-        hostname: platform::hostname(),
-        os: std::env::consts::OS.into(),
-        arch: std::env::consts::ARCH.into(),
-        version: version.into(),
-    })?;
+    channel.send(&hello(db, version, false)?)?;
     let (index, received) = match channel.receive()? {
         Welcome::Ready { index, received } => (index, received),
         Welcome::Refused(why) => bail!("the hub refused: {why}"),

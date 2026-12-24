@@ -16,6 +16,7 @@
 mod alike;
 pub mod beside;
 mod cleaning;
+mod everywhere;
 pub mod finding;
 mod home;
 mod review;
@@ -248,6 +249,8 @@ pub enum Command {
     PutOnList,
     PutAllOnList,
     OpenList,
+    /// A tick box: show the files of the NAS and of every computer, not only of this one.
+    Everywhere,
     /// A tick box: scan names, sizes and dates only.
     Quick,
     /// A tick box: scan without giving way to other programs.
@@ -278,6 +281,7 @@ impl Command {
             Command::PutOnList => "put-on-list",
             Command::PutAllOnList => "put-all-on-list",
             Command::OpenList => "open-list",
+            Command::Everywhere => "everywhere",
             Command::Quick => "quick",
             Command::FullSpeed => "full-speed",
         }
@@ -493,6 +497,10 @@ pub struct AppController {
     confirm: Vec<i64>,
     /// The hub this computer has.
     hub: Option<String>,
+    /// The copy of the hub's index, while the pages show all computers.
+    everywhere: Option<PathBuf>,
+    /// A line to the hub is held, or will be soon.
+    watching: bool,
     home: Home,
     /// Pairing or a sync is under way.
     linking: bool,
@@ -542,6 +550,8 @@ impl AppController {
             review: Review::default(),
             confirm: Vec::new(),
             hub: None,
+            everywhere: None,
+            watching: false,
             home: Home::new(&db, viewer),
             linking: false,
             db,
@@ -844,12 +854,13 @@ impl AppController {
                     Some(v) if v.permanent => "Mark as removable",
                     _ => "Mark as permanent",
                 };
-                out.push(button(Command::ToggleMark, label, v.is_some()));
+                let own = v.is_some() && self.everywhere.is_none();
+                out.push(button(Command::ToggleMark, label, own));
                 let label = match v {
                     Some(v) if v.reference => "Not a reference",
                     _ => "Use as reference",
                 };
-                out.push(button(Command::ToggleReference, label, v.is_some()));
+                out.push(button(Command::ToggleReference, label, own));
                 if self.hub.is_some() {
                     out.push(button(Command::SyncHub, "Sync", idle));
                 }
@@ -863,7 +874,7 @@ impl AppController {
             }
             Page::Duplicates | Page::Reference => {
                 let d = &self.data.duplicates;
-                let known = idle && self.loading == 0;
+                let known = idle && self.loading == 0 && self.everywhere.is_none();
                 let find = known && d.not_compared_files > 0;
                 out.push(button(Command::FindCopies, "Find likely copies", find));
                 let confirm = known && d.unconfirmed_files > 0;
@@ -875,7 +886,9 @@ impl AppController {
                 out.push(button(Command::CompareWith, "Compare with", one));
             }
             Page::SongVersions | Page::VideoVersions | Page::PhotoVersions => {
-                let one = self.loading == 0 && self.chosen_pair().is_some();
+                // Of other computers' files the hub is told, on its own pages.
+                let own = self.everywhere.is_none();
+                let one = own && self.loading == 0 && self.chosen_pair().is_some();
                 out.push(button(Command::SameSong, "The same", one));
                 out.push(button(Command::OtherSong, "Not the same", one));
             }
@@ -900,6 +913,14 @@ impl AppController {
         let cleaning = self.cleaning_buttons().into_iter();
         out.extend(cleaning.map(|(command, label, enabled)| button(command, label, enabled)));
         out.push(button(Command::Refresh, "Refresh", self.loading == 0));
+        if self.everywhere.is_some() || self.has_copy() {
+            out.push(Button {
+                command: Command::Everywhere,
+                label: "All computers",
+                enabled: self.loading == 0,
+                ticked: Some(self.everywhere.is_some()),
+            });
+        }
         for (command, label, ticked) in [
             (Command::Quick, "Quick scan", self.quick),
             (Command::FullSpeed, "Full speed", self.full_speed),
@@ -1623,8 +1644,13 @@ impl AppController {
                     out.push(AppEffect::Redraw);
                     continue;
                 }
+                LinkEffect::Watched(w) => {
+                    out.extend(self.copy_came(w));
+                    continue;
+                }
                 LinkEffect::Status(s) => {
                     self.hub = s.address;
+                    self.keep_watch(0);
                     if self.home.step == Step::Hub && self.hub.is_some() {
                         self.let_in();
                     }
@@ -1635,11 +1661,13 @@ impl AppController {
                     self.linking = false;
                     self.last_result = "This computer is connected".into();
                     self.hub = s.address;
+                    self.keep_watch(5);
                     self.let_in();
                     out.extend(self.sync());
                 }
                 LinkEffect::Left(_) => {
                     (self.linking, self.hub) = (false, None);
+                    self.show_everywhere(false);
                     self.last_result = "Disconnected from your NAS".into();
                     self.reload();
                 }
@@ -1776,6 +1804,7 @@ impl AppController {
                 let title = "Confirm the likely copies?";
                 return self.ask_user(Question::ConfirmCopies, title, text, choices, 1);
             }
+            Command::Everywhere => self.show_everywhere(self.everywhere.is_none()),
             Command::Quick => self.quick = !self.quick,
             Command::SyncHub => return self.sync(),
             Command::Home => return self.press(Act::Home),

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use nasdedup_controller::link::{PairAnswer, PairRequest};
+use nasdedup_controller::share;
+use nasdedup_core::db::SCHEMA_VERSION;
 use nasdedup_core::sync::{self, Findings, Hello, Others, Reply, Say, Welcome};
 use nasdedup_core::Db;
 use nasdedup_link::{Caller, Channel, Knock};
@@ -22,8 +24,8 @@ use nasdedup_link::{Caller, Channel, Knock};
 use crate::computers::{Computer, Computers};
 use crate::store::Store;
 
-/// Connections at once; a home has fewer computers.
-const MOST: usize = 16;
+/// Connections at once. Each computer keeps one to hear of news, and has another for a sync.
+const MOST: usize = 64;
 
 /// A stranger has this long to show it is none.
 const HANDSHAKE: Duration = Duration::from_secs(15);
@@ -102,9 +104,13 @@ fn answer(stream: TcpStream, from: &str, hub: &Hub) -> Result<()> {
             let Some((identity, computer)) = hub.computers.find(&id)? else {
                 bail!("its key is not known here");
             };
-            let channel = knock.accept(&identity, &computer.key)?;
+            let mut channel = knock.accept(&identity, &computer.key)?;
+            let hello: Hello = channel.receive()?;
+            if hello.watch {
+                return watched(channel, &hello, &computer, hub);
+            }
             let mut db = hub.store.open(&computer.machine_id)?;
-            let result = converse(channel, &mut db, &computer, hub);
+            let result = converse(channel, hello, &mut db, &computer, hub);
             if let Err(e) = &result {
                 drop(db);
                 hub.store.check(&computer.machine_id, e);
@@ -197,15 +203,100 @@ fn in_parts(all: Others) -> Vec<Others> {
     copies.chain(sizes).chain([Others::default()]).collect()
 }
 
+/// Blocks in one message.
+const BLOCKS: usize = 64;
+
+/// Tell a computer when the combined index is another one, and send it on request. The line is
+/// held for days; when it is cut, the computer calls again.
+fn watched(
+    mut channel: Channel<TcpStream>,
+    hello: &Hello,
+    computer: &Computer,
+    hub: &Hub,
+) -> Result<()> {
+    channel.stream().set_read_timeout(Some(PATIENCE))?;
+    channel.stream().set_write_timeout(Some(PATIENCE))?;
+    let same = (hello.protocol, hello.schema) == (sync::PROTOCOL, SCHEMA_VERSION);
+    if !same || hello.machine_id != computer.machine_id {
+        // The sync says why, where somebody reads it.
+        return channel.send(&Welcome::Refused("sync first".into()));
+    }
+    channel.send(&Welcome::Ready {
+        index: String::new(),
+        received: 0,
+    })?;
+    // Not known any more, or not to see everything: asked again each time.
+    let may = || {
+        let now = hub.computers.find(&computer.key.id)?;
+        anyhow::Ok(now.is_some_and(|(_, c)| c.sees_all))
+    };
+    // A computer that is shut down says no goodbye.
+    while let Ok(said) = channel.receive() {
+        if !may()? {
+            return channel.send(&Reply::NotForYou);
+        }
+        match said {
+            Say::Wait(have) => loop {
+                let until = Instant::now() + STILL;
+                let mut now = hub.store.stamp()?;
+                while (now == have || now.is_empty()) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(250));
+                    now = hub.store.stamp()?;
+                }
+                if now != have && !now.is_empty() {
+                    channel.send(&Reply::News(now))?;
+                    break;
+                }
+                if channel.send(&Reply::Still).is_err() {
+                    return Ok(());
+                }
+                if !may()? {
+                    return channel.send(&Reply::NotForYou);
+                }
+            },
+            Say::Fetch => {
+                let theirs = share::unpacked(&channel.receive_bytes()?)?;
+                let held = hub.store.snapshot()?;
+                let shot = held.as_ref().expect("just made");
+                channel.send(&Reply::Share {
+                    stamp: shot.stamp.clone(),
+                    size: shot.size,
+                    total: share::total(&shot.sums),
+                })?;
+                let wanted = share::differing(&shot.sums, &theirs);
+                let mut file = std::fs::File::open(&shot.path)?;
+                for some in wanted.chunks(BLOCKS) {
+                    let mut message = Vec::new();
+                    for number in some {
+                        let block = share::block(&mut file, *number)?;
+                        message.extend((block.len() as u32).to_le_bytes());
+                        message.extend(block);
+                    }
+                    channel.send_bytes(&message)?;
+                }
+                channel.send_bytes(&[])?;
+                log::info!(
+                    "{} fetched the index of all computers, {} of {} blocks",
+                    hello.hostname,
+                    wanted.len(),
+                    shot.sums.len()
+                );
+            }
+            _ => bail!("{} asked out of turn", hello.hostname),
+        }
+    }
+    Ok(())
+}
+
 fn converse(
     mut channel: Channel<TcpStream>,
+    hello: Hello,
     db: &mut Db,
     computer: &Computer,
     hub: &Hub,
 ) -> Result<()> {
     channel.stream().set_read_timeout(Some(PATIENCE))?;
     channel.stream().set_write_timeout(Some(PATIENCE))?;
-    let hello: Hello = channel.receive()?;
     let welcome = if hello.machine_id == computer.machine_id {
         sync::welcome(db, &hello)?
     } else {
@@ -255,6 +346,7 @@ fn converse(
                 }
                 break;
             }
+            Say::Wait(_) | Say::Fetch => bail!("{} asked out of turn", hello.hostname),
         }
     }
     log::info!("{} synced, {batches} batches", hello.hostname);

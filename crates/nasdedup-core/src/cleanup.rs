@@ -78,6 +78,8 @@ pub enum Obstacle {
     LastCopy,
     /// The version that was to stay is not in the index any more.
     NoOther,
+    /// It is on the hub, and what would stay is only on a computer: that is no backup of it.
+    NotOnHub,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +148,11 @@ pub fn lists(db: &Db) -> Result<Vec<CleanupList>> {
 
 /// [`lists`], with the files looked up in `index`.
 pub fn lists_in(lists: &Db, index: &Db) -> Result<Vec<CleanupList>> {
+    lists_among(lists, &[index])
+}
+
+/// [`lists`], with each file looked up in the first of these that has it.
+pub fn lists_among(lists: &Db, indexes: &[&Db]) -> Result<Vec<CleanupList>> {
     let sql = "SELECT list_id, name, made_at FROM cleanup_lists ORDER BY list_id DESC";
     let mut stmt = lists.conn.prepare(sql)?;
     let rows = stmt.query_map([], |r| {
@@ -161,12 +168,18 @@ pub fn lists_in(lists: &Db, index: &Db) -> Result<Vec<CleanupList>> {
     for list in &mut out {
         for p in picks(lists, list.list_id)? {
             let (volume, path) = &p.place;
-            let (files, bytes) = match p.folder {
-                true => whole_folder(index, volume, path)?.map_or((0, 0), |f| (f.0, f.1.size)),
-                false => (1, find(index, volume, path)?.map_or(0, |f| f.1)),
-            };
-            list.files += files;
-            list.bytes += bytes;
+            list.files += u64::from(!p.folder);
+            for index in indexes {
+                let found = match p.folder {
+                    true => whole_folder(index, volume, path)?.map(|f| (f.0, f.1.size)),
+                    false => find(index, volume, path)?.map(|f| (0, f.1)),
+                };
+                if let Some((files, bytes)) = found {
+                    list.files += files;
+                    list.bytes += bytes;
+                    break;
+                }
+            }
         }
     }
     Ok(out)
@@ -307,7 +320,8 @@ fn whole_folder(index: &Db, volume: &str, path: &str) -> Result<Option<(u64, Fil
 
 /// Files of an index that may be of several computers, by what `with` asks of `e`, an entry.
 fn every(index: &Db, with: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<FileCopy>> {
-    let own = match index.meta(crate::sync::OWN)? {
+    let hub = index.meta(crate::sync::OWN)?;
+    let own = match index.meta(crate::sync::VIEWER)?.or(hub.clone()) {
         Some(id) => Some(id),
         None => index.meta("machine_id")?,
     };
@@ -325,6 +339,7 @@ fn every(index: &Db, with: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Fi
         let (volume_id, folder, name): (String, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
         let path = join(&folder, &name);
         let machine: Option<String> = r.get(7)?;
+        let on_hub = hub.is_some() && machine == hub;
         let also = match machine == own {
             true => None,
             false => Some(Also {
@@ -337,7 +352,7 @@ fn every(index: &Db, with: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Fi
         };
         Ok(FileCopy {
             also,
-            on_hub: false,
+            on_hub,
             volume_id,
             path,
             size: r.get::<_, i64>(3)?.max(0) as u64,
@@ -380,11 +395,29 @@ pub fn items(db: &Db, list: i64) -> Result<Vec<CleanupItem>> {
 
 /// [`items`], with the files looked up in `index`.
 pub fn items_in(lists: &Db, index: &Db, list: i64) -> Result<Vec<CleanupItem>> {
+    items_among(lists, &[index], list)
+}
+
+/// [`items`], each looked up in the first of these that has it: a computer knows its own files
+/// better than its copy of the hub's index does.
+pub fn items_among(lists: &Db, indexes: &[&Db], list: i64) -> Result<Vec<CleanupItem>> {
     let all = picks(lists, list)?;
     let picked: HashSet<&Place> = all.iter().map(|p| &p.place).collect();
     let mut out = Vec::new();
     for p in &all {
         let (volume_id, path) = p.place.clone();
+        let mut index = indexes[0];
+        for other in indexes {
+            let sql = "SELECT EXISTS (SELECT 1 FROM entries WHERE volume_id = ?1)";
+            if other
+                .conn
+                .prepare_cached(sql)?
+                .query_row([&volume_id], |r| r.get(0))?
+            {
+                index = other;
+                break;
+            }
+        }
         let mut item = CleanupItem {
             volume_id,
             path,
@@ -397,22 +430,28 @@ pub fn items_in(lists: &Db, index: &Db, list: i64) -> Result<Vec<CleanupItem>> {
         if p.folder {
             if let Some((_, folder)) = whole_folder(index, &item.volume_id, &item.path)? {
                 item.bytes = folder.size;
-                let v = "SELECT m.hostname, v.mount_point, v.filesystem FROM volumes v
-                         LEFT JOIN machines m ON m.machine_id = v.last_machine_id
+                let v =
+                    "SELECT m.hostname, v.mount_point, v.filesystem, v.last_machine_id = COALESCE(
+                                (SELECT value FROM meta WHERE key = 'own_machine'), '')
+                         FROM volumes v LEFT JOIN machines m ON m.machine_id = v.last_machine_id
                          WHERE v.volume_id = ?1 AND v.last_machine_id <> COALESCE(
+                             (SELECT value FROM meta WHERE key = 'viewer_machine'),
                              (SELECT value FROM meta WHERE key = 'own_machine'),
                              (SELECT value FROM meta WHERE key = 'machine_id'), '')";
                 let also = index.conn.query_row(v, [&item.volume_id], |r| {
-                    Ok(Also {
+                    let also = Also {
                         computer: Some(r.get::<_, Option<String>>(0)?.unwrap_or_default()),
                         volume_id: item.volume_id.clone(),
                         mount_point: r.get(1)?,
                         filesystem: r.get(2)?,
                         path: item.path.clone(),
-                    })
+                    };
+                    Ok((also, r.get(3)?))
                 });
+                let (also, on_hub) = also.optional()?.unzip();
                 let folder = FileCopy {
-                    also: also.optional()?,
+                    also,
+                    on_hub: on_hub.unwrap_or(false),
                     ..folder
                 };
                 item.go = Ok(Box::new((folder, Vec::new())));
@@ -456,6 +495,7 @@ fn go(index: &Db, p: &Pick, entry_id: i64, picked: &HashSet<&Place>) -> Result<G
     Ok(match there {
         None => Err(Obstacle::NoOther),
         Some(there) if own.hash.is_none() || there.hash.is_none() => Err(Obstacle::NotCertain),
+        Some(there) if own.on_hub && !there.on_hub => Err(Obstacle::NotOnHub),
         Some(there) => Ok(Box::new((own, vec![there]))),
     })
 }
@@ -471,6 +511,12 @@ fn stays(own: FileCopy, others: impl Iterator<Item = FileCopy>, picked: &HashSet
         left = true;
         if own.hash.is_some() && c.hash == own.hash {
             stay.push(c);
+        }
+    }
+    if own.on_hub && !stay.is_empty() {
+        stay.retain(|c| c.on_hub);
+        if stay.is_empty() {
+            return Err(Obstacle::NotOnHub);
         }
     }
     if !stay.is_empty() {

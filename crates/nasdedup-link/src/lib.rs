@@ -212,7 +212,12 @@ impl<S: Read + Write> Channel<S> {
     }
 
     pub fn send(&mut self, message: &impl Serialize) -> Result<()> {
-        let packed = zstd::encode_all(&serde_json::to_vec(message)?[..], 3)?;
+        self.send_bytes(&serde_json::to_vec(message)?)
+    }
+
+    /// Bytes as they are, for [`Self::receive_bytes`].
+    pub fn send_bytes(&mut self, message: &[u8]) -> Result<()> {
+        let packed = zstd::encode_all(message, 3)?;
         if packed.len() > MOST_PACKED {
             bail!("a message is too large");
         }
@@ -226,6 +231,10 @@ impl<S: Read + Write> Channel<S> {
     }
 
     pub fn receive<T: DeserializeOwned>(&mut self) -> Result<T> {
+        Ok(serde_json::from_slice(&self.receive_bytes()?)?)
+    }
+
+    pub fn receive_bytes(&mut self) -> Result<Vec<u8>> {
         let mut first = self.piece()?;
         if first.len() < 4 {
             bail!("a message without a length");
@@ -248,7 +257,7 @@ impl<S: Read + Write> Channel<S> {
         if text.len() as u64 > MOST {
             bail!("a message is too large");
         }
-        Ok(serde_json::from_slice(&text)?)
+        Ok(text)
     }
 
     fn piece(&mut self) -> Result<Vec<u8>> {

@@ -24,6 +24,7 @@
 mod incoming;
 mod others;
 mod outgoing;
+pub mod share;
 
 use anyhow::{bail, Result};
 
@@ -36,10 +37,13 @@ pub use others::{keep_others, others, others_known, OtherCopy, OtherSize, Others
 pub use outgoing::{reset, send, want, Sent};
 
 /// Raised when the messages change so that an older program would misread them.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 /// In the hub's combined index: which of the machines is the hub itself.
 pub(crate) const OWN: &str = "own_machine";
+
+/// In a copy of that index on another computer: which of the machines that computer is.
+pub(crate) const VIEWER: &str = "viewer_machine";
 
 /// Bring what changed in one machine's index into the combined one. `own` says that it is the
 /// hub's own, whose marks count for all.
@@ -65,6 +69,7 @@ pub fn combine(
                 os: r.get(1)?,
                 arch: r.get(2)?,
                 version: r.get(3)?,
+                watch: false,
             })
         },
     )?;
@@ -93,6 +98,8 @@ pub struct Hello {
     pub os: String,
     pub arch: String,
     pub version: String,
+    /// It wants to hear when the hub's index changes, and sends nothing.
+    pub watch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +123,11 @@ pub enum Say {
         /// Samples of files it wants to be certain of: the hub reads its own ones in full.
         confirm: Vec<String>,
     },
+    /// Of one that watches: say when the hub's index is another than this one. Its stamp, empty
+    /// for none.
+    Wait(String),
+    /// Send it. The digests of the blocks this computer has follow, as they are.
+    Fetch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +140,19 @@ pub enum Reply {
     /// last.
     Others(Box<Others>),
     Failed(String),
+    /// To [`Say::Wait`]: nothing is new yet, so the line is alive.
+    Still,
+    /// To [`Say::Wait`]: the index has this stamp now.
+    News(String),
+    /// To [`Say::Wait`]: this computer may not have it.
+    NotForYou,
+    /// To [`Say::Fetch`]: the blocks that differ follow as they are, several to a message and
+    /// each after its length, and an empty message last.
+    Share {
+        stamp: String,
+        size: u64,
+        total: String,
+    },
 }
 
 /// What the hub knows once it has all of an agent's index.

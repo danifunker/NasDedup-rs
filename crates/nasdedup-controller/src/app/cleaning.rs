@@ -119,6 +119,7 @@ fn state(i: &CleanupItem) -> &'static str {
         Err(Obstacle::NotCertain) => "Compare fully first",
         Err(Obstacle::LastCopy) => "What stays is on the list too",
         Err(Obstacle::NoOther) => "What was to stay is gone",
+        Err(Obstacle::NotOnHub) => "No copy would stay on the NAS",
         Err(Obstacle::Gone) => "Gone, or has no copy any more",
     }
 }
@@ -264,7 +265,12 @@ impl AppController {
 
     pub(super) fn add_to_list(&mut self, wanted: Wanted) {
         let list = self.review.list.as_ref().map(|l| l.list_id);
-        self.files.apply(FilesAction::Add { list, wanted });
+        let index = self.everywhere.clone();
+        self.files.apply(FilesAction::Add {
+            list,
+            wanted,
+            index,
+        });
     }
 
     // --- what is on a list -------------------------------------------------

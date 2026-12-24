@@ -413,6 +413,17 @@ impl Web {
         match path {
             "/computers/approve" => return decide(true),
             "/computers/decline" => return decide(false),
+            "/computers/see" | "/computers/hide" => {
+                let all = path == "/computers/see";
+                return match hub.computers.let_see(&of, all) {
+                    Ok(true) => Answer::go_to("/computers"),
+                    Ok(false) => message(404, "There is no such computer."),
+                    Err(e) => {
+                        log::error!("the choice could not be stored: {e:#}");
+                        message(500, "Your choice could not be stored. The log says why.")
+                    }
+                };
+            }
             "/computers/remove" => {}
             _ => return message(404, "There is no such page."),
         }

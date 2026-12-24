@@ -109,6 +109,8 @@ pub enum Act {
     DeleteList,
     /// Find every copy of something.
     Search,
+    /// The detailed pages, about every computer.
+    Everywhere,
     SearchNow,
     SearchInside,
     FullCheck,
@@ -524,6 +526,12 @@ impl AppController {
             lines.push(one.with(Control::Button("Open"), Act::Lists));
         }
         self.kinds(&mut lines);
+        if self.has_copy() {
+            let about = "Duplicates, versions and more of your NAS and every computer";
+            lines.push(
+                line("All your computers", about).with(Control::Button("Look"), Act::Everywhere),
+            );
+        }
         let mut main = match working {
             true => vec![press("Stop", Act::Stop)],
             false => vec![
@@ -960,11 +968,18 @@ impl AppController {
             }
             Act::Settings => self.home.step = Step::Settings,
             Act::Advanced => self.home.advanced = true,
+            Act::Everywhere => {
+                self.show_everywhere(true);
+                self.home.advanced = true;
+                self.page = Page::Duplicates;
+            }
             Act::See(page) => {
                 self.home.advanced = true;
                 self.page = page;
             }
             Act::Home => {
+                // The home screen is about this computer.
+                self.show_everywhere(false);
                 self.home.advanced = false;
                 self.home.step = match self.home.choices.done {
                     true => Step::Home,

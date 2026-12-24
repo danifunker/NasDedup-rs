@@ -149,6 +149,8 @@ pub struct VersionInfo {
 pub struct ShowController {
     notify: Arc<dyn Notify>,
     db: PathBuf,
+    /// Another index to answer from, but for what is about this computer alone.
+    other: Option<PathBuf>,
     app_version: String,
     /// Queries still running, oldest first; each answers on its own.
     jobs: Vec<Job<(), ShowEffect>>,
@@ -159,13 +161,27 @@ impl ShowController {
         ShowController {
             notify,
             db,
+            other: None,
             app_version: app_version.to_string(),
             jobs: Vec::new(),
         }
     }
 
+    /// Answer from this index from now on, or from the own one again.
+    pub fn look_at(&mut self, other: Option<PathBuf>) {
+        self.other = other;
+    }
+
     fn query(&mut self, run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static) {
-        let path = self.db.clone();
+        let path = self.other.clone().unwrap_or_else(|| self.db.clone());
+        self.query_in(path, run);
+    }
+
+    fn query_in(
+        &mut self,
+        path: PathBuf,
+        run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static,
+    ) {
         self.jobs
             .push(Job::start("show", Arc::clone(&self.notify), move |_| {
                 Ok(run(&open(&path)?)?)
@@ -281,7 +297,10 @@ impl Controller for ShowController {
                 self.query(|db| Ok(ShowEffect::Computers(sync::senders(db)?)));
             }
             ShowAction::Whereabouts => {
-                self.query(|db| Ok(ShowEffect::Whereabouts(whereabouts::overview(db)?)));
+                let own = self.db.clone();
+                self.query_in(own, |db| {
+                    Ok(ShowEffect::Whereabouts(whereabouts::overview(db)?))
+                });
             }
             ShowAction::Containers => {
                 self.query(|db| Ok(ShowEffect::Containers(query::containers(db)?)));

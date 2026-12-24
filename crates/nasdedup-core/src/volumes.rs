@@ -138,8 +138,11 @@ pub fn list_against(db: &Db, mounted: &[VolumeInfo]) -> Result<Vec<VolumeStatus>
     let mut stmt = db.conn.prepare(
         "SELECT volume_id, label, filesystem, mount_point, capacity, free, permanent,
                 last_seen_at, last_scan_id, detected_id,
-                (SELECT m.hostname FROM machines m WHERE m.machine_id = v.last_machine_id
+                (SELECT CASE WHEN m.machine_id = (SELECT value FROM meta WHERE key = 'own_machine')
+                             THEN 'NAS' ELSE m.hostname END
+                     FROM machines m WHERE m.machine_id = v.last_machine_id
                      AND m.machine_id <> COALESCE(
+                         (SELECT value FROM meta WHERE key = 'viewer_machine'),
                          (SELECT value FROM meta WHERE key = 'own_machine'),
                          (SELECT value FROM meta WHERE key = 'machine_id'), ''))
          FROM volumes v ORDER BY volume_id",

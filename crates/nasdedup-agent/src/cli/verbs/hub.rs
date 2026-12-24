@@ -64,7 +64,7 @@ pub fn run(globals: &GlobalFlags, cmd: HubCommand) -> Result<i32> {
         &mut each,
     );
     match effect {
-        LinkEffect::Approve(_) => unreachable!("handled on the way"),
+        LinkEffect::Approve(_) | LinkEffect::Watched(_) => unreachable!("not asked for here"),
         LinkEffect::Failed(failure) => return Err(exit::from_failure(failure)),
         LinkEffect::Synced(report) if json => emit_envelope(&report, exit::SUCCESS)?,
         LinkEffect::Synced(report) => print_sync(&report),
