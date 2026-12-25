@@ -58,6 +58,22 @@ for look in light dark; do
   for i in $(seq 20); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
   if kill -0 $pid 2>/dev/null; then echo "it did not quit"; fails=$((fails + 1)); kill $pid; fi
 done
+# A check from the app itself, which has to open a new archive through the confined helper.
+(cd "$at/files/Documents" && python3 -m zipfile -c ../Downloads/new.zip "Letter 3.txt")
+export NASDEDUP_DB="$at/data/agent.db"
+"$app" > "$out/app-check.log" 2>&1 &
+pid=$!
+sleep 4
+press "Check now"
+found=no
+for i in $(seq 60); do
+  if "$command" show contents "$at/files/Downloads/new.zip" 2>/dev/null | grep -q "Letter 3.txt"; then found=yes; break; fi
+  sleep 1
+done
+sleep 3
+shot "check-1-done"
+[ $found = yes ] || { echo "the app opened no archive"; "$command" show errors; fails=$((fails + 1)); }
+kill $pid
 # The very first start: nothing chosen yet.
 NASDEDUP_DB="$at/new/agent.db" "$app" > "$out/app-new.log" 2>&1 &
 pid=$!

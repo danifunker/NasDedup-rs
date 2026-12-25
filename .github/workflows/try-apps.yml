@@ -22,8 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Whichever of them has a machine free.
-        runs-on: [macos-15, macos-26]
+        runs-on: [macos-26]
     runs-on: ${{ matrix.runs-on }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -37,6 +36,7 @@ jobs:
         run: |
           cargo build --locked -p nasdedup-agent -p nasdedup-appkit
           cargo test --locked -p nasdedup-appkit
+          cargo test --locked -p nasdedup-controller --lib helper
       - name: Make the app
         run: |
           bash installer/macos-dmg.sh target/debug/nasdedup-appkit target/debug/nasdedup 2026-01-01-00-00 try.dmg

@@ -172,6 +172,8 @@ jobs:
     outputs:
       signed: ${{ steps.dmg.outputs.signed }}
     env:
+      # The oldest macOS with the system's symbols, and the first on Apple's own processors.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
       RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
     steps:
       - uses: actions/checkout@v6
@@ -199,16 +201,17 @@ jobs:
           cargo build --workspace --locked --release --target aarch64-apple-darwin
           cargo build --workspace --locked --release --target x86_64-apple-darwin
 
-      - name: Join into one universal binary
+      - name: Join into universal binaries
         run: |
           cargo build --workspace --locked --release --target aarch64-apple-darwin
           cargo build --workspace --locked --release --target x86_64-apple-darwin
           mkdir -p dist
-          lipo -create -output dist/nasdedup \
-            target/aarch64-apple-darwin/release/nasdedup \
-            target/x86_64-apple-darwin/release/nasdedup
-          lipo -info dist/nasdedup
-          lipo -info dist/nasdedup | grep -q "x86_64 arm64"
+          for program in nasdedup nasdedup-appkit; do
+            lipo -create -output dist/$program \
+              target/aarch64-apple-darwin/release/$program \
+              target/x86_64-apple-darwin/release/$program
+            lipo -info dist/$program | tee /dev/stderr | grep -q "x86_64 arm64"
+          done
           dist/nasdedup show version
 
       # Signed and notarized with the secrets named in installer/README.md; ad hoc without them.
@@ -225,20 +228,19 @@ jobs:
           MACOS_NOTARIZE_PASSWORD: ${{ secrets.MACOS_NOTARIZE_PASSWORD }}
         run: |
           set -o pipefail
-          bash installer/macos-dmg.sh dist/nasdedup "nasdedup-macos-universal-$RELEASE_VERSION.dmg" | tee "$RUNNER_TEMP/dmg.log"
+          bash installer/macos-dmg.sh dist/nasdedup-appkit dist/nasdedup "$RELEASE_VERSION" "NasDedup-macos-universal-$RELEASE_VERSION.dmg" | tee "$RUNNER_TEMP/dmg.log"
           echo "signed=$(sed -n 's/^signed: //p' "$RUNNER_TEMP/dmg.log")" >> "$GITHUB_OUTPUT"
 
-      # As installer/macos-read-me.txt says, and with an archive: the helper has to work when signed.
+      # Copied as a person does it, and with an archive: the helper has to work when signed.
       - name: Try the disk image
         run: |
-          hdiutil attach -readonly -nobrowse "nasdedup-macos-universal-$RELEASE_VERSION.dmg"
-          test -s "/Volumes/NasDedup/Read me.txt"
-          sudo install -d /usr/local/bin
-          sudo install /Volumes/NasDedup/nasdedup /usr/local/bin/nasdedup
+          hdiutil attach -readonly -nobrowse "NasDedup-macos-universal-$RELEASE_VERSION.dmg"
+          test -L /Volumes/NasDedup/Applications
+          cp -R /Volumes/NasDedup/NasDedup.app /Applications/
           hdiutil detach /Volumes/NasDedup
-          codesign --verify --strict --verbose=2 /usr/local/bin/nasdedup
-          codesign --display --verbose=2 /usr/local/bin/nasdedup 2>&1 | grep "flags=.*runtime"
-          test "$(command -v nasdedup)" = /usr/local/bin/nasdedup
+          codesign --verify --deep --strict --verbose=2 /Applications/NasDedup.app
+          codesign --display --verbose=2 /Applications/NasDedup.app 2>&1 | grep "flags=.*runtime"
+          export PATH="/Applications/NasDedup.app/Contents/MacOS:$PATH"
           nasdedup show version
           mkdir -p "$RUNNER_TEMP/files" && echo a > "$RUNNER_TEMP/files/a.txt"
           mkdir -p "$RUNNER_TEMP/packed" && echo b > "$RUNNER_TEMP/inside.txt"
@@ -252,6 +254,16 @@ jobs:
           fi
           nasdedup background off
           test ! -e "$HOME/Library/LaunchAgents/com.nasdedup.background.plist"
+
+      - name: Go through the app's windows
+        run: bash scripts/mac-app-tour.sh /Applications/NasDedup.app/Contents/MacOS/nasdedup-app dist/nasdedup shots
+
+      - name: Upload what the app looks like
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots-macos
+          path: shots
 
       - name: Upload disk image
         uses: actions/upload-artifact@v7
@@ -382,11 +394,76 @@ jobs:
             *.deb
             *.rpm
 
+  # The Linux app. It uses the system's GTK, so it is apart from the static command.
+  build-linux-app:
+    name: Build Linux app (${{ matrix.arch }})
+    needs: [generate-version]
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-24.04
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install GTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev desktop-file-utils rpm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-app-${{ matrix.arch }}
+
+      - name: Clippy (warnings denied)
+        run: cargo clippy --locked --release -p nasdedup-gtk --features app --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --release -p nasdedup-gtk --features app
+
+      - name: Install the packagers
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+
+      - name: Build and try the packages
+        run: |
+          VERSION=$(echo "$RELEASE_VERSION" | tr - .)
+          cargo build --locked --release -p nasdedup-gtk --features app
+          strip target/release/nasdedup-gtk
+          desktop-file-validate crates/nasdedup-gtk/data/io.github.danifunker.NasDedup.desktop
+          cargo deb -p nasdedup-gtk --no-build --no-strip --deb-version "$VERSION" --output nasdedup-app.deb
+          cargo generate-rpm -p crates/nasdedup-gtk --auto-req disabled --set-metadata "version = \"$VERSION\"" --output nasdedup-app.rpm
+          sudo apt-get install -y ./nasdedup-app.deb
+          test -x /usr/bin/nasdedup-app
+          rpm -qlp nasdedup-app.rpm | grep /usr/bin/nasdedup-app
+          for kind in deb rpm; do mv nasdedup-app.$kind "nasdedup-app-linux-${{ matrix.arch }}-$RELEASE_VERSION.$kind"; done
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nasdedup-app-linux-${{ matrix.arch }}-${{ needs.generate-version.outputs.version }}
+          path: |
+            *.deb
+            *.rpm
+
   # Everything a person installs, once all of it was built and tried. Only from main.
   release:
     name: Release
     if: ${{ github.ref == 'refs/heads/main' }}
-    needs: [generate-version, lint, build-windows, build-macos, build-linux, publish-hub-image]
+    needs: [generate-version, lint, build-windows, build-macos, build-linux, build-linux-app, publish-hub-image]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

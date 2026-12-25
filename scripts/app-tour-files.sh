@@ -30,5 +30,5 @@ python3 - "$at" <<'PY'
 import json, sys, time
 at = sys.argv[1]
 folders = [f"{at}/files/{f}" for f in ("Pictures", "Documents", "Downloads")]
-json.dump({"done": True, "on_open": False, "folders": folders, "last_check": int(time.time())}, open(f"{at}/data/app.json", "w"))
+json.dump({"done": True, "on_open": False, "thorough": True, "folders": folders, "last_check": int(time.time())}, open(f"{at}/data/app.json", "w"))
 PY
