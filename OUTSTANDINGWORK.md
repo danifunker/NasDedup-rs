@@ -28,6 +28,12 @@ Runs since 2026-12-22. The whole code was reviewed that day: [clanker/REVIEW.md]
 
 The tests run on GitHub's ARM machines, volume IDs and the paths of the Data volume (`/Users`) included. Not run: `SF_DATALESS`, the iCloud folders, and anything on one of the user's own Macs.
 
+The Mac app was gone through there too (`scripts/mac-app-tour.sh`). Not tried: Full Disk Access, checking in the background with the app, pairing with a hub, and songs or films beside each other.
+
+### 1b2. The Linux app
+
+Not tried: a real hub, checking in the background, Wayland, a high resolution, opening files with other programs, and the `.rpm` on Fedora or openSUSE. Distributions older than GTK 4.14 have only the command; an AppImage would bring GTK along.
+
 ### 1c. Cloud placeholders
 
 Detection is implemented from the documented attributes (Windows `OFFLINE` / `RECALL_ON_OPEN` / `RECALL_ON_DATA_ACCESS`; macOS `SF_DATALESS`) and has never met a real OneDrive or iCloud folder. Until it has, do not point a scan at one. Milestone 2.
