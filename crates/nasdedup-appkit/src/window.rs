@@ -745,7 +745,8 @@ impl State {
     /// Make the controls for so many lines, and keep them.
     fn have_lines(&self, many: usize) {
         let mtm = self.mtm;
-        for at in self.lines.borrow().len()..many.min((TAG_FOOT - TAG_LINES) as usize) {
+        let have = self.lines.borrow().len();
+        for at in have..many.min((TAG_FOOT - TAG_LINES) as usize) {
             let tag = TAG_LINES + at as isize;
             let l = LineControls {
                 rule: separator(mtm),
