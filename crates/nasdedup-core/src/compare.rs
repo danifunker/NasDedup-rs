@@ -12,13 +12,20 @@
 //! makes it certain or shows that they differ after all. With [`CompareOptions::everything`] all
 //! other files follow, so that whatever comes later can be compared for certain at once.
 //!
+//! [`compare_and_open`] also lists what is in the archives among the files it reads in full, and
+//! looks at songs, videos and the like, from the same read where their handler allows it. So a
+//! quick scan and some nights of this come to what a full scan finds. With `everything` it also
+//! opens those that were read before and not opened: small files, or when it was stopped.
+//!
 //! The largest files come first and every batch is stored, so stopping early keeps
 //! the most useful part. A file is only trusted if it is still the one the index
 //! describes. Placeholders and links are never read, as in a scan.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -26,10 +33,15 @@ use rusqlite::params;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::contents::{Hash, SCAN_SPENT};
 use crate::db::Db;
 use crate::hash::HashResult;
+use crate::helper::Helpers;
+use crate::opener::{Candidate, Opened, Opener};
 use crate::platform::{self, FileMeta, Kind, VolumeInfo};
-use crate::scan::{hash_file, hashing_pool, Counts, ScanError, ScanMonitor};
+use crate::scan::{
+    folder_level, hash_file, hashing_pool, Counts, ScanError, ScanMonitor, ScanOptions,
+};
 use crate::{store, volumes};
 
 const PIECE: usize = 64 << 10;
@@ -76,6 +88,10 @@ pub struct CompareReport {
     /// Files read in full, because they are small or to confirm them.
     pub hashed: u64,
     pub read_bytes: u64,
+    /// Archives, songs, videos and the like that were looked into.
+    pub opened: u64,
+    /// Why archives stayed closed, and what the process that reads them had to do without.
+    pub notes: Vec<String>,
     /// Likely copies left, and what reading them in full would take.
     pub unconfirmed: u64,
     pub unconfirmed_bytes: u64,
@@ -96,11 +112,14 @@ struct Job {
     mtime_ns: Option<i64>,
     file_id: Option<String>,
     scan: i64,
+    /// It was read in full before, and is only to be opened.
+    hash: Option<Hash>,
 }
 
 enum Done {
     Sampled([u8; 32]),
-    Hashed(HashResult),
+    Hashed(HashResult, Option<Opened>),
+    Opened(Opened),
     NotConnected,
     Changed,
     Failed(String),
@@ -120,15 +139,30 @@ pub fn compare(
     opts: &CompareOptions,
     monitor: &dyn ScanMonitor,
 ) -> Result<CompareReport> {
-    let mounts = volumes::mounts(db)?;
-    let pool = hashing_pool(opts.threads, opts.low_priority)?;
-    let mut run = Run {
-        mounts,
-        pool,
-        monitor,
-        report: CompareReport::default(),
-        counts: Counts::default(),
-    };
+    look(db, opts, None, monitor)
+}
+
+/// [`compare`], which also opens what it reads in full as a scan with these options would.
+pub fn compare_and_open(
+    db: &mut Db,
+    opts: &CompareOptions,
+    scan: &ScanOptions,
+    monitor: &dyn ScanMonitor,
+) -> Result<CompareReport> {
+    look(db, opts, Some(scan), monitor)
+}
+
+fn look(
+    db: &mut Db,
+    opts: &CompareOptions,
+    scan: Option<&ScanOptions>,
+    monitor: &dyn ScanMonitor,
+) -> Result<CompareReport> {
+    let mut run = Run::new(db, opts, monitor)?;
+    run.opening = scan
+        .filter(|s| opts.confirm && !s.handlers.is_empty())
+        .map(|s| Opening::new(db, s))
+        .transpose()?;
     // Files of a size where not all are hashed yet. Those that are take part too: their samples
     // are what the others are compared with. A small hashed file needs none. The hub asks for more
     // sizes, those it has on other machines.
@@ -140,6 +174,10 @@ pub fn compare(
         going = run.all(db, &jobs, true)?;
     }
     if opts.everything && going {
+        let jobs = run.closed(db, opts.min_size.max(1))?;
+        going = run.all(db, &jobs, true)?;
+    }
+    if opts.everything && going {
         let jobs = self::jobs(db, UNREAD, opts.min_size.max(1))?;
         going = run.all(db, &jobs, true)?;
     }
@@ -147,6 +185,9 @@ pub fn compare(
     run.report.unconfirmed = left.len() as u64;
     run.report.unconfirmed_bytes = left.iter().map(|j| j.size).sum();
     run.report.completed = going;
+    if let Some(helpers) = run.opening.as_ref().and_then(|o| o.helpers.as_ref()) {
+        run.report.notes = helpers.notes();
+    }
     if run.report.sampled + run.report.hashed > 0 {
         crate::whereabouts::outdated(&db.conn)?;
     }
@@ -190,13 +231,7 @@ pub fn read_in_full(
             }
         }
     }
-    let mut run = Run {
-        mounts: volumes::mounts(db)?,
-        pool: hashing_pool(opts.threads, opts.low_priority)?,
-        monitor,
-        report: CompareReport::default(),
-        counts: Counts::default(),
-    };
+    let mut run = Run::new(db, opts, monitor)?;
     let which = "e.content_hash IS NULL AND ?2 = ?2 AND e.entry_id IN (SELECT entry_id FROM asked)";
     let jobs = jobs(db, which, 1)?;
     run.report.candidates = jobs.len() as u64;
@@ -246,7 +281,8 @@ fn jobs(db: &Db, which: &str, min_size: u64) -> Result<Vec<Job>> {
     db.large_cache()?;
     // By place on the disk within one size, which is kinder to spinning ones.
     let mut stmt = db.conn.prepare(&format!(
-        "SELECT e.entry_id, e.volume_id, d.path, e.name, e.size, e.mtime_ns, e.file_id, e.last_scan
+        "SELECT e.entry_id, e.volume_id, d.path, e.name, e.size, e.mtime_ns, e.file_id, e.last_scan,
+                e.content_hash
          FROM entries e JOIN dirs d ON d.dir_id = e.dir_id
          WHERE e.kind = 'file' AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL
            AND e.size >= ?1 AND {which}
@@ -261,9 +297,78 @@ fn jobs(db: &Db, which: &str, min_size: u64) -> Result<Vec<Job>> {
             mtime_ns: r.get(5)?,
             file_id: r.get(6)?,
             scan: r.get(7)?,
+            hash: None,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What it takes to open archives, as a scan does.
+struct Opening<'a> {
+    scan: &'a ScanOptions,
+    /// The latest one, which listings are recorded under.
+    scan_id: i64,
+    helpers: Option<Helpers>,
+    expanded: AtomicU64,
+    /// Size and checksum of the first block of the archives listed while they were hashed.
+    seen: Mutex<HashSet<(u64, u32)>>,
+    /// The level of every folder a file was read in.
+    levels: Mutex<HashMap<PathBuf, u8>>,
+}
+
+impl<'a> Opening<'a> {
+    fn new(db: &Db, scan: &'a ScanOptions) -> Result<Self> {
+        let latest = "SELECT COALESCE(MAX(scan_id), 0) FROM scans";
+        let launch = scan.helper.clone();
+        let limits = scan.rules.limits();
+        Ok(Opening {
+            scan,
+            scan_id: db.conn.query_row(latest, [], |r| r.get(0))?,
+            helpers: launch.map(|l| Helpers::new(l, limits, scan.scratch_dir.clone())),
+            expanded: AtomicU64::new(0),
+            seen: Mutex::default(),
+            levels: Mutex::default(),
+        })
+    }
+
+    /// Whether the rules want this file opened.
+    fn wants(&self, mount_root: &Path, path: &Path) -> bool {
+        let rules = &self.scan.rules;
+        let Some(folder) = path.parent() else {
+            return false;
+        };
+        let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
+        let level = match levels.get(folder) {
+            Some(level) => *level,
+            None => {
+                let level = folder_level(rules, mount_root, folder);
+                levels.insert(folder.to_path_buf(), level);
+                level
+            }
+        };
+        rules.level_for_file(&platform::slashed(path), level) == 3
+    }
+
+    fn opener<'o>(&'o self, db: &'o mut Db, monitor: &'o dyn ScanMonitor) -> Opener<'o> {
+        Opener {
+            registry: &self.scan.handlers,
+            limits: self.scan.rules.limits(),
+            scratch: self.scan.scratch_dir.as_deref(),
+            monitor,
+            scan: self.scan_id,
+            expanded: &self.expanded,
+            scratch_used: Arc::new(AtomicU64::new(0)),
+            conn: Mutex::new(&mut db.conn),
+            claimed: Mutex::default(),
+            helpers: self.helpers.as_ref(),
+        }
+    }
+
+    /// Whether archives cannot be read at all.
+    fn is_shut(&self) -> bool {
+        let helpers = self.helpers.as_ref();
+        helpers.is_some_and(|h| h.trouble().is_some())
+    }
 }
 
 struct Run<'a> {
@@ -273,23 +378,107 @@ struct Run<'a> {
     report: CompareReport,
     /// For the progress line.
     counts: Counts,
+    opening: Option<Opening<'a>>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(db: &Db, opts: &CompareOptions, monitor: &'a dyn ScanMonitor) -> Result<Self> {
+        Ok(Run {
+            mounts: volumes::mounts(db)?,
+            pool: hashing_pool(opts.threads, opts.low_priority)?,
+            monitor,
+            report: CompareReport::default(),
+            counts: Counts::default(),
+            opening: None,
+        })
+    }
+
+    /// Files that were read in full and that the rules want opened, but nobody did; one for each
+    /// content that has a copy here.
+    fn closed(&self, db: &Db, min_size: u64) -> Result<Vec<Job>> {
+        let Some(opening) = &self.opening else {
+            return Ok(Vec::new());
+        };
+        db.large_cache()?;
+        let registry = &opening.scan.handlers;
+        // Whether the listings a handler made are still good, asked once for each.
+        let mut good: HashMap<(String, u32), bool> = HashMap::new();
+        let mut taken: HashSet<Hash> = HashSet::new();
+        let mut out = Vec::new();
+        let mut stmt = db.conn.prepare(
+            "SELECT e.entry_id, e.volume_id, d.path, e.name, e.size, e.mtime_ns, e.file_id,
+                    e.last_scan, e.content_hash, c.handler_id, c.handler_version,
+                    c.note LIKE '%' || ?2 || '%' AND c.indexed_scan <> ?3
+             FROM entries e JOIN dirs d ON d.dir_id = e.dir_id
+             LEFT JOIN containers c ON c.content_hash = e.content_hash
+             WHERE e.kind = 'file' AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL
+               AND e.content_hash IS NOT NULL AND +e.size >= ?1
+             ORDER BY e.size DESC, e.volume_id, d.path, e.name",
+        )?;
+        let mut rows = stmt.query(params![min_size as i64, SCAN_SPENT, opening.scan_id])?;
+        while let Some(r) = rows.next()? {
+            if let Some(id) = r.get::<_, Option<String>>(9)? {
+                let cut_short = r.get::<_, Option<bool>>(11)?.unwrap_or(false);
+                let by = (id, r.get(10)?);
+                let good = *good
+                    .entry(by)
+                    .or_insert_with_key(|(id, version)| registry.still_good(id, *version));
+                if good && !cut_short {
+                    continue;
+                }
+            }
+            let hash: Hash = r.get(8)?;
+            if taken.contains(&hash) {
+                continue;
+            }
+            let volume_id: String = r.get(1)?;
+            let path = crate::tree::join(r.get_ref(2)?.as_str()?, r.get_ref(3)?.as_str()?);
+            let mut mounts = self.mounts.get(&volume_id).into_iter().flatten();
+            let wanted = mounts.any(|m| {
+                m.locate(&path)
+                    .is_some_and(|at| opening.wants(&m.mount_root, &at))
+            });
+            if !wanted {
+                continue;
+            }
+            taken.insert(hash);
+            out.push(Job {
+                entry_id: r.get(0)?,
+                volume_id,
+                path,
+                size: r.get::<_, i64>(4)? as u64,
+                mtime_ns: r.get(5)?,
+                file_id: r.get(6)?,
+                scan: r.get(7)?,
+                hash: Some(hash),
+            });
+        }
+        Ok(out)
+    }
+
     /// Read and store every job; false when it was stopped.
     fn all(&mut self, db: &mut Db, jobs: &[Job], in_full: bool) -> Result<bool> {
         let mut left = jobs;
         while !left.is_empty() {
             let (batch, rest) = left.split_at(batch_of(left, in_full));
             left = rest;
-            let done: Vec<Done> = self.pool.install(|| {
-                let one = |job: &Job| self.read(job, in_full || job.size <= SMALL);
+            if batch[0].hash.is_some() && self.opening.as_ref().is_some_and(Opening::is_shut) {
+                return Ok(true);
+            }
+            let opening = self.opening.as_ref();
+            let opener = opening.map(|o| o.opener(db, self.monitor));
+            let done: Vec<Result<Done>> = self.pool.install(|| {
+                let one = |job: &Job| {
+                    let in_full = in_full || job.size <= SMALL;
+                    self.read(job, in_full, opener.as_ref())
+                };
                 batch.par_iter().map(one).collect()
             });
+            drop(opener);
             let mut stopped = false;
             let tx = db.conn.transaction()?;
             for (job, done) in batch.iter().zip(done) {
-                match done {
+                match done? {
                     Done::Sampled(sample) => {
                         self.report.sampled += 1;
                         self.report.read_bytes += pieces(job.size) * PIECE as u64;
@@ -299,7 +488,11 @@ impl Run<'_> {
                         )?
                         .execute(params![job.entry_id, sample])?;
                     }
-                    Done::Hashed(h) => {
+                    Done::Opened(opened) => self.count(job, opened),
+                    Done::Hashed(h, opened) => {
+                        if let Some(opened) = opened {
+                            self.count(job, opened);
+                        }
                         self.report.hashed += 1;
                         self.report.read_bytes += h.bytes;
                         let kind = h.detected_type.as_deref();
@@ -318,16 +511,7 @@ impl Run<'_> {
                     }
                     Done::NotConnected => self.report.not_connected += 1,
                     Done::Changed => self.report.changed += 1,
-                    Done::Failed(message) => {
-                        self.report.errors += 1;
-                        if self.report.first_errors.len() < ERRORS_NAMED {
-                            self.report.first_errors.push(ScanError {
-                                path: job.path.clone(),
-                                kind: "read".into(),
-                                message,
-                            });
-                        }
-                    }
+                    Done::Failed(message) => self.failed(job, message),
                     Done::Stopped => stopped = true,
                 }
             }
@@ -343,14 +527,36 @@ impl Run<'_> {
         Ok(true)
     }
 
-    fn read(&self, job: &Job, in_full: bool) -> Done {
+    fn failed(&mut self, job: &Job, message: String) {
+        self.report.errors += 1;
+        if self.report.first_errors.len() < ERRORS_NAMED {
+            self.report.first_errors.push(ScanError {
+                path: job.path.clone(),
+                kind: "read".into(),
+                message,
+            });
+        }
+    }
+
+    fn count(&mut self, job: &Job, opened: Opened) {
+        match opened {
+            Opened::Listed { .. } | Opened::Looked => self.report.opened += 1,
+            Opened::Unreadable(why) => self.failed(job, why),
+            Opened::Known | Opened::Unclaimed | Opened::Cancelled | Opened::NoHelper => {}
+        }
+    }
+
+    /// `Err` only when the database fails.
+    fn read(&self, job: &Job, in_full: bool, opener: Option<&Opener<'_>>) -> Result<Done> {
         if self.monitor.cancelled() || self.monitor.enough() {
-            return Done::Stopped;
+            return Ok(Done::Stopped);
         }
         let mounts = self.mounts.get(&job.volume_id).into_iter().flatten();
-        let places: Vec<PathBuf> = mounts.filter_map(|m| m.locate(&job.path)).collect();
-        let Some(first) = places.first() else {
-            return Done::NotConnected;
+        let places: Vec<(&Path, PathBuf)> = mounts
+            .filter_map(|m| Some((m.mount_root.as_path(), m.locate(&job.path)?)))
+            .collect();
+        let Some((_, first)) = places.first() else {
+            return Ok(Done::NotConnected);
         };
         let is_it = |m: &FileMeta| {
             m.kind == Kind::File
@@ -362,30 +568,68 @@ impl Run<'_> {
         };
         let now = places
             .iter()
-            .find_map(|p| Some((p, platform::stat(p).ok()?)));
-        let Some((path, meta)) = now else {
+            .find_map(|(root, p)| Some((root, p, platform::stat(p).ok()?)));
+        let Some((mount_root, path, meta)) = now else {
             // Not at any place: gone, or not to be reached.
-            return match platform::stat(first) {
+            return Ok(match platform::stat(first) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Done::Failed(e.to_string()),
                 _ => Done::Changed,
-            };
+            });
         };
         if !is_it(&meta) {
-            return Done::Changed;
+            return Ok(Done::Changed);
         }
         if in_full {
-            return match hash_file(path, &meta, self.monitor, &mut |_| {}) {
-                Ok(h) => Done::Hashed(h),
-                Err(_) if self.monitor.cancelled() => Done::Stopped,
-                Err(e) => Done::Failed(e),
+            let wanted = |_: &&Opener<'_>| {
+                let opening = self.opening.as_ref();
+                opening.is_some_and(|o| o.wants(mount_root, path))
             };
+            return self.read_in_full(job, path, meta, opener.filter(wanted));
         }
         let sample = platform::open_read(path).and_then(|mut f| sample(&mut f, job.size));
-        match (sample, platform::stat(path)) {
+        Ok(match (sample, platform::stat(path)) {
             (Ok(sample), Ok(after)) if is_it(&after) => Done::Sampled(sample),
             (Ok(_), _) => Done::Changed,
             (Err(e), _) => Done::Failed(e.to_string()),
-        }
+        })
+    }
+
+    /// Hash a file unless it was, and open it with `opener`, from the same read if that can be.
+    fn read_in_full(
+        &self,
+        job: &Job,
+        path: &Path,
+        meta: FileMeta,
+        opener: Option<&Opener<'_>>,
+    ) -> Result<Done> {
+        let name = job.path.rsplit('/').next().unwrap_or_default();
+        let candidate = |hash, meta| Candidate {
+            path: path.to_path_buf(),
+            slashed: job.path.clone(),
+            name: name.to_string(),
+            meta,
+            hash,
+        };
+        let (hashed, opened) = match (job.hash, opener, &self.opening) {
+            (Some(hash), Some(opener), _) => {
+                return Ok(Done::Opened(opener.open(&candidate(hash, meta))?));
+            }
+            (None, Some(opener), Some(opening)) => {
+                opener.hash_and_open(path, name, &meta, &opening.seen)?
+            }
+            _ => (hash_file(path, &meta, self.monitor, &mut |_| {}), None),
+        };
+        let h = match hashed {
+            Ok(h) => h,
+            Err(_) if self.monitor.cancelled() => return Ok(Done::Stopped),
+            Err(e) => return Ok(Done::Failed(e)),
+        };
+        // Its handler jumps around in the file, so it takes a second look.
+        let opened = match (opened, opener) {
+            (None, Some(opener)) => Some(opener.open(&candidate(h.sha256, meta))?),
+            (opened, _) => opened,
+        };
+        Ok(Done::Hashed(h, opened))
     }
 }
 
@@ -469,6 +713,7 @@ mod tests {
                 mtime_ns: None,
                 file_id: None,
                 scan: 1,
+                hash: None,
             };
             sizes.iter().map(job).collect()
         };

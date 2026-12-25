@@ -43,7 +43,8 @@ pub struct ScheduleArgs {
     #[arg(long, value_name = "HH:MM", default_value = "02:00")]
     pub at: TimeOfDay,
 
-    /// Read names, sizes and dates only.
+    /// Scan names, sizes and dates only. What --confirm and --everything read later is also
+    /// opened: archives, disk images, songs, videos and pictures.
     #[arg(long)]
     pub quick: bool,
 

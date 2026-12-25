@@ -99,6 +99,7 @@ Run on one PC: Windows 11, 100% scaling, light and dark. Not tried: other scalin
 | Previews | A browser shows no HEIC but Safari, and plays no AVI and not every MKV; there is a playlist for VLC instead. Of a picture on another computer only a very small copy is shown | 7 |
 | Search | Reads every name each time: not measured with a million files on the NAS | 7 |
 | In the background | Only while the user is signed in. The Mac's launch agent and the Linux unit are only tried by CI | 8 |
+| Opened overnight | The nightly rounds open what they read in full; `nasdedup compare --confirm` and "Compare fully" in the app only hash, and the next full scan opens it. A file being read when the time is up is finished, which can take hours for a large archive. Not measured on the NAS | 7 |
 | Hashing parallelism | Parallel within one directory only; a folder of single large files hashes one at a time | 2 (measure on the NAS first: parallel reads on spinning disks may not help) |
 | Level 1 sniffing | Reads the first 64 KiB of each new or changed file, as the brief asks; on a build tree that is most of the scan time | 2 (measure, then consider a rule to turn it off) |
 | Windows last-access time | Reads do not update it on a default install, but the scanner does not suppress it where an admin has turned it on | 2 |

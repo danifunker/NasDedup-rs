@@ -83,7 +83,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `cleanup.rs` - lists of files the user wants to be rid of, and which copy stays for each. Each goes for a `Reason`: an identical copy stays, another version does, or it is junk. Touches no file; `nasdedup_controller::script` makes a script of a list that the user runs, in PowerShell or bash, and `script/places.rs` says what each folder is called where it runs.
   - `recheck.rs` - reads a share of all files again every night and reports those the disk damaged (table `damage`). It never repairs one.
   - `search.rs` finds every copy of something by its name, `only.rs` what is on one disk only, and `peek.rs` opens one file of the index for a person to look at.
-  - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one.
+  - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one. `compare_and_open`, which the nightly rounds use, opens what it reads in full as a scan would.
   - `hash.rs` - SHA-256 + CRC32 + content sniff in one streaming pass.
   - `platform/` - **all** OS-specific code: `unix.rs`, `windows.rs`, behind `FileMeta` and `VolumeInfo`; `identity.rs` (volume IDs), `names.rs` (names that are not Unicode), `space.rs` (what each system knows about used space), `sync.rs` (cloud sync roots).
   - `handler.rs` - the trait handlers implement (`id`, `version`, `sniff`, `index`), `IndexCtx`, and the `Registry` a scan is given.

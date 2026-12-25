@@ -314,6 +314,16 @@ impl Helpers {
         lock(&self.missing).clone()
     }
 
+    /// What the user should know: why archives stayed closed, or what was read without.
+    pub fn notes(&self) -> Vec<String> {
+        let shut = self.trouble();
+        let shut = shut.map(|why| format!("archives were not opened: {why}"));
+        let without = |layer| format!("archives were read without {layer}");
+        shut.into_iter()
+            .chain(self.missing().into_iter().map(without))
+            .collect()
+    }
+
     /// An idle helper or a new one; `None` when there can be none. Only the scan's own threads may
     /// call this: on Linux a helper ends with the thread that started it.
     pub fn take(&self) -> Option<Helper> {

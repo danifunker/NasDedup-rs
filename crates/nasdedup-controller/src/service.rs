@@ -28,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use nasdedup_core::compare::{compare, CompareOptions};
+use nasdedup_core::compare::{compare_and_open, CompareOptions};
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::duplicates::{duplicates, DuplicateQuery};
 use nasdedup_core::platform::LocalTime;
@@ -40,7 +40,7 @@ use crate::control::{Control, Overnight};
 use crate::job::{Job, JobCtx, Notify};
 use crate::link::{has_hub, sync_now};
 use crate::report;
-use crate::scan::{news, refresh, rules_of, scan_folder, shares, ScanRequest};
+use crate::scan::{news, opening, refresh, rules_of, scan_folder, shares, ScanRequest};
 use crate::table::format_size;
 use crate::{lock, Controller, Counts, Failure, FailureKind};
 
@@ -581,8 +581,13 @@ impl<'a> Service<'a> {
             }
         }
         if let Some(options) = &self.req.compare {
-            if let Err(f) = self.compare(options) {
-                self.trouble(format!("the comparison failed: {}", f.message));
+            match self.compare(options) {
+                Ok(found) => changed |= found,
+                Err(f) => {
+                    // It may have come far before that.
+                    changed = true;
+                    self.trouble(format!("the comparison failed: {}", f.message));
+                }
             }
         }
         if let Err(f) = self.recheck() {
@@ -705,7 +710,14 @@ impl<'a> Service<'a> {
         }
     }
 
-    fn compare(&mut self, options: &CompareOptions) -> Result<(), Failure> {
+    /// Whether it read anything in full, which may show more than was known.
+    fn compare(&mut self, options: &CompareOptions) -> Result<bool, Failure> {
+        // The rules are the same for all of them.
+        let Some(scan) = self.req.scans.iter().chain(&self.req.shares).next() else {
+            return Ok(false);
+        };
+        let opening = opening(scan)?;
+        let mut found = false;
         // First all samples, which are quick; then, if asked for, reading in full.
         let mut steps = vec![(false, None)];
         let chosen = self.req.control.as_ref().and_then(|c| c.overnight());
@@ -742,7 +754,7 @@ impl<'a> Service<'a> {
         let last = steps.len() - 1;
         for (step, (confirm, end)) in steps.into_iter().enumerate() {
             if self.stopped() {
-                return Ok(());
+                return Ok(found);
             }
             let what = if confirm {
                 if everything {
@@ -760,7 +772,9 @@ impl<'a> Service<'a> {
                 everything: confirm && everything,
                 ..options.clone()
             };
-            let r = compare(&mut db, &options, &self.watch(what.into(), end))?;
+            let watch = self.watch(what.into(), end);
+            let r = compare_and_open(&mut db, &options, &opening, &watch)?;
+            found |= r.hashed + r.opened > 0;
             let rest = if r.completed {
                 ""
             } else {
@@ -773,6 +787,19 @@ impl<'a> Service<'a> {
                 r.unconfirmed,
                 format_size(r.unconfirmed_bytes)
             ));
+            if r.opened > 0 {
+                self.say(format!(
+                    "{} archives, songs, videos and the like looked into",
+                    r.opened
+                ));
+            }
+            for note in &r.notes {
+                if note.starts_with("archives were not opened") {
+                    self.trouble(note.clone());
+                } else {
+                    self.say(note.clone());
+                }
+            }
             // The second step comes past the same files again.
             if step != last {
                 continue;
@@ -795,7 +822,7 @@ impl<'a> Service<'a> {
                 self.trouble(format!("{} files could not be read; {first}", r.errors));
             }
         }
-        Ok(())
+        Ok(found)
     }
 }
 

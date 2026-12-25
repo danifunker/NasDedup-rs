@@ -81,6 +81,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+impl Registry {
+    /// Whether a listing that handler made in that version need not be made again.
+    pub(crate) fn still_good(&self, id: &str, version: u32) -> bool {
+        if id == NOBODY {
+            return version == self.signature();
+        }
+        // A handler this build does not have keeps its listing.
+        let now = self.version_of(id);
+        now.is_none_or(|now| now == version)
+    }
+}
+
 impl Opener<'_> {
     /// Open one file unless its content is listed already.
     pub fn open(&self, c: &Candidate) -> Result<Opened> {
@@ -295,12 +307,7 @@ impl Opener<'_> {
         }
         Ok(match stored.map(|(id, version, _, _)| (id, version)) {
             None => false,
-            Some((id, version)) if id == NOBODY => version == self.registry.signature(),
-            // A handler this build does not have keeps its listing.
-            Some((id, version)) => {
-                let now = self.registry.version_of(&id);
-                now.is_none_or(|now| now == version)
-            }
+            Some((id, version)) => self.registry.still_good(&id, version),
         })
     }
 

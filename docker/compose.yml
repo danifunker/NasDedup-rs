@@ -31,8 +31,8 @@ services:
       # Names, sizes and dates only; then a little of the files that may be copies.
       - --quick
       - --compare
-      # To read likely copies in full as well, and begin no further file in the
-      # morning, remove the # from these two lines:
+      # To read likely copies in full as well, open archives among them, and begin no further
+      # file in the morning, remove the # from these two lines:
       # - --confirm
       # - --until=07:00
       - --report=/data/report

@@ -72,7 +72,7 @@ Scan on a schedule and write a report: the one command a NAS container or a back
 | --- | --- |
 | `--path <DIR>` | A folder to scan. Give it once for each Required. |
 | `--at <HH:MM>` | When to start, every day, by this machine's clock. The first round starts at once, and so does one that was missed or cut off. A round runs until it is finished; times that pass meanwhile are skipped |
-| `--quick` | Read names, sizes and dates only |
+| `--quick` | Scan names, sizes and dates only. What --confirm and --everything read later is also opened: archives, disk images, songs, videos and pictures |
 | `--compare` | After the scans, look for likely copies, as `nasdedup compare` does |
 | `--confirm` | And read likely copies in full, to be certain of them |
 | `--everything` | And then all other files, over as many rounds as it takes, so that whatever comes later can be compared for certain at once |

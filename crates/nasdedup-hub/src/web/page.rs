@@ -395,7 +395,8 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
             let _ = write!(
                 out,
                 "<p class=\"soft\">A full check reads every file from beginning to end, and what is \
-                 in archives. That is still to be done for {} files, {}: about {} at 120 MB a \
+                 in archives, day and night until it is done. Reading everything overnight does \
+                 the same a few hours at a time. That is still to be done for {} files, {}: about {} at 120 MB a \
                  second.</p>",
                 Plain.count(files),
                 format_size(bytes),
@@ -460,8 +461,9 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         let _ = write!(
             out,
             "<h2>Reading overnight</h2><p class=\"soft\">Files are first compared by size and small \
-             samples. Reading them from beginning to end makes that certain. It is done after the \
-             nightly check, the largest files first, and goes on the next night.{}</p>\
+             samples. Reading them from beginning to end makes that certain, and looks into archives, \
+             disk images, songs, videos and pictures. It is done after the nightly check, the \
+             largest files first, and goes on the next night.{}</p>\
              <form method=\"post\" action=\"/scan/overnight\"><div class=\"ticks\">{}{}{}</div>\
              <div class=\"choice\"><label>Begin no file after <input type=\"time\" name=\"until\" \
              value=\"{until}\" required></label><button>Save</button></div></form>",

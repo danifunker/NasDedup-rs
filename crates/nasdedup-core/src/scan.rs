@@ -375,12 +375,7 @@ pub fn run_scan_monitored(
         );
     }
     if let Some(helpers) = &walker.helpers {
-        if let Some(why) = helpers.trouble() {
-            notes.push(format!("archives were not opened: {why}"));
-        }
-        for layer in helpers.missing() {
-            notes.push(format!("archives were read without {layer}"));
-        }
+        notes.extend(helpers.notes());
     }
     close_scan(conn, scan_id, status, completed, &walker.counts)?;
     outcome?;
@@ -766,6 +761,19 @@ pub(crate) fn new_entry<'e>(
     }
 }
 
+/// The level the rules give a folder, by way of every folder above it.
+pub(crate) fn folder_level(rules: &Rules, mount_root: &Path, folder: &Path) -> u8 {
+    let mut prefix = mount_root.to_path_buf();
+    let mut level = rules.level_for(&platform::slashed(&prefix), None);
+    if let Ok(rest) = folder.strip_prefix(mount_root) {
+        for part in rest.components() {
+            prefix.push(part);
+            level = rules.level_for(&platform::slashed(&prefix), Some(level));
+        }
+    }
+    level
+}
+
 /// Hash a file and make sure it did not change meanwhile. `each` sees every block.
 pub(crate) fn hash_file(
     path: &Path,
@@ -827,16 +835,7 @@ impl Walker<'_> {
 
     // The level the scan root inherits from the rules for each of its ancestors.
     fn level_of_root(&self, root: &Path) -> u8 {
-        let rules = &self.opts.rules;
-        let mut prefix = self.vol.mount_root.clone();
-        let mut level = rules.level_for(&platform::slashed(&prefix), None);
-        if let Ok(rest) = root.strip_prefix(&self.vol.mount_root) {
-            for part in rest.components() {
-                prefix.push(part);
-                level = rules.level_for(&platform::slashed(&prefix), Some(level));
-            }
-        }
-        level
+        folder_level(&self.opts.rules, &self.vol.mount_root, root)
     }
 
     fn walk(

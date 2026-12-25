@@ -465,3 +465,52 @@ fn the_reference_report_from_a_quick_scan_to_certainty() {
     ];
     assert_eq!(nasdedup(&db, &folder_only).status.code(), Some(2));
 }
+
+// Asked for on 2026-12-24: the first look is quick, and reading in full opens archives, in the
+// confined helper. An archive read before anybody opened it follows.
+#[test]
+fn a_round_opens_archives_while_it_reads_in_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path().join("Media");
+    fs::create_dir_all(&share).unwrap();
+    // A tar of one file: its header, its contents, and two empty blocks.
+    let mut tar = vec![0u8; 512 * 4];
+    tar[..9].copy_from_slice(b"inner.txt");
+    tar[100..107].copy_from_slice(b"0000644");
+    tar[124..135].copy_from_slice(b"00000000005");
+    tar[136..147].copy_from_slice(b"00000000000");
+    tar[156] = b'0';
+    tar[257..265].copy_from_slice(b"ustar\x0000");
+    tar[148..156].fill(b' ');
+    let sum: u32 = tar[..512].iter().map(|b| u32::from(*b)).sum();
+    tar[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    tar[512..517].copy_from_slice(b"hello");
+    // The first look hashes small files that share their size, so these two are read already.
+    fs::write(share.join("small.tar"), &tar).unwrap();
+    fs::write(share.join("other.bin"), vec![1u8; tar.len()]).unwrap();
+    tar[512] = b'j';
+    tar.resize(1 << 20, 0);
+    fs::write(share.join("large.tar"), &tar).unwrap();
+    let db = tmp.path().join("agent.db");
+    let run = |args: &[&str]| {
+        let out = nasdedup(&db, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let round = |more: &[&str]| {
+        let always = ["service", "--once", "--quick", "--compare", "--path"];
+        run(&[&always[..], &[share.to_str().unwrap()], more].concat())
+    };
+    let inside = |name: &str| {
+        let file = share.join(name);
+        let out = nasdedup(&db, &["show", "contents", file.to_str().unwrap()]);
+        String::from_utf8_lossy(&out.stdout).contains("inner.txt")
+    };
+    round(&[]);
+    assert!(!inside("small.tar") && !inside("large.tar"));
+    let said = round(&["--confirm", "--everything"]);
+    assert!(said.contains("2 archives, songs"), "{said}");
+    assert!(inside("small.tar") && inside("large.tar"));
+    let said = round(&["--confirm", "--everything"]);
+    assert!(!said.contains("looked into"), "nothing is left: {said}");
+}

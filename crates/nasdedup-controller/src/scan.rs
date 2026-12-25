@@ -159,6 +159,11 @@ pub(crate) fn refresh(db: &Path, changed: bool, stopped: &dyn Fn() -> bool) -> R
     Ok(whereabouts::refresh(&db, changed, stopped)?)
 }
 
+/// How a scan of `req` opens archives, for whoever reads the files later than it did.
+pub(crate) fn opening(req: &ScanRequest) -> Result<ScanOptions, Failure> {
+    Ok(options(req, req.path.clone(), rules_of(req)?))
+}
+
 /// The rules a request asks for, or why they cannot be used.
 pub(crate) fn rules_of(req: &ScanRequest) -> Result<Rules, Failure> {
     let rules: Rules = load_rules(&req.rules)?;
