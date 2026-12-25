@@ -44,16 +44,25 @@ row() {
   said=$(ax "repeat with e in (entire contents of window 1)
       try
         if value of attribute \"AXIdentifier\" of e is \"$1\" then
+          set n to 0
           repeat with r in rows of e
-            if \"$2\" is (index of r as text) or \"$2\" is (value of static text 1 of UI element 1 of r) then
+            set n to n + 1
+            set reads to \"\"
+            try
+              set reads to value of static text 1 of UI element 1 of r
+            end try
+            if \"$2\" is (n as text) or \"$2\" is reads then
               set value of attribute \"AXSelected\" of r to true
               return \"selected\"
             end if
           end repeat
         end if
+      on error what
+        if what does not contain \"AXIdentifier\" then log what
       end try
     end repeat
     return \"not found\"")
+  said=$(tail -n 1 <<< "$said")
   echo "row $1 $2: $said"
   [ "$said" = selected ] || fails=$((fails + 1))
 }

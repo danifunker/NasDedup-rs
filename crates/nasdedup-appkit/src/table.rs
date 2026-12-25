@@ -318,7 +318,7 @@ impl Table {
         for (i, c) in report.columns.iter().enumerate() {
             let column = NSTableColumn::initWithIdentifier(mtm.alloc(), &ns(&i.to_string()));
             column.setTitle(&ns(c.title));
-            column.setWidth(f64::from(c.width) * 7.0 + 18.0);
+            column.setWidth(f64::from(c.width) * 6.0 + 18.0);
             column.setMinWidth(40.0);
             if c.right {
                 column.headerCell().setAlignment(NSTextAlignment::Right);
@@ -407,7 +407,7 @@ impl Table {
                 false => others += column.width(),
             }
         }
-        let least = f64::from(report.columns[wide].width) * 7.0;
+        let least = f64::from(report.columns[wide].width) * 6.0 + 18.0;
         if let Some(column) = last {
             column.setWidth((width - others).max(least.min(160.0)));
         }
