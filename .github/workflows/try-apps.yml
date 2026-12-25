@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runs-on: [macos-26]
+        runs-on: [macos-26, macos-15]
     runs-on: ${{ matrix.runs-on }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
