@@ -70,9 +70,10 @@ Built and tested by `.github/workflows/release.yml` on every push.
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-latest` | yes | zip (command line and app) |
 | Windows x86 | `i686-pc-windows-msvc` | `windows-latest` | yes | zip |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | yes | zip |
-| macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binary (`lipo`), dmg |
+| macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binaries (`lipo`), the app in a dmg |
 | Linux x64 | `x86_64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04` | yes | tar.gz |
 | Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
+| Linux app | x86_64 and aarch64, against the system's GTK 4 | `ubuntu-24.04`, `ubuntu-24.04-arm` | yes | deb, rpm |
 | NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate`, and `docker/compose.yml` on a made-up volume | `ghcr.io/danifunker/nasdedup-hub`, from main |
 
 ---
@@ -229,8 +230,8 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [x] The web console: a shell over the milestone 2 controllers, served by the hub, login required, read-only. *(`nasdedup-hub serve --web`, which also starts and plans the hub's own scans; `tests/web.rs`, and `docker/hub/try-compose.sh` in CI. A first version: the desktop app's pages, over one machine's index)*
 - [ ] Native desktop apps, one per system, over one shared `AppController` (`nasdedup-controller::app`). They hold no logic, so what one can do they all can.
   - [x] Windows (`nasdedup-win32`, `nasdedup-app.exe`): Win32 with the system's controls, light and dark, per-monitor scaling. *(Run and driven on Windows 11 at 100% scaling)*
-  - [ ] macOS (AppKit), needs a Mac to build and look at.
-  - [ ] Linux (GTK 4).
+  - [ ] macOS (`nasdedup-appkit`): AppKit, with a sidebar and the system's symbols. *(Built by CI; see `scripts/mac-app-tour.sh`)*
+  - [ ] Linux (`nasdedup-gtk`): GTK 4 and libadwaita. *(Built by CI)*
 - [x] **Cleanup lists take versions and junk, and scripts run anywhere** (asked for on 2026-12-24): PowerShell, and bash for Linux, a Mac, a Synology, Git Bash and WSL, with each folder as it is called where the script runs. The hub's pages have ticks, lists and the script too. *(`sync::a_cleanup_list_takes_versions_and_junk_and_never_more_than_was_meant`, `a_file_of_the_hub_goes_only_when_a_copy_stays_there`; `controller/src/script.rs` runs the scripts on real files; `hub/tests/web.rs`)*
 - [x] **Looking before deciding** (same day): files beside each other, pictures shown and sound and video played on the hub's pages, previews and the user's own player in the Windows app. *(`controller::app::beside`, `hub/src/web/media.rs`, `win32/src/look.rs`)*
 - [x] **Search, and what is on one disk only** (same day). *(`sync::a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only`)*
@@ -248,7 +249,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Milestone checks**
 
-- [ ] macOS `.dmg` (in place of a `.pkg`, the user's decision, 2026-12-25), signed and notarized; Full Disk Access instructions on first run. *(`installer/macos-dmg.sh`. The launchd plist is written by `nasdedup background on`. The instructions are in the image's read-me, and nothing shows them on first run yet)*
+- [ ] macOS `.dmg` (in place of a `.pkg`, the user's decision, 2026-12-25), with `NasDedup.app`, signed and notarized; Full Disk Access instructions on first run. *(`installer/macos-dmg.sh`. The launchd plist is written by `nasdedup background on`. The instructions are in installer/README.md, and nothing shows them on first run yet)*
 - [x] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`. *(Installed and tried by CI on 2026-12-24. The unit is the user's own and written by `nasdedup background on`)*
 - [x] Windows installer and a zip; checks go on in the background. *(Inno Setup and a program of the user's, see "Settled on 2026-12-24"; installed and tried by CI, not yet on a user's computer)*
 - [x] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional, and there for the Mac.

@@ -5,11 +5,11 @@ Built by `.github/workflows/release.yml` for every push, and tried there: instal
 | System | What | Installs |
 | --- | --- | --- |
 | Windows | `nasdedup.iss` (Inno Setup), as rusty-backup has it | For one user, without an administrator, into `%LocalAppData%\Programs\NasDedup` |
-| macOS | `macos-dmg.sh`: a disk image with the universal binary and `macos-read-me.txt` | `/usr/local/bin/nasdedup`, with the two lines from the read-me |
-| Debian, Ubuntu | `cargo deb` | `/usr/bin/nasdedup` |
-| Fedora, openSUSE | `cargo generate-rpm` | `/usr/bin/nasdedup` |
+| macOS 11 and later | `macos-dmg.sh`: a disk image with `NasDedup.app`, for both kinds of processor | Where the user drags it, usually `/Applications` |
+| Debian, Ubuntu | `cargo deb`: `nasdedup-app` is the app (GTK 4.14 and libadwaita 1.5, so Ubuntu 24.04 or Debian 13), `nasdedup-agent` the command, on any version | `/usr/bin/nasdedup-app`, `/usr/bin/nasdedup` |
+| Fedora, openSUSE | `cargo generate-rpm`, the same two | The same |
 
-None of them starts anything by itself. Checking in the background is turned on in the Windows app's settings, or on any system with
+None of them starts anything by itself. Checking in the background is turned on in the app's settings, or with
 
 ```
 nasdedup background on --path ~/Pictures --path ~/Music
@@ -17,11 +17,13 @@ nasdedup background on --path ~/Pictures --path ~/Music
 
 It belongs to the user who turned it on: a `Run` entry on Windows, a launch agent on a Mac, a unit of the user's systemd on Linux (see `crates/nasdedup-controller/src/background.rs`). `nasdedup background off` ends it, and so does removing the Windows app. On Linux it ends when the user signs out, unless `loginctl enable-linger` was set.
 
-On a Mac, folders such as Documents and other disks need Full Disk Access: System Settings, Privacy & Security, Full Disk Access, and there `/usr/local/bin/nasdedup`. Without it the scan lists what it could not read.
+On a Mac, folders such as Documents and other disks need Full Disk Access: System Settings, Privacy & Security, Full Disk Access, and there NasDedup. Without it the scan lists what it could not read.
+
+The command is in the Mac app too. To have it in the Terminal: `sudo ln -s /Applications/NasDedup.app/Contents/MacOS/nasdedup /usr/local/bin/nasdedup`.
 
 ## Signing for the Mac
 
-`macos-dmg.sh` signs the program and the disk image with a Developer ID Application certificate, has Apple notarize the image and staples the ticket to it. It reads these repository secrets, the ones `set-github-signing-secrets.sh` stores and `previous-fork` and `rusty-backup` use as well:
+`macos-dmg.sh` signs the app, the command in it and the disk image with a Developer ID Application certificate, has Apple notarize the image and staples the ticket to it. It reads these repository secrets, the ones `set-github-signing-secrets.sh` stores and `previous-fork` and `rusty-backup` use as well:
 
 | Secret | What |
 | --- | --- |
