@@ -6,7 +6,8 @@ name: Release
 # every push, and main makes a release of them.
 on:
   push:
-    branches: ["**"]
+    # Those of try/ have a workflow of their own, for as long as it is needed.
+    branches: ["**", "!try/**"]
     paths-ignore:
       - "**/*.md"
       - "docs/**"

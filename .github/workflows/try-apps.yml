@@ -1,0 +1,68 @@
+name: Try the apps
+
+# For work on the native apps: each is built, gone through and photographed, and nothing else runs.
+on:
+  push:
+    branches: ["try/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Whichever of them has a machine free.
+        runs-on: [macos-15, macos-26]
+    runs-on: ${{ matrix.runs-on }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: try-${{ matrix.runs-on }}
+      - name: Build and test
+        run: |
+          cargo build --locked -p nasdedup-agent -p nasdedup-appkit
+          cargo test --locked -p nasdedup-appkit
+      - name: Make the app
+        run: |
+          bash installer/macos-dmg.sh target/debug/nasdedup-appkit target/debug/nasdedup 2026-01-01-00-00 try.dmg
+          hdiutil attach -readonly -nobrowse try.dmg
+          cp -R /Volumes/NasDedup/NasDedup.app /Applications/
+          hdiutil detach /Volumes/NasDedup
+      - name: Go through it
+        run: bash scripts/mac-app-tour.sh /Applications/NasDedup.app/Contents/MacOS/nasdedup-app target/debug/nasdedup shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-${{ matrix.runs-on }}
+          path: shots
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb adwaita-icon-theme fonts-cantarell imagemagick
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: try-linux
+      - name: Build and test
+        run: |
+          cargo build --locked -p nasdedup-agent -p nasdedup-gtk --features nasdedup-gtk/app
+          cargo test --locked -p nasdedup-gtk --features app

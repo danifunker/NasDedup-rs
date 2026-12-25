@@ -1,7 +1,8 @@
 #!/bin/bash
 #
-# macos-dmg.sh PROGRAM OUT.dmg - sign the universal binary, put it in a disk image, and have
-# Apple notarize that. Run by .github/workflows/release.yml on a Mac.
+# macos-dmg.sh APP COMMAND VERSION OUT.dmg - make NasDedup.app of the app's program and the nasdedup
+# command, sign it, put it in a disk image, and have Apple notarize that. Run by
+# .github/workflows/release.yml on a Mac.
 #
 # The credentials come from the environment, under the names set-github-signing-secrets.sh
 # stores them with:
@@ -16,7 +17,9 @@
 set -euo pipefail
 
 program=$1
-dmg=$2
+command=$2
+version=$3
+dmg=$4
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 keychain=$work/signing.keychain-db
@@ -56,12 +59,36 @@ else
   echo "no MACOS_CERTIFICATE: signing ad hoc"
 fi
 
-mkdir "$work/image"
-cp "$program" "$work/image/nasdedup"
-cp "$here/macos-read-me.txt" "$work/image/Read me.txt"
+app=$work/image/NasDedup.app
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# Beside each other, as on every system: each starts the other where it is the right one.
+cp "$program" "$app/Contents/MacOS/nasdedup-app"
+cp "$command" "$app/Contents/MacOS/nasdedup"
+cp "$here/../assets/icon.icns" "$app/Contents/Resources/AppIcon.icns"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>NasDedup</string>
+  <key>CFBundleDisplayName</key><string>NasDedup</string>
+  <key>CFBundleIdentifier</key><string>io.github.danifunker.nasdedup</string>
+  <key>CFBundleVersion</key><string>${version//-/.}</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleExecutable</key><string>nasdedup-app</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist"
+ln -s /Applications "$work/image/Applications"
 # The hardened runtime also ad hoc, so that every build is tried under its rules.
-codesign --force --options runtime "$stamp" --identifier com.nasdedup.cli -s "$identity" "$work/image/nasdedup"
-codesign --verify --strict --verbose=2 "$work/image/nasdedup"
+codesign --force --options runtime "$stamp" --identifier io.github.danifunker.nasdedup.command -s "$identity" "$app/Contents/MacOS/nasdedup"
+codesign --force --options runtime "$stamp" -s "$identity" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
 
 # hdiutil now and then finds its own image busy; again helps.
 made=0

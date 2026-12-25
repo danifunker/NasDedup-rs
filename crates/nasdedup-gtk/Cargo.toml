@@ -1,0 +1,30 @@
+[package]
+name = "nasdedup-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "NasDedup's native Linux app: GTK 4 and libadwaita over nasdedup-controller"
+publish = false
+
+# Installed as nasdedup-app, as on the other systems.
+[[bin]]
+name = "nasdedup-gtk"
+path = "src/main.rs"
+
+# GTK is a library of the system, which the image of the hub and the static builds do not have.
+[features]
+app = ["dep:gtk", "dep:adw", "dep:libc"]
+
+[lints]
+workspace = true
+
+# A pure view over nasdedup_controller::app. Without the feature it is a program that only says so.
+[dependencies]
+nasdedup-controller = { workspace = true, features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos", "photos"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"], optional = true }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"], optional = true }
+libc = { version = "0.2", optional = true }

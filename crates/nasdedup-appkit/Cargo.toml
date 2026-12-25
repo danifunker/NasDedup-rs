@@ -1,0 +1,31 @@
+[package]
+name = "nasdedup-appkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "NasDedup's native Mac app: AppKit over nasdedup-controller"
+publish = false
+
+# Called nasdedup-app inside NasDedup.app (installer/macos-dmg.sh), as on the other systems.
+[[bin]]
+name = "nasdedup-appkit"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+# A pure view over nasdedup_controller::app. Everything is gated on macOS, so
+# `cargo build --workspace` elsewhere builds a program that only says so.
+[dependencies]
+nasdedup-controller = { workspace = true, features = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", "mac", "cab", "chd", "disc", "rb-disk", "music", "documents", "videos", "photos"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+dispatch2 = "0.3"
+block2 = "0.6"
+# The pictures of two files beside each other, as the Finder shows them.
+objc2-quick-look-thumbnailing = "0.3"

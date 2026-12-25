@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SHELLS=(crates/nasdedup-agent crates/nasdedup-win32)
+SHELLS=(crates/nasdedup-agent crates/nasdedup-win32 crates/nasdedup-appkit crates/nasdedup-gtk)
 CONTROLLER=crates/nasdedup-controller
 BELOW='nasdedup[_-](core|handlers|imageopen)|rusqlite'
 VIEWS='clap|axum|hyper|egui|eframe|ratatui|crossterm|rfd|objc2[a-z0-9_]*|gtk4?|glib|windows_sys|windows::Win32::UI'

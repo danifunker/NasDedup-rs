@@ -190,20 +190,43 @@ fn no_window(_command: &mut Command) {
 /// The program to start and its arguments: the app where there is one, which has no console.
 fn program(db: &Path) -> Result<(PathBuf, Vec<String>), Failure> {
     let own = std::env::current_exe().map_err(|e| Failure::from_io(&e, "finding this program"))?;
-    let app = own.with_file_name("nasdedup-app.exe");
     let usual = db == crate::default_db_path();
-    if cfg!(windows) && usual && app.exists() {
-        return Ok((app, words(&[ARGUMENT])));
+    let (program, app) = choose(std::env::consts::OS, &own, usual, &|p| p.exists());
+    if app {
+        return Ok((program, words(&[ARGUMENT])));
     }
-    let own = match own == app {
-        true => own.with_file_name("nasdedup.exe"),
-        false => own,
-    };
     let mut args = words(&["background", "run"]);
     if !usual {
         args.splice(0..0, ["--db".to_string(), db.display().to_string()]);
     }
-    Ok((own, args))
+    Ok((program, args))
+}
+
+/// The app or the command, which lie beside each other, and whether it is the app. `own` is either.
+///
+/// Windows would show the command's console. A Mac asks for the right to read folders once for each
+/// program, so both have to be the app. On Linux the command needs no desktop.
+fn choose(os: &str, own: &Path, usual: bool, there: &dyn Fn(&Path) -> bool) -> (PathBuf, bool) {
+    let name = own.file_stem().unwrap_or_default().to_string_lossy();
+    let end = if os == "windows" { ".exe" } else { "" };
+    // As they are called where they were built, too.
+    let is_app = name.starts_with("nasdedup-app") || name == "nasdedup-gtk";
+    let (app, command) = match is_app {
+        true => (
+            own.to_path_buf(),
+            own.with_file_name(format!("nasdedup{end}")),
+        ),
+        false => (
+            own.with_file_name(format!("nasdedup-app{end}")),
+            own.to_path_buf(),
+        ),
+    };
+    // The app knows no other database than the usual one.
+    let app_first = usual && (os != "linux" || !there(&command)) && there(&app);
+    match app_first {
+        true => (app, true),
+        false => (command, false),
+    }
 }
 
 fn this_way(db: &Path) -> Result<Way, Failure> {
@@ -378,6 +401,32 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Milestone 8: each system starts the program that suits it, whichever of the two turned it on.
+    #[test]
+    fn the_app_or_the_command_checks_in_the_background() {
+        let of = |os, own: &str, usual, there: &[&str]| {
+            let there = |p: &Path| there.contains(&p.file_name().unwrap().to_str().unwrap());
+            let (program, app) = choose(os, &Path::new("bin").join(own), usual, &there);
+            let name = program.file_name().unwrap().to_str().unwrap().to_string();
+            (name, app)
+        };
+        let both = ["nasdedup", "nasdedup-app"];
+        let yes = |name: &str| (name.to_string(), true);
+        let no = |name: &str| (name.to_string(), false);
+        assert_eq!(of("macos", "nasdedup", true, &both), yes("nasdedup-app"));
+        assert_eq!(of("macos", "nasdedup-app", false, &both), no("nasdedup"));
+        assert_eq!(of("macos", "nasdedup", true, &both[..1]), no("nasdedup"));
+        assert_eq!(of("linux", "nasdedup-app", true, &both), no("nasdedup"));
+        let built = ["nasdedup-gtk"];
+        assert_eq!(
+            of("linux", "nasdedup-gtk", true, &built),
+            yes("nasdedup-gtk")
+        );
+        let exe = ["nasdedup.exe", "nasdedup-app.exe"];
+        assert_eq!(of("windows", exe[0], true, &exe), yes(exe[1]));
+        assert_eq!(of("windows", exe[1], false, &exe), no(exe[0]));
+    }
 
     #[test]
     fn every_system_is_told_in_its_own_way() {
