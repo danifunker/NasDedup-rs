@@ -2,8 +2,9 @@
 # app-tour-files.sh COMMAND FOLDER - a made-up computer for the apps to show: files that are there
 # more than once, an archive, pictures, and an index of them at FOLDER/data/agent.db.
 set -euo pipefail
-command=$1
-at=$2
+command=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+at=$(cd "$2" && pwd)
 mkdir -p "$at/files/Pictures" "$at/files/Pictures/Old phone" "$at/files/Documents" "$at/files/Downloads" "$at/data"
 cd "$at/files"
 python3 - <<'PY'

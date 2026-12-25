@@ -3,7 +3,7 @@
 # and photograph each. Needs the rights to do both, which GitHub's machines have.
 set -uo pipefail
 app=$1
-command=$2
+command=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 out=$3
 mkdir -p "$out"
 at=$(mktemp -d /tmp/tour.XXXX)
