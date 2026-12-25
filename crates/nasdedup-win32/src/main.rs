@@ -15,6 +15,8 @@ mod dialogs;
 #[cfg(windows)]
 mod look;
 #[cfg(windows)]
+mod scroll;
+#[cfg(windows)]
 mod text;
 #[cfg(windows)]
 mod theme;

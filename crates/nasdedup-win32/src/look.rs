@@ -401,6 +401,14 @@ extern "system" fn window_proc(window: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => state.lay_out(),
+            WM_GETMINMAXINFO => {
+                // SAFETY: the message carries a MINMAXINFO to fill in.
+                let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
+                // Everything it says about two files, and three buttons under each.
+                let least = (state.px(1000), state.px(440));
+                (info.ptMinTrackSize.x, info.ptMinTrackSize.y) = least;
+                return LRESULT(0);
+            }
             WM_APP_PICTURE => state.make_picture(),
             WM_CLOSE => {
                 state.open.set(false);

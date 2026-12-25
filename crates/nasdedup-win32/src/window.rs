@@ -3,6 +3,7 @@
 //!
 //! Or, first of all, one of the simple screens (`draw_screen`): a list of lines, each with at most
 //! one control, and buttons below. Every kind of control is made for each line, and shown as needed.
+//! The lines are in a window that scrolls (`scroll.rs`); a table and the pages scroll by themselves.
 //!
 //! No borrow of the controller or the view is held across a call into Windows:
 //! those calls can send messages straight back to [`window_proc`]. While
@@ -16,8 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
 use nasdedup_controller::app::{
-    AppAction, AppController, AppEffect, Command, Control, FileKind, FilesView, Key, Listing, Page,
-    Screen, View, KEYS, SIZES,
+    AppAction, AppController, AppEffect, Command, Control, FileKind, FilesView, Key, Line, Listing,
+    Page, Screen, View, KEYS, SIZES,
 };
 use nasdedup_controller::table::{Locale, Table};
 use nasdedup_controller::{default_db_path, Controller, Notify};
@@ -42,11 +43,12 @@ use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_ESCAPE, VK_F5,
-    VK_MENU, VK_RETURN, VK_SPACE,
+    EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_END, VK_ESCAPE,
+    VK_F5, VK_HOME, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::scroll::{self, Scroll};
 use crate::text::{from_wide, wide, UserLocale};
 use crate::{dialogs, theme};
 
@@ -56,12 +58,13 @@ const ID_LIST: i32 = 101;
 /// Command buttons are numbered from here, in the order of [`COMMANDS`].
 const ID_COMMANDS: i32 = 200;
 
-/// Whatever is pressed on a line of a screen; its field; and the buttons below.
-const ID_LINES: i32 = 300;
+/// The field of a screen, and the buttons below.
 const ID_FIELD: i32 = 400;
 const ID_FOOT: i32 = 410;
-/// As many lines as fit; a longer screen has its last ones cut off.
-const LINES: usize = 24;
+/// Whatever is pressed on a line of a screen. Lines are made as they are needed, but Windows gives a
+/// program only so many windows, and an ID has 16 bits.
+const ID_LINES: i32 = 1000;
+const LINES: usize = 1000;
 const FOOT: usize = 5;
 /// Around the list of files: a tick box for each type, the filters, and the copies of one file.
 const ID_KINDS: i32 = 420;
@@ -193,6 +196,7 @@ impl LineControls {
 
 struct State {
     window: HWND,
+    instance: HINSTANCE,
     nav: HWND,
     title: HWND,
     about: HWND,
@@ -207,7 +211,8 @@ struct State {
     columns_of: Cell<Option<Listing>>,
     /// The controls of the simple screens.
     big: HWND,
-    lines: [LineControls; LINES],
+    scroll: Scroll,
+    lines: RefCell<Vec<LineControls>>,
     field: HWND,
     foot: [HWND; FOOT],
     kinds: [HWND; KINDS],
@@ -218,7 +223,7 @@ struct State {
     /// The bar of types, and the squares that say which colour is which.
     colors: RefCell<Vec<(RECT, u32)>>,
     kind_icons: Cell<HIMAGELIST>,
-    /// Where the lines of the screen begin, for what is drawn between them.
+    /// Where the lines of the screen begin when it is not scrolled, for what is drawn between them.
     between: RefCell<Vec<RECT>>,
     drawing: Cell<bool>,
     fonts: Cell<Option<(HFONT, HFONT)>>,
@@ -284,7 +289,7 @@ pub fn run() -> windows::core::Result<()> {
             .store(window.0 as isize, Ordering::Release);
 
         let dpi = state.dpi.get();
-        let (width, height) = (1120 * dpi / 96, 700 * dpi / 96);
+        let (width, height) = (1120 * dpi / 96, (700 * dpi / 96).min(tallest()));
         let resize = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
         SetWindowPos(window, None, 0, 0, width, height, resize)?;
         state.restyle();
@@ -303,7 +308,14 @@ pub fn run() -> windows::core::Result<()> {
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if shortcut(&msg) || IsDialogMessageW(window, &msg).as_bool() {
+            if shortcut(&msg) {
+                continue;
+            }
+            if IsDialogMessageW(window, &msg).as_bool() {
+                // Not after a click, or the button would move away under the mouse.
+                if let (WM_KEYDOWN, Some(state)) = (msg.message, state_of(window)) {
+                    state.scroll.show(GetFocus(), state.px(18));
+                }
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -311,6 +323,12 @@ pub fn run() -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+/// How high a window can be on this screen.
+fn tallest() -> i32 {
+    // SAFETY: a plain query.
+    unsafe { GetSystemMetrics(SM_CYFULLSCREEN) }
 }
 
 /// Offer a key press to the controller's key table. True when it was one of its keys.
@@ -340,6 +358,9 @@ fn shortcut(msg: &MSG) -> bool {
         if let Some(at) = buttons.into_iter().position(|b| b.primary) {
             state.act(AppAction::Press(at));
         }
+        return true;
+    }
+    if state.scrolls_with(focus, code) && state.scroll.key(code, state.px(20)) {
         return true;
     }
     let key = match code {
@@ -389,6 +410,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             .message(msg, wp, lp)
             .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wp, lp))
     }
+}
+
+/// The window the lines are in.
+unsafe extern "system" fn lines_proc(pane: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let Some(state) = state_of(root_of(pane)) else {
+        return scroll::forward(pane, msg, wp, lp);
+    };
+    match msg {
+        WM_PAINT => state.paint_lines(),
+        WM_VSCROLL => state.scroll.bar(wp, state.px(20)),
+        WM_MOUSEWHEEL => state.scroll.wheel(wp, state.px(20)),
+        _ => return scroll::forward(pane, msg, wp, lp),
+    }
+    LRESULT(0)
+}
+
+/// Every kind of control for a line.
+fn make_line(pane: HWND, instance: HINSTANCE, at: usize) -> windows::core::Result<LineControls> {
+    let make = |class, style, id| child(pane, instance, class, "", style, id);
+    let (tab, id) = (WS_TABSTOP.0, ID_LINES + at as i32);
+    let plain = SS_LEFT.0 | SS_NOPREFIX.0 | SS_ENDELLIPSIS.0;
+    Ok(LineControls {
+        title: make(w!("STATIC"), plain, 0)?,
+        detail: make(w!("STATIC"), plain, 0)?,
+        amount: make(w!("STATIC"), SS_RIGHT.0 | SS_NOPREFIX.0, 0)?,
+        push: make(w!("BUTTON"), tab | BS_PUSHBUTTON as u32, id)?,
+        tick: make(w!("BUTTON"), tab | BS_CHECKBOX as u32, id)?,
+        radio: make(w!("BUTTON"), tab | BS_RADIOBUTTON as u32, id)?,
+    })
 }
 
 fn child(
@@ -514,21 +564,9 @@ impl State {
         send(list, LVM_SETCALLBACKMASK, LVIS_STATEIMAGEMASK.0 as usize, 0);
         let empty = make(w!("STATIC"), "", SS_CENTER.0 | SS_NOPREFIX.0, 0)?;
         let big = make(w!("STATIC"), "", SS_LEFT.0 | SS_NOPREFIX.0, 0)?;
-        let mut lines = [LineControls::default(); LINES];
-        for (i, l) in lines.iter_mut().enumerate() {
-            let id = ID_LINES + i as i32;
-            let plain = SS_LEFT.0 | SS_NOPREFIX.0 | SS_ENDELLIPSIS.0;
-            *l = LineControls {
-                title: make(w!("STATIC"), "", plain, 0)?,
-                detail: make(w!("STATIC"), "", plain, 0)?,
-                amount: make(w!("STATIC"), "", SS_RIGHT.0 | SS_NOPREFIX.0, 0)?,
-                push: make(w!("BUTTON"), "", tab | BS_PUSHBUTTON as u32, id)?,
-                tick: make(w!("BUTTON"), "", tab | BS_CHECKBOX as u32, id)?,
-                radio: make(w!("BUTTON"), "", tab | BS_RADIOBUTTON as u32, id)?,
-            };
-        }
+        let scroll = Scroll::new(window, instance, Some(lines_proc))?;
         let edit = tab | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
-        let field = make(w!("EDIT"), "", edit, ID_FIELD)?;
+        let field = child(scroll.pane, instance, w!("EDIT"), "", edit, ID_FIELD)?;
         let mut foot = [HWND::default(); FOOT];
         for (i, button) in foot.iter_mut().enumerate() {
             let kind = tab | BS_PUSHBUTTON as u32;
@@ -567,6 +605,7 @@ impl State {
         let dpi = unsafe { GetDpiForWindow(window) }.max(96) as i32;
         Ok(State {
             window,
+            instance,
             nav,
             title,
             about,
@@ -579,7 +618,8 @@ impl State {
             view: RefCell::new(view),
             columns_of: Cell::new(None),
             big,
-            lines,
+            scroll,
+            lines: RefCell::default(),
             field,
             foot,
             kinds,
@@ -633,7 +673,15 @@ impl State {
                 AppEffect::Redraw => self.draw(),
                 AppEffect::PickFolder { title } => match dialogs::pick_folder(window, title) {
                     Ok(_) if gone() => return,
-                    Ok(folder) => self.act(AppAction::FolderPicked(folder)),
+                    Ok(folder) => {
+                        let many = || self.view().screen.as_ref().map_or(0, |s| s.lines.len());
+                        let before = many();
+                        self.act(AppAction::FolderPicked(folder));
+                        // It comes last, and is to be seen.
+                        if !gone() && many() > before {
+                            self.scroll.to_end();
+                        }
+                    }
                     Err(e) => dialogs::alert(
                         window,
                         "The folder picker could not be opened",
@@ -693,6 +741,7 @@ impl State {
         match msg {
             WM_APP_WAKE => self.tick(),
             WM_SIZE => self.lay_out(),
+            WM_MOUSEWHEEL => self.scroll.wheel(wp, self.px(20)),
             WM_CLOSE => self.act(AppAction::Close),
             WM_DESTROY => {
                 self.wake.window.store(0, Ordering::Release);
@@ -742,9 +791,9 @@ impl State {
                 // SAFETY: the message carries a MINMAXINFO to fill in.
                 let info = unsafe { &mut *(lp.0 as *mut MINMAXINFO) };
                 info.ptMinTrackSize = POINT {
-                    // The longest row of buttons, and the longest screen, in full.
+                    // The longest row of buttons, and a list of files with all that is around it.
                     x: self.px(980),
-                    y: self.px(600),
+                    y: self.px(600).min(tallest()),
                 };
             }
             WM_DPICHANGED => {
@@ -911,6 +960,11 @@ impl State {
         let view = Rc::new(self.app.borrow().view());
         let before = self.view.replace(Rc::clone(&view));
         self.drawing.set(true);
+        let title = |v: &View| v.screen.as_ref().map(|s| s.title.clone());
+        let moved = title(&before) != title(&view);
+        if moved {
+            self.scroll.reset();
+        }
 
         self.draw_screen(view.screen.as_ref());
         self.show(self.nav, view.screen.is_none());
@@ -963,8 +1017,7 @@ impl State {
         }
         self.show(self.progress, view.busy);
         self.lay_out();
-        let title = |v: &View| v.screen.as_ref().map(|s| s.title.clone());
-        self.keep_focus(&view, title(&before) != title(&view));
+        self.keep_focus(&view, moved);
         self.drawing.set(false);
     }
 
@@ -1036,6 +1089,43 @@ impl State {
         let _ = unsafe { InvalidateRect(Some(self.copies), None, false) };
     }
 
+    /// Whether a key is for the lines. Lists, pulldowns and what is typed in need their own.
+    fn scrolls_with(&self, focus: HWND, code: u16) -> bool {
+        let view = self.view();
+        let lines = view.screen.as_ref().is_some_and(|s| !s.table);
+        let page = code == VK_PRIOR.0 || code == VK_NEXT.0;
+        let ends = code == VK_HOME.0 || code == VK_END.0;
+        lines && (page || (ends && focus != self.field))
+    }
+
+    /// Make the controls for so many lines, and keep them.
+    fn have_lines(&self, many: usize) {
+        let before = self.lines.borrow().len();
+        for at in before..many.min(LINES) {
+            let Ok(l) = make_line(self.scroll.pane, self.instance, at) else {
+                break;
+            };
+            self.style_line(&l);
+            self.lines.borrow_mut().push(l);
+        }
+        if before < many {
+            // Behind them for the Tab key.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: our own control.
+            let _ = unsafe { SetWindowPos(self.field, Some(HWND_BOTTOM), 0, 0, 0, 0, flags) };
+        }
+    }
+
+    fn style_line(&self, l: &LineControls) {
+        let (body, _) = self.fonts.get().unwrap_or_default();
+        for hwnd in l.all() {
+            send(hwnd, WM_SETFONT, body.0 as usize, 1);
+        }
+        theme::button(l.push);
+        theme::tick_box(l.tick);
+        theme::radio(l.radio);
+    }
+
     fn draw_screen(&self, screen: Option<&Screen>) {
         let none = Screen::default();
         let s = screen.unwrap_or(&none);
@@ -1046,7 +1136,9 @@ impl State {
         set_text(self.big, s.big.as_deref().unwrap_or_default());
         self.show(self.big, s.big.is_some());
         let mut field = false;
-        for (i, c) in self.lines.iter().enumerate() {
+        self.have_lines(s.lines.len());
+        let lines = self.lines.borrow().clone();
+        for (i, c) in lines.iter().enumerate() {
             let Some(l) = s.lines.get(i) else {
                 for hwnd in c.all() {
                     self.show(hwnd, false);
@@ -1085,6 +1177,7 @@ impl State {
             }
         }
         self.show(self.field, field);
+        self.show(self.scroll.pane, !s.lines.is_empty());
         for (i, hwnd) in self.foot.iter().enumerate() {
             let button = s.buttons.get(i);
             if let Some(b) = button {
@@ -1308,13 +1401,25 @@ impl State {
             .iter()
             .any(|l| matches!(l.control, Control::Button(_)));
         let right = x + inner - if pushes { push + self.px(16) } else { 0 };
-        for (l, c) in s.lines.iter().zip(&self.lines) {
-            let boxed = matches!(l.control, Control::Tick(_) | Control::Choice(_));
-            let height = match (l.detail.is_empty(), boxed) {
-                (false, _) => self.px(56),
-                (true, true) => self.px(36),
-                (true, false) => self.px(48),
-            };
+        let is_boxed = |l: &Line| matches!(l.control, Control::Tick(_) | Control::Choice(_));
+        let height_of = |l: &Line| match (l.detail.is_empty(), is_boxed(l)) {
+            (false, _) => self.px(56),
+            (true, true) => self.px(36),
+            (true, false) => self.px(48),
+        };
+        let lines = self.lines.borrow().clone();
+        let shown = || s.lines.iter().zip(&lines);
+        let content: i32 = shown().map(|(l, _)| height_of(l)).sum();
+        // A table below them keeps some room.
+        let below = self.px(if s.table { 180 } else { 12 });
+        let room = content.min((foot - below - y).max(self.px(56)));
+        self.scroll.fit(content, room);
+        place(self.scroll.pane, 0, y, width, room);
+        let end = y + room;
+        let mut y = 0;
+        for (l, c) in shown() {
+            let boxed = is_boxed(l);
+            let height = height_of(l);
             between.push(RECT {
                 left: x,
                 top: y,
@@ -1322,6 +1427,9 @@ impl State {
                 bottom: y + 1,
             });
             let row = self.px(20);
+            let place = |hwnd: HWND, x: i32, y: i32, w: i32, h: i32| {
+                place(hwnd, x, y - self.scroll.at(), w, h);
+            };
             let text = if l.detail.is_empty() {
                 (height - row) / 2
             } else {
@@ -1366,6 +1474,9 @@ impl State {
             }
             y += height;
         }
+        let y = end;
+        self.between.replace(between);
+        self.scroll.redraw();
         if s.table {
             let table = x - self.px(6);
             let wide = width - table - self.px(8);
@@ -1391,7 +1502,6 @@ impl State {
             place(hwnd, at, under, w, self.px(32));
             at += w + self.px(8);
         }
-        self.between.replace(between);
     }
 
     fn status_top(&self, height: i32) -> i32 {
@@ -1435,6 +1545,9 @@ impl State {
         self.colors.borrow_mut().clear();
 
         let nav_width = left - self.px(12);
+        let mut before = RECT::default();
+        // SAFETY: a plain query.
+        let _ = unsafe { GetClientRect(self.nav, &mut before) };
         place(
             self.nav,
             self.px(6),
@@ -1446,6 +1559,11 @@ impl State {
         let fits = send(self.nav, LVM_GETCOUNTPERPAGE, 0, 0) >= Page::ALL.len() as isize;
         let bar = if fits { 0 } else { self.px(18) };
         send(self.nav, LVM_SETCOLUMNWIDTH, 0, (nav_width - bar) as isize);
+        if before.bottom != bottom - self.px(12) {
+            // Chosen while the list was lower, it may be out of sight now.
+            let page = Page::ALL.iter().position(|p| *p == view.page);
+            send(self.nav, LVM_ENSUREVISIBLE, page.unwrap_or(0), 0);
+        }
         // Cut off the divider the list draws after its last column. The window owns the region.
         // SAFETY: a region made here and handed over.
         unsafe {
@@ -1455,7 +1573,7 @@ impl State {
 
         place(self.title, left + gap, self.px(12), inner, self.px(34));
         place(self.about, left + gap, self.px(48), inner, self.px(20));
-        let mut x = left + gap;
+        let (mut x, mut y) = (left + gap, self.px(78));
         for (hwnd, command) in self.buttons.iter().zip(COMMANDS) {
             let Some(button) = view.buttons.iter().find(|b| b.command == command) else {
                 continue;
@@ -1467,10 +1585,13 @@ impl State {
             } else {
                 w.max(self.px(68))
             };
-            place(*hwnd, x, self.px(78), w, self.px(30));
+            if x > left + gap && x + w > width - gap {
+                (x, y) = (left + gap, y + self.px(36));
+            }
+            place(*hwnd, x, y, w, self.px(30));
             x += w + self.px(8);
         }
-        let top = self.px(120);
+        let top = y + self.px(42);
         // A cell's text starts six pixels in, so this lines it up with the heading.
         let table = left + gap - self.px(6);
         place(self.list, table, top, width - table, bottom - top);
@@ -1553,17 +1674,33 @@ impl State {
                 theme::window_brush(),
             );
             FillRect(hdc, &page, theme::page_brush());
-            let line = CreateSolidBrush(theme::colors().line);
-            for rc in self.between.borrow().iter() {
-                FillRect(hdc, rc, line);
-            }
-            let _ = DeleteObject(line.into());
             for (rc, color) in self.colors.borrow().iter() {
                 let brush = CreateSolidBrush(windows::Win32::Foundation::COLORREF(*color));
                 FillRect(hdc, rc, brush);
                 let _ = DeleteObject(brush.into());
             }
             let _ = EndPaint(self.window, &ps);
+        }
+    }
+
+    fn paint_lines(&self) {
+        let mut ps = PAINTSTRUCT::default();
+        // SAFETY: the paint cycle of our own window.
+        unsafe {
+            let hdc = BeginPaint(self.scroll.pane, &mut ps);
+            FillRect(hdc, &ps.rcPaint, theme::page_brush());
+            let line = CreateSolidBrush(theme::colors().line);
+            let at = self.scroll.at();
+            for rc in self.between.borrow().iter() {
+                let rc = RECT {
+                    top: rc.top - at,
+                    bottom: rc.bottom - at,
+                    ..*rc
+                };
+                FillRect(hdc, &rc, line);
+            }
+            let _ = DeleteObject(line.into());
+            let _ = EndPaint(self.scroll.pane, &ps);
         }
     }
 
@@ -1578,7 +1715,7 @@ impl State {
             }
             return LRESULT(theme::window_brush().0 as isize);
         }
-        let detail = self.lines.iter().any(|l| l.detail == hwnd);
+        let detail = self.lines.borrow().iter().any(|l| l.detail == hwnd);
         let faint = hwnd == self.about || hwnd == self.empty || detail;
         let on_page = hwnd != self.status;
         // SAFETY: the DC the control handed us for this paint.
@@ -1625,14 +1762,12 @@ impl State {
         for hwnd in labels.into_iter().chain(self.buttons) {
             send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
         }
-        for l in &self.lines {
-            for hwnd in l.all() {
-                send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
-            }
-            theme::button(l.push);
-            theme::tick_box(l.tick);
-            theme::radio(l.radio);
+        let lines = self.lines.borrow().clone();
+        for l in &lines {
+            self.style_line(l);
         }
+        // Its scroll bar.
+        theme::button(self.scroll.pane);
         for hwnd in self.foot {
             send(hwnd, WM_SETFONT, fonts.body.0 as usize, 1);
             theme::button(hwnd);
