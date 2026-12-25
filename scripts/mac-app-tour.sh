@@ -24,48 +24,54 @@ swiftc -o "$at/window" "$at/window.swift"
 
 shot() { sleep 1; screencapture -x -o -l"$("$at/window" "$pid")" "$out/$1.png" || { echo "no shot $1"; fails=$((fails + 1)); }; }
 ax() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid)" -e "$1" -e 'end tell' 2>&1; }
-# Every button is somewhere below the window; the first of that name is pressed.
-press() {
-  said=$(ax "set all to entire contents of window 1
-    repeat with e in all
-      try
-        if (name of e is \"$1\" or title of e is \"$1\") and (role of e is in {\"AXButton\", \"AXCheckBox\", \"AXRadioButton\"}) then
-          perform action \"AXPress\" of e
-          return \"pressed\"
-        end if
-      end try
-    end repeat
-    return \"not found\"")
-  echo "press $1: $said"
-  [ "$said" = pressed ] || fails=$((fails + 1))
+cat > "$at/act.swift" <<'SWIFT'
+import ApplicationServices
+import Foundation
+// act PID press NAME | act PID select TABLE ROW, where a row is its number or what it reads.
+let words = CommandLine.arguments
+let app = AXUIElementCreateApplication(pid_t(words[1])!)
+func get(_ e: AXUIElement, _ name: String) -> AnyObject? {
+    var value: AnyObject?
+    return AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success ? value : nil
 }
-# Row $2 of the table with that name, or in the sidebar the one that reads so.
-row() {
-  said=$(ax "repeat with e in (entire contents of window 1)
-      try
-        if value of attribute \"AXIdentifier\" of e is \"$1\" then
-          set n to 0
-          repeat with r in rows of e
-            set n to n + 1
-            set reads to \"\"
-            try
-              set reads to value of static text 1 of UI element 1 of r
-            end try
-            if \"$2\" is (n as text) or \"$2\" is reads then
-              set value of attribute \"AXSelected\" of r to true
-              return \"selected\"
-            end if
-          end repeat
-        end if
-      on error what
-        if what does not contain \"AXIdentifier\" then log what
-      end try
-    end repeat
-    return \"not found\"")
-  said=$(tail -n 1 <<< "$said")
-  echo "row $1 $2: $said"
-  [ "$said" = selected ] || fails=$((fails + 1))
+func below(_ e: AXUIElement) -> [AXUIElement] { get(e, "AXChildren") as? [AXUIElement] ?? [] }
+func first(_ e: AXUIElement, _ depth: Int, _ wanted: (AXUIElement) -> Bool) -> AXUIElement? {
+    if wanted(e) { return e }
+    if depth == 0 { return nil }
+    for c in below(e) { if let found = first(c, depth - 1, wanted) { return found } }
+    return nil
 }
+func reads(_ e: AXUIElement, _ text: String) -> Bool {
+    first(e, 4) { get($0, "AXValue") as? String == text } != nil
+}
+guard let window = get(app, "AXFocusedWindow") ?? get(app, "AXMainWindow") else { print("no window"); exit(1) }
+let top = window as! AXUIElement
+if words[2] == "press" {
+    let kinds = ["AXButton", "AXCheckBox", "AXRadioButton"]
+    let it = first(top, 8) { get($0, "AXTitle") as? String == words[3] && kinds.contains(get($0, "AXRole") as? String ?? "") }
+    guard let it else { print("not found"); exit(1) }
+    // The answer comes late when a dialog opens, which is no failure.
+    _ = AXUIElementPerformAction(it, "AXPress" as CFString)
+} else {
+    guard let table = first(top, 8, { get($0, "AXIdentifier") as? String == words[3] }) else { print("no such table"); exit(1) }
+    let rows = get(table, "AXRows") as? [AXUIElement] ?? []
+    let at = Int(words[4]).map { $0 - 1 } ?? rows.firstIndex { reads($0, words[4]) } ?? -1
+    guard rows.indices.contains(at) else { print("no such row of \(rows.count)"); exit(1) }
+    let done = AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, [rows[at]] as CFArray)
+    if done != .success { print("refused: \(done.rawValue)"); exit(1) }
+}
+print("done")
+SWIFT
+swiftc -o "$at/act" "$at/act.swift" || exit 1
+
+try() {
+  said=$("$at/act" "$pid" "$@" 2>&1)
+  echo "$*: $said"
+  [ "$said" = done ] || fails=$((fails + 1))
+  sleep 0.7
+}
+press() { try press "$1"; }
+row() { try select "$1" "$2"; }
 
 for look in light dark; do
   NASDEDUP_THEME=$look NASDEDUP_DB="$at/data/agent.db" "$app" > "$out/app-$look.log" 2>&1 &

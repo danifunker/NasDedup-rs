@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSTableViewDataSource, NSTableViewDelegate, NSTableViewStyle, NSTextAlignment, NSTextField,
     NSUserInterfaceItemIdentification, NSView,
 };
-use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSRect};
+use objc2_foundation::{NSArray, NSIndexSet, NSNotification, NSRect, NSString};
 
 use crate::ui::{self, ns};
 use crate::window;
@@ -123,8 +123,9 @@ impl Source {
         let mtm = self.mtm();
         let name = column.identifier();
         // SAFETY: a cell of ours that is off the screen now, or none.
-        let old = unsafe { table.makeViewWithIdentifier_owner(&name, None) };
+        let unused = |name: &NSString| unsafe { table.makeViewWithIdentifier_owner(name, None) };
         if name.to_string() == TICKS {
+            let old = unused(&name);
             let old = old.and_then(|v| v.downcast::<NSButton>().ok());
             let b = old.unwrap_or_else(|| {
                 let b = ui::tick(mtm, 0);
@@ -142,11 +143,13 @@ impl Source {
         }
         let at: usize = name.to_string().parse().ok()?;
         let cell = window::cell(self.ivars().which, row, at);
-        let old = old.and_then(|v| v.downcast::<NSTableCellView>().ok());
-        let with_symbol = cell.symbol.is_some();
+        let (symbol, alignment) = (cell.symbol.is_some(), column.headerCell().alignment());
+        // Other lists have cells of another make in a column of this number.
+        let make = ns(&format!("{symbol} {}", alignment.0));
+        let old = unused(&make).and_then(|v| v.downcast::<NSTableCellView>().ok());
         let view = old.unwrap_or_else(|| {
-            let v = new_cell(mtm, with_symbol, column.headerCell().alignment());
-            v.setIdentifier(Some(&name));
+            let v = new_cell(mtm, symbol, alignment);
+            v.setIdentifier(Some(&make));
             v
         });
         // SAFETY: plain queries of our own cell's outlets.

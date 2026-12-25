@@ -217,8 +217,10 @@ pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.0), h.max(0.0)))
 }
 
+/// Where it is to be seen. Some controls of older systems have a shadow around that, as wide as the
+/// system says.
 pub fn place(view: &NSView, x: f64, y: f64, w: f64, h: f64) {
-    let to = rect(x.round(), y.round(), w.round(), h.round());
+    let to = view.frameForAlignmentRect(rect(x.round(), y.round(), w.round(), h.round()));
     if view.frame() != to {
         view.setFrame(to);
     }
@@ -226,8 +228,5 @@ pub fn place(view: &NSView, x: f64, y: f64, w: f64, h: f64) {
 
 /// How wide a control wants to be with what it says now.
 pub fn wanted(control: &NSControl) -> f64 {
-    control
-        .sizeThatFits(NSSize::new(10_000.0, 40.0))
-        .width
-        .ceil()
+    control.intrinsicContentSize().width.ceil()
 }
