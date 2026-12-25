@@ -85,7 +85,10 @@ fn new_row(at: usize, l: &Line, first: &mut Option<gtk::CheckButton>) -> Row {
                 .valign(gtk::Align::Center)
                 .width_request(100)
                 .build();
-            button.connect_clicked(move |_| window::line(at));
+            button.connect_clicked(move |b| {
+                window::point_below(b.upcast_ref());
+                window::line(at);
+            });
             row.add_suffix(&button);
             Some(button.upcast())
         }
