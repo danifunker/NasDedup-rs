@@ -55,7 +55,7 @@ The rusty-backup crates are a pinned git revision in the root `Cargo.toml`. To b
 - Windows: `x86_64`, `i686` and `aarch64` `-pc-windows-msvc`. macOS: `aarch64` and `x86_64`, joined into one universal binary with `lipo`. Linux: `x86_64` and `aarch64`, gnu and musl. Hub: a `linux/amd64` Docker image, run with `docker/compose.yml` and, on main, published as `ghcr.io/danifunker/nasdedup-hub`.
 - A push that touches only `docs/` or `.md` files runs nothing.
 - Runners are pinned (`ubuntu-24.04`, never `ubuntu-latest`), as in rusty-backup: the label decides the glibc floor of the gnu binaries.
-- Installers (`installer/README.md`): Inno Setup, `.pkg`, `.deb`, `.rpm`, each installed and tried by CI. A push to main makes a prerelease of them.
+- Installers (`installer/README.md`): Inno Setup, a signed `.dmg`, `.deb`, `.rpm`, each installed and tried by CI. A push to main makes a prerelease of them.
 
 ## Architecture
 

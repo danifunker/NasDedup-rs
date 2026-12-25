@@ -168,6 +168,8 @@ jobs:
     needs: [generate-version]
     # Pinned, not `macos-latest`, so a run is deterministic. An arm64 image.
     runs-on: macos-26
+    outputs:
+      signed: ${{ steps.dmg.outputs.signed }}
     env:
       RELEASE_VERSION: ${{ needs.generate-version.outputs.version }}
     steps:
@@ -208,27 +210,40 @@ jobs:
           lipo -info dist/nasdedup | grep -q "x86_64 arm64"
           dist/nasdedup show version
 
-      - name: Package
+      # Signed and notarized with the secrets named in installer/README.md; ad hoc without them.
+      - name: Sign, make the disk image, notarize
+        id: dmg
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PWD: ${{ secrets.MACOS_CERTIFICATE_PWD }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          MACOS_NOTARIZE_API_KEY: ${{ secrets.MACOS_NOTARIZE_API_KEY }}
+          MACOS_NOTARIZE_API_KEY_ID: ${{ secrets.MACOS_NOTARIZE_API_KEY_ID }}
+          MACOS_NOTARIZE_API_ISSUER: ${{ secrets.MACOS_NOTARIZE_API_ISSUER }}
+          MACOS_NOTARIZE_APPLE_ID: ${{ secrets.MACOS_NOTARIZE_APPLE_ID }}
+          MACOS_NOTARIZE_PASSWORD: ${{ secrets.MACOS_NOTARIZE_PASSWORD }}
         run: |
-          cd dist
-          zip "../nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}.zip" nasdedup
+          set -o pipefail
+          bash installer/macos-dmg.sh dist/nasdedup "nasdedup-macos-universal-$RELEASE_VERSION.dmg" | tee "$RUNNER_TEMP/dmg.log"
+          echo "signed=$(sed -n 's/^signed: //p' "$RUNNER_TEMP/dmg.log")" >> "$GITHUB_OUTPUT"
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}
-          path: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}.zip
-
-      - name: Build and try the installer
+      # As installer/macos-read-me.txt says, and with an archive: the helper has to work when signed.
+      - name: Try the disk image
         run: |
-          VERSION=${{ needs.generate-version.outputs.version }}
-          mkdir -p root/usr/local/bin
-          cp dist/nasdedup root/usr/local/bin/
-          PKG="nasdedup-macos-universal-$VERSION.pkg"
-          pkgbuild --root root --identifier com.nasdedup.cli --version "$(echo "$VERSION" | tr - .)" --install-location / "$PKG"
-          sudo installer -pkg "$PKG" -target /
-          /usr/local/bin/nasdedup show version
+          hdiutil attach -readonly -nobrowse "nasdedup-macos-universal-$RELEASE_VERSION.dmg"
+          test -s "/Volumes/NasDedup/Read me.txt"
+          sudo install -d /usr/local/bin
+          sudo install /Volumes/NasDedup/nasdedup /usr/local/bin/nasdedup
+          hdiutil detach /Volumes/NasDedup
+          codesign --verify --strict --verbose=2 /usr/local/bin/nasdedup
+          codesign --display --verbose=2 /usr/local/bin/nasdedup 2>&1 | grep "flags=.*runtime"
+          test "$(command -v nasdedup)" = /usr/local/bin/nasdedup
+          nasdedup show version
           mkdir -p "$RUNNER_TEMP/files" && echo a > "$RUNNER_TEMP/files/a.txt"
+          mkdir -p "$RUNNER_TEMP/packed" && echo b > "$RUNNER_TEMP/inside.txt"
+          (cd "$RUNNER_TEMP" && zip packed/b.zip inside.txt)
+          nasdedup scan --path "$RUNNER_TEMP/packed" --db "$RUNNER_TEMP/packed.db"
+          nasdedup show contents "$RUNNER_TEMP/packed/b.zip" --db "$RUNNER_TEMP/packed.db" | grep inside.txt
           # A runner has a session of its own to start it in, or none; both ways it must say so.
           if nasdedup background on --path "$RUNNER_TEMP/files"; then
             for i in $(seq 60); do nasdedup show search a.txt | grep -q "1 copies" && break; sleep 1; done
@@ -237,11 +252,11 @@ jobs:
           nasdedup background off
           test ! -e "$HOME/Library/LaunchAgents/com.nasdedup.background.plist"
 
-      - name: Upload installer
+      - name: Upload disk image
         uses: actions/upload-artifact@v7
         with:
-          name: nasdedup-pkg-macos-universal-${{ needs.generate-version.outputs.version }}
-          path: "*.pkg"
+          name: nasdedup-macos-universal-${{ needs.generate-version.outputs.version }}
+          path: "*.dmg"
 
   build-linux:
     name: Build Linux (${{ matrix.target }})
@@ -384,11 +399,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.generate-version.outputs.version }}
+          MAC_SIGNED: ${{ needs.build-macos.outputs.signed }}
         run: |
+          case "$MAC_SIGNED" in
+            developer-id) WARNS="The Mac's disk image is signed and notarized. Nothing else is signed, so Windows warns once." ;;
+            *) WARNS="Nothing is signed, so Windows and macOS warn once." ;;
+          esac
           (cd files && sha256sum * | tee SHA256SUMS)
           gh release create "$VERSION" files/* --repo ${{ github.repository }} --target ${{ github.sha }} \
             --prerelease --title "NasDedup $VERSION" \
-            --notes "Update the hub's container and the app on your computers together: both have to be of one version. Nothing is signed, so Windows and macOS warn once."
+            --notes "Update the hub's container and the app on your computers together: both have to be of one version. $WARNS"
 
   build-hub-image:
     name: Build hub image (linux/amd64)

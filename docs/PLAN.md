@@ -70,7 +70,7 @@ Built and tested by `.github/workflows/release.yml` on every push.
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-latest` | yes | zip (command line and app) |
 | Windows x86 | `i686-pc-windows-msvc` | `windows-latest` | yes | zip |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `windows-11-arm` | yes | zip |
-| macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binary (`lipo`), zip |
+| macOS | `aarch64-apple-darwin` + `x86_64-apple-darwin` | `macos-26` | arm64 natively, x86_64 under Rosetta | universal binary (`lipo`), dmg |
 | Linux x64 | `x86_64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04` | yes | tar.gz |
 | Linux ARM64 | `aarch64-unknown-linux-gnu`, `-musl` | `ubuntu-24.04-arm` | yes | tar.gz |
 | NAS hub | `linux/amd64` image | `ubuntu-24.04` | image runs `--version` and `migrate`, and `docker/compose.yml` on a made-up volume | `ghcr.io/danifunker/nasdedup-hub`, from main |
@@ -248,10 +248,10 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 
 **Milestone checks**
 
-- [ ] macOS `.pkg` with a launchd plist; Full Disk Access instructions on first run. *(Built and tried by CI; the instructions are in installer/README.md, and nothing shows them yet)*
+- [ ] macOS `.dmg` (in place of a `.pkg`, the user's decision, 2026-12-25), signed and notarized; Full Disk Access instructions on first run. *(`installer/macos-dmg.sh`. The launchd plist is written by `nasdedup background on`. The instructions are in the image's read-me, and nothing shows them on first run yet)*
 - [x] Linux `.deb` (`cargo-deb`) and `.rpm` (`cargo-generate-rpm`) with a systemd unit, for `x86_64` and `aarch64`. *(Installed and tried by CI on 2026-12-24. The unit is the user's own and written by `nasdedup background on`)*
 - [x] Windows installer and a zip; checks go on in the background. *(Inno Setup and a program of the user's, see "Settled on 2026-12-24"; installed and tried by CI, not yet on a user's computer)*
-- [x] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional.
+- [x] A release job, from main and marked as a prerelease; unsigned builds install and run; signing is optional, and there for the Mac.
 
 ---
 
