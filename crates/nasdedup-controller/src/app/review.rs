@@ -272,18 +272,21 @@ fn common(rows: &[FileRow]) -> Option<(String, String)> {
 }
 
 impl Review {
+    /// Whether it is in the only folder that is listed, if there is one.
+    fn in_folder(&self, r: &FileRow) -> bool {
+        self.folder.as_ref().is_none_or(|(volume, folder)| {
+            let inside = r.folder.strip_prefix(folder.as_str());
+            let below = |rest: &str| rest.is_empty() || folder.is_empty() || rest.starts_with('/');
+            *volume == r.volume_id && inside.is_some_and(below)
+        })
+    }
+
     /// Which rows pass the filters, in order.
     fn sift(&mut self, sort: Option<crate::table::Sort>) {
         let words = self.filter.trim().to_lowercase();
         let least = SIZES[self.least].1;
         let passes = |(i, r): &(usize, &FileRow)| {
-            let in_folder = self.folder.as_ref().is_none_or(|(volume, folder)| {
-                let inside = r.folder.strip_prefix(folder.as_str());
-                let below =
-                    |rest: &str| rest.is_empty() || folder.is_empty() || rest.starts_with('/');
-                *volume == r.volume_id && inside.is_some_and(below)
-            });
-            in_folder
+            self.in_folder(r)
                 && r.bytes >= least
                 && !self.hidden.contains(&self.kinds[*i])
                 && (words.is_empty()
@@ -310,6 +313,12 @@ impl Review {
         }
         self.shown = shown;
         self.version += 1;
+        // What is not listed is not selected either, nor are its copies shown.
+        let mut listed = self.shown.iter().map(|i| self.rows[*i as usize].entry_id);
+        if self.selected.is_some_and(|id| !listed.any(|l| l == id)) {
+            self.selected = None;
+            self.copies.clear();
+        }
     }
 
     fn at(&self, row: usize) -> Option<&FileRow> {
@@ -390,7 +399,8 @@ impl AppController {
         };
         let r = &self.review;
         let mut sums: HashMap<FileKind, u64> = HashMap::new();
-        for (row, kind) in r.rows.iter().zip(&r.kinds) {
+        let rows = r.rows.iter().zip(&r.kinds);
+        for (row, kind) in rows.filter(|(row, _)| r.in_folder(row)) {
             *sums.entry(*kind).or_default() += row.bytes;
         }
         let of = |kind| {

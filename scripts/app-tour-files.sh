@@ -2,8 +2,9 @@
 # app-tour-files.sh COMMAND FOLDER - a made-up computer for the apps to show: files that are there
 # more than once, an archive, pictures, and an index of them at FOLDER/data/agent.db.
 set -euo pipefail
-command=$1
-at=$2
+command=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+at=$(cd "$2" && pwd)
 mkdir -p "$at/files/Pictures" "$at/files/Pictures/Old phone" "$at/files/Documents" "$at/files/Downloads" "$at/data"
 cd "$at/files"
 python3 - <<'PY'
@@ -30,5 +31,5 @@ python3 - "$at" <<'PY'
 import json, sys, time
 at = sys.argv[1]
 folders = [f"{at}/files/{f}" for f in ("Pictures", "Documents", "Downloads")]
-json.dump({"done": True, "on_open": False, "folders": folders, "last_check": int(time.time())}, open(f"{at}/data/app.json", "w"))
+json.dump({"done": True, "on_open": False, "thorough": True, "folders": folders, "last_check": int(time.time())}, open(f"{at}/data/app.json", "w"))
 PY

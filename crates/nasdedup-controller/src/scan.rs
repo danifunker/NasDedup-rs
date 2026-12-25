@@ -227,10 +227,10 @@ fn scan_missing(req: &ScanRequest, rules: Rules) -> Result<Option<ScanReport>, F
     Ok(scan::end_deleted_root(&mut db, &opts)?)
 }
 
-// This program, started again as its own confined helper.
+// This program, started again as its own confined helper, or the command beside it.
 fn helper() -> Option<Launch> {
     // Without a path to start, starting it fails and archives stay closed: never `None`.
-    Some(Launch::new(std::env::current_exe().unwrap_or_default()))
+    Some(Launch::new(crate::helper::program()))
 }
 
 // A folder beside the database for temporary copies of archives inside archives.

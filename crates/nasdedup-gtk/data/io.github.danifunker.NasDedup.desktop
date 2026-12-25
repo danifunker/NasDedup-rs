@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NasDedup
+Comment=Find files that are more than once on your computers and your NAS
+Exec=nasdedup-app
+Icon=io.github.danifunker.NasDedup
+Categories=Utility;FileTools;GTK;
+Terminal=false
+StartupNotify=true
+Keywords=duplicate;copies;disk;space;clean;NAS;
