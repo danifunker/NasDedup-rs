@@ -23,6 +23,8 @@ mod table;
 mod text;
 #[cfg(all(target_os = "linux", feature = "app"))]
 mod window;
+#[cfg(all(target_os = "linux", feature = "app"))]
+mod wrap;
 
 #[cfg(all(target_os = "linux", feature = "app"))]
 fn main() -> gtk::glib::ExitCode {

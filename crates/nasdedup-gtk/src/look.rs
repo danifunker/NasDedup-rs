@@ -8,7 +8,7 @@ use gtk::{gdk, gio, glib, pango};
 use nasdedup_controller::app::beside::{Look, LookFile, Looked};
 use nasdedup_controller::app::AppAction;
 
-use crate::{dialogs, window};
+use crate::{dialogs, window, wrap};
 
 pub fn show(over: &adw::ApplicationWindow, look: &Look) {
     let dialog = adw::Dialog::builder()
@@ -127,11 +127,7 @@ fn column(
     shown.set_lines(2);
     column.append(&shown);
 
-    let buttons = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .halign(gtk::Align::Start)
-        .column_spacing(8)
-        .build();
+    let buttons = wrap::wrapping(8);
     let add = |label: &str, pressed: Box<dyn Fn()>| {
         let button = gtk::Button::with_label(label);
         button.connect_clicked(move |_| pressed());

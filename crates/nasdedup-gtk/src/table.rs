@@ -144,16 +144,22 @@ impl Table {
                 self.view.append_column(&self.ticks);
             }
             let wide = report.columns.iter().rposition(|c| !c.right);
+            let metrics = self.view.pango_context().metrics(None, None);
+            let average = metrics.approximate_char_width() / pango::SCALE;
+            let width = |characters: u16| i32::from(characters) * average + 18;
             for (i, c) in report.columns.iter().enumerate() {
+                // Every column has a width, or one of long text is as wide as its longest cell.
                 let column = gtk::ColumnViewColumn::builder()
                     .title(c.title)
                     .id(i.to_string())
                     .resizable(true)
+                    .fixed_width(width(c.width))
                     .factory(&self.factory(i, c.right))
                     .build();
-                match wide == Some(i) {
-                    true => column.set_expand(true),
-                    false => column.set_fixed_width(i32::from(c.width) * 8 + 24),
+                // The last of text takes what is left, and on a narrow window the table scrolls.
+                if wide == Some(i) {
+                    column.set_fixed_width(width(c.width).min(160));
+                    column.set_expand(true);
                 }
                 if self.which == Which::Rows {
                     // Only for its title to be pressed: the controller sorts.

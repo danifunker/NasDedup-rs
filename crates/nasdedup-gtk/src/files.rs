@@ -6,7 +6,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use nasdedup_controller::app::{FileKind, FilesView, SIZES};
 
-use crate::window;
+use crate::{window, wrap};
 
 type Shares = Rc<RefCell<Vec<(u64, (u8, u8, u8))>>>;
 
@@ -14,7 +14,7 @@ pub struct Around {
     pub widget: gtk::Box,
     bar: gtk::DrawingArea,
     shares: Shares,
-    kinds: gtk::FlowBox,
+    kinds: gtk::Box,
     boxes: RefCell<Vec<(FileKind, gtk::CheckButton)>>,
     filter: gtk::SearchEntry,
     sizes: gtk::DropDown,
@@ -42,12 +42,7 @@ impl Around {
                 from = to;
             }
         });
-        let kinds = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(FileKind::ALL.len() as u32)
-            .column_spacing(12)
-            .halign(gtk::Align::Start)
-            .build();
+        let kinds = wrap::wrapping(12);
         let filter = gtk::SearchEntry::builder()
             .placeholder_text("Filter by name or folder")
             .width_request(280)
@@ -100,7 +95,7 @@ impl Around {
             now.len() == f.kinds.len() && now.iter().zip(&f.kinds).all(|(b, k)| b.0 == k.kind)
         };
         if !same {
-            self.kinds.remove_all();
+            wrap::clear(&self.kinds);
             let mut boxes = Vec::new();
             for (i, k) in f.kinds.iter().enumerate() {
                 let tick = gtk::CheckButton::new();

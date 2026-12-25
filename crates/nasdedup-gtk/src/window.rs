@@ -25,7 +25,7 @@ use crate::files::Around;
 use crate::screen::Lines;
 use crate::table::{CellText, Table, Which};
 use crate::text::UserLocale;
-use crate::{dialogs, look};
+use crate::{dialogs, look, wrap};
 
 /// The name of the desktop file and of the icon.
 const ID: &str = "io.github.danifunker.NasDedup";
@@ -93,7 +93,7 @@ pub struct State {
     nav: gtk::ListBox,
     page_title: gtk::Label,
     page_about: gtk::Label,
-    commands: gtk::FlowBox,
+    commands: gtk::Box,
     buttons: RefCell<Vec<(Command, gtk::Widget)>>,
     /// The table and what stands in for an empty one, on whichever face it is now.
     report: gtk::Stack,
@@ -224,6 +224,16 @@ pub fn context(which: Which, from: &gtk::Widget, x: f64, y: f64) {
         if s.view().files.is_some() {
             let copy = which == Which::Copies;
             s.act(AppAction::Context { copy });
+        }
+    });
+}
+
+/// A menu that a button asks for opens below it.
+pub fn point_below(button: &gtk::Widget) {
+    with(|s| {
+        let below = graphene::Point::new(0.0, button.height() as f32);
+        if let Some(at) = button.compute_point(&s.window, &below) {
+            s.pointer.set((at.x() as i32, at.y() as i32));
         }
     });
 }
@@ -404,12 +414,7 @@ impl State {
             .build();
         let page_title = text(&["title-2"]);
         let page_about = text(&["dim-label"]);
-        let commands = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .max_children_per_line(30)
-            .column_spacing(4)
-            .halign(gtk::Align::Start)
-            .build();
+        let commands = wrap::wrapping(6);
         let head = column(6);
         margins(&head, 18, 12, 10);
         head.append(&page_title);
@@ -620,7 +625,7 @@ impl State {
             now.len() == wanted.len() && now.iter().zip(wanted).all(|((c, _), w)| *c == w.command)
         };
         if !same {
-            self.commands.remove_all();
+            wrap::clear(&self.commands);
             let mut made = Vec::new();
             for b in wanted {
                 let command = b.command;
@@ -634,7 +639,8 @@ impl State {
                     }
                     None => {
                         let button = gtk::Button::new();
-                        button.connect_clicked(move |_| {
+                        button.connect_clicked(move |b| {
+                            point_below(b.upcast_ref());
                             with(|s| s.act(AppAction::Command(command)));
                         });
                         button.upcast()
@@ -679,7 +685,8 @@ impl State {
                 Some(button) => button,
                 None => {
                     let button = gtk::Button::builder().width_request(100).build();
-                    button.connect_clicked(move |_| {
+                    button.connect_clicked(move |b| {
+                        point_below(b.upcast_ref());
                         with(|s| s.act(AppAction::Press(i)));
                     });
                     self.foot.append(&button);

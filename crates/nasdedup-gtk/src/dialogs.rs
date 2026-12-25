@@ -87,37 +87,37 @@ pub fn open_file(over: &adw::ApplicationWindow, path: &Path) {
 
 /// A menu at that place of the window.
 pub fn menu(over: &adw::ApplicationWindow, labels: &[String], (x, y): (i32, i32)) {
-    let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let popover = gtk::Popover::builder()
-        .child(&lines)
-        .has_arrow(false)
-        .halign(gtk::Align::Start)
-        .pointing_to(&gdk::Rectangle::new(x, y, 1, 1))
-        .css_classes(["menu"])
-        .build();
-    let chosen = Rc::new(Cell::new(None));
+    let model = gio::Menu::new();
     for (i, label) in labels.iter().enumerate() {
-        let text = gtk::Label::builder().label(label).xalign(0.0).build();
-        let button = gtk::Button::builder()
-            .child(&text)
-            .css_classes(["flat"])
-            .build();
-        let (chosen, popover) = (Rc::clone(&chosen), popover.downgrade());
-        button.connect_clicked(move |_| {
-            chosen.set(Some(i));
-            if let Some(p) = popover.upgrade() {
-                p.popdown();
-            }
-        });
-        lines.append(&button);
+        // An underscore would underline the next letter.
+        model.append(
+            Some(&label.replace('_', "__")),
+            Some(&format!("menu.pick({i})")),
+        );
     }
+    let chosen = Rc::new(Cell::new(None));
+    let pick = gio::SimpleAction::new("pick", Some(glib::VariantTy::INT32));
+    let said = Rc::clone(&chosen);
+    pick.connect_activate(move |_, which| {
+        let which = which.and_then(|w| w.get::<i32>());
+        said.set(which.and_then(|w| usize::try_from(w).ok()));
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&pick);
+    let popover = gtk::PopoverMenu::from_model(Some(&model));
+    popover.insert_action_group("menu", Some(&actions));
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
     popover.set_parent(over);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+    popover.set_position(gtk::PositionType::Bottom);
     popover.connect_closed(move |p| {
-        let (p, chosen) = (p.clone(), chosen.get());
-        // Once GTK is done closing it.
+        let p = p.clone();
+        let chosen = Rc::clone(&chosen);
+        // The choice is made after the menu closes, and GTK is done closing it then.
         glib::idle_add_local_once(move || {
             p.unparent();
-            window::act(AppAction::Menu(chosen));
+            window::act(AppAction::Menu(chosen.get()));
         });
     });
     popover.popup();
