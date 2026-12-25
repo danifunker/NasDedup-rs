@@ -39,7 +39,24 @@ press() {
   echo "press $1: $said"
   [ "$said" = pressed ] || fails=$((fails + 1))
 }
-page() { ax "select (first row of outline 1 of scroll area 1 of window 1 whose value of static text 1 of UI element 1 is \"$1\")" || true; }
+# Row $2 of the table with that name, or in the sidebar the one that reads so.
+row() {
+  said=$(ax "repeat with e in (entire contents of window 1)
+      try
+        if value of attribute \"AXIdentifier\" of e is \"$1\" then
+          repeat with r in rows of e
+            if \"$2\" is (index of r as text) or \"$2\" is (value of static text 1 of UI element 1 of r) then
+              set value of attribute \"AXSelected\" of r to true
+              return \"selected\"
+            end if
+          end repeat
+        end if
+      end try
+    end repeat
+    return \"not found\"")
+  echo "row $1 $2: $said"
+  [ "$said" = selected ] || fails=$((fails + 1))
+}
 
 for look in light dark; do
   NASDEDUP_THEME=$look NASDEDUP_DB="$at/data/agent.db" "$app" > "$out/app-$look.log" 2>&1 &
@@ -51,9 +68,13 @@ for look in light dark; do
   press Settings; shot "$look-2-settings"
   press Change; shot "$look-3-folders"
   press Back; press Back
-  press Review; shot "$look-4-review"
+  press Review; row report 2; shot "$look-4-review"
   press Back; press Search; shot "$look-5-search"
   press Back; press Advanced; shot "$look-6-advanced"
+  row pages Duplicates; row report 1; shot "$look-7-duplicates"
+  row pages "Same pictures"; row report 1; shot "$look-8-pictures"
+  press "Compare..."; sleep 3; shot "$look-9-beside"
+  ax 'keystroke "w" using command down'
   ax 'keystroke "q" using command down'
   for i in $(seq 20); do kill -0 $pid 2>/dev/null || break; sleep 0.5; done
   if kill -0 $pid 2>/dev/null; then echo "it did not quit"; fails=$((fails + 1)); kill $pid; fi
@@ -80,6 +101,24 @@ pid=$!
 sleep 4
 shot "new-1-hub"
 press "No, only check this computer"; press Continue; shot "new-2-folders"
+kill $pid
+# Many folders in a small window: the lines scroll, the title and the buttons stay.
+mkdir -p "$at/many"
+python3 - "$at" <<'PY'
+import json, os, sys
+at = sys.argv[1]
+folders = [f"{at}/files/Folder {i}" for i in range(1, 41)]
+for f in folders: os.makedirs(f)
+json.dump({"done": True, "on_open": False, "folders": folders}, open(f"{at}/many/app.json", "w"))
+PY
+NASDEDUP_DB="$at/many/agent.db" "$app" > "$out/app-many.log" 2>&1 &
+pid=$!
+sleep 4
+ax 'set size of window 1 to {860, 570}'
+press Settings; press Change; shot "many-1-top"
+ax 'set value of scroll bar 1 of scroll area 1 of window 1 to 1'
+shot "many-2-end"
+press Back; press Advanced; shot "many-3-advanced"
 kill $pid
 cat "$out"/app-*.log
 echo "$fails steps failed"

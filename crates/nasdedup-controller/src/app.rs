@@ -760,9 +760,13 @@ impl AppController {
             );
         }
         if let Some(p) = self.scan.progress() {
+            // It has no name before the first one is done.
+            let folder = match p.folder.is_empty() {
+                true => String::new(),
+                false => format!(" {}", native(&p.folder)),
+            };
             return format!(
-                "Scanning {} - {}, {} read",
-                native(&p.folder),
+                "Scanning{folder} - {}, {} read",
                 counted(p.counts.files + p.counts.rollup_files, "file"),
                 format_size(p.counts.hashed_bytes)
             );
@@ -2534,6 +2538,13 @@ mod tests {
             assert_eq!(count(&fx), 1);
         }
         // Every copy of the file, and what can be done with it.
+        fx.app.apply(AppAction::Select(Some(0)));
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.app.view().files.unwrap().copies.rows.len(), 2);
+        // A file that is filtered away takes its copies with it.
+        fx.app.apply(AppAction::Kind(0));
+        assert!(fx.app.view().files.unwrap().copies.rows.is_empty());
+        fx.app.apply(AppAction::Kind(0));
         fx.app.apply(AppAction::Select(Some(0)));
         assert!(fx.settle().is_empty());
         assert_eq!(fx.app.view().files.unwrap().copies.rows.len(), 2);

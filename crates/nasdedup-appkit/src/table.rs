@@ -312,7 +312,7 @@ impl Table {
     }
 
     pub fn set_columns(&self, mtm: MainThreadMarker, report: &Report) {
-        for old in self.view.tableColumns().iter() {
+        for old in self.columns() {
             self.view.removeTableColumn(&old);
         }
         for (i, c) in report.columns.iter().enumerate() {
@@ -325,6 +325,11 @@ impl Table {
             }
             self.view.addTableColumn(&column);
         }
+    }
+
+    /// A list of our own: the table's changes under whoever walks it.
+    fn columns(&self) -> Vec<Retained<NSTableColumn>> {
+        self.view.tableColumns().to_vec()
     }
 
     /// Have boxes to tick before the first column, or none.
@@ -346,7 +351,7 @@ impl Table {
     }
 
     pub fn set_sort(&self, sort: Option<Sort>) {
-        for column in self.view.tableColumns().iter() {
+        for column in self.columns() {
             let at = column.identifier().to_string().parse::<usize>().ok();
             let sorted = sort.filter(|s| Some(s.column) == at);
             let image = sorted.and_then(|s| {
@@ -395,7 +400,7 @@ impl Table {
         let gap = self.view.intercellSpacing().width;
         let mut others = 24.0;
         let mut last = None;
-        for column in self.view.tableColumns().iter() {
+        for column in self.columns() {
             others += gap;
             match column.identifier().to_string() == name {
                 true => last = Some(column),
