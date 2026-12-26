@@ -5,14 +5,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nasdedup_core::cleanup::{self, CleanupItem, CleanupList, Place};
+use nasdedup_core::views::{self, LeaveOut};
 use nasdedup_core::{junk, whereabouts, Db};
 
+use crate::found::{Found, Which};
 use crate::job::{Job, Notify};
 use crate::script::{self, Plan, Step};
 use crate::share;
 use crate::{
-    local_time, Controller, Failure, FileCopy, FileRow, Group, JunkRow, Kept, Pick, Reason,
-    VolumeStatus,
+    local_time, Controller, Failure, FileCopy, Group, JunkRow, Kept, Pick, Reason, VolumeStatus,
 };
 
 /// Files listed of one group. More would take more memory than a list is worth.
@@ -58,6 +59,13 @@ impl Wanted {
 
 pub enum FilesAction {
     List(Group),
+    /// In a group, let the copies in the first folder stay rather than those in the other.
+    Prefer(Group, Place, Option<Place>),
+    /// Take such a choice back.
+    Forget(Group, Place),
+    /// Every list of what is left out, once this one was stored.
+    LeaveOuts(Option<LeaveOut>),
+    RemoveLeaveOut(i64),
     /// Every place of a file.
     Copies(i64),
     Kept,
@@ -94,7 +102,9 @@ pub enum FilesAction {
 
 #[derive(Debug)]
 pub enum FilesEffect {
-    Listed(Group, Vec<FileRow>),
+    Listed(Group, Box<Found>),
+    /// The lists of what is left out, and the one just stored.
+    LeaveOuts(Vec<LeaveOut>, Option<i64>),
     Copies(i64, Vec<FileCopy>),
     Kept(Vec<Kept>),
     /// What is wanted twice has changed, and with it the groups.
@@ -182,6 +192,12 @@ impl Controller for FilesController {
     }
 }
 
+/// What the choices about a group of this computer are stored under.
+fn view(group: Group) -> String {
+    let machine = None;
+    Which { machine, group }.view()
+}
+
 /// This computer's index and, if it has one, its copy of the hub's.
 fn indexes<'a>(own: &'a Db, shared: &'a Option<Db>) -> Vec<&'a Db> {
     std::iter::once(own).chain(shared).collect()
@@ -206,10 +222,31 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
         let all = cleanup::lists_among(db, &indexes(db, &shared))?;
         Ok(FilesEffect::Lists(all))
     };
+    let listed = |db: &Db, group| {
+        let files = whereabouts::files(db, group, MOST)?;
+        let keeps = views::keeps(db, &view(group))?;
+        Ok(FilesEffect::Listed(
+            group,
+            Box::new(Found::of(files, keeps)),
+        ))
+    };
     match action {
-        FilesAction::List(group) => {
-            let files = whereabouts::files(&db, group, MOST)?;
-            Ok(FilesEffect::Listed(group, files))
+        FilesAction::List(group) => listed(&db, group),
+        FilesAction::Prefer(group, folder, over) => {
+            views::keep(&mut db, &view(group), &folder, over.as_ref())?;
+            listed(&db, group)
+        }
+        FilesAction::Forget(group, folder) => {
+            views::forget(&db, &view(group), &folder)?;
+            listed(&db, group)
+        }
+        FilesAction::LeaveOuts(list) => {
+            let stored = list.map(|l| views::save(&db, &l)).transpose()?;
+            Ok(FilesEffect::LeaveOuts(views::leave_outs(&db)?, stored))
+        }
+        FilesAction::RemoveLeaveOut(id) => {
+            views::remove(&db, id)?;
+            Ok(FilesEffect::LeaveOuts(views::leave_outs(&db)?, None))
         }
         FilesAction::Copies(id) => Ok(FilesEffect::Copies(id, whereabouts::copies(&db, id)?)),
         FilesAction::Kept => Ok(FilesEffect::Kept(whereabouts::kept(&db)?)),

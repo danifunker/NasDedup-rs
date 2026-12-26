@@ -37,6 +37,11 @@ pub fn snapshot(db: &Db, to: &Path) -> Result<()> {
         let copy = rusqlite::backup::Backup::new(&db.conn, &mut into)?;
         copy.run_to_completion(4096, std::time::Duration::ZERO, None)?;
     }
+    // Made anew each time and of use to the hub alone. Zeroes are the same in every copy.
+    into.execute_batch(
+        "PRAGMA secure_delete = ON; DELETE FROM findings;
+         DELETE FROM meta WHERE key = 'whereabouts_paired';",
+    )?;
     // All of it in the one file.
     into.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
     Ok(())

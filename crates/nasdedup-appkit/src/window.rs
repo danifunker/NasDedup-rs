@@ -406,7 +406,7 @@ impl State {
             window
         };
         window.setTitle(&ns("NasDedup"));
-        window.setContentMinSize(NSSize::new(860.0, 540.0));
+        window.setContentMinSize(NSSize::new(960.0, 540.0));
         let root = ui::flipped(mtm);
         window.setContentView(Some(&root));
 

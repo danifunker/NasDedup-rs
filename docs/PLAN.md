@@ -237,6 +237,7 @@ The handler registry, the `IndexCtx` implementation, and the archive formats.
 - [x] **Search, and what is on one disk only** (same day). *(`sync::a_search_finds_every_copy_and_the_report_names_what_is_on_one_disk_only`)*
 - [x] **All computers in the app** (same day): the hub's index is copied to each computer in blocks, as soon as it changes. *(`share::only_what_changed_travels_and_the_copy_is_the_same`, `hub/tests/computers.rs`)*
 - [x] **Files the disk damaged are found and reported** (same day), by reading a share of them again every night. *(`core/tests/recheck.rs`, `service::a_round_finds_a_damaged_file_and_says_so`)*
+- [x] **Extra copies as folders, files or types** (asked for on 2026-12-26), on the hub's pages and in the apps: pairs of folders with a hint which side looks organized, a choice for each view which folder's copies stay, filters, and named lists of what is left out. What is on one disk only is no longer on the hub's first page. *(`controller/src/found.rs`, `core/src/views.rs`, `hub/src/web/review.rs`; `folders_that_mirror_each_other_are_one_pair`, `the_side_with_folders_looks_organized_and_either_can_stay`, `one_copy_stays_whichever_is_chosen`, `patterns_leave_out_names_endings_and_folders`, `hub/tests/web.rs`)*
 - [ ] Every milestone 6 report browsable; CSV and JSON export.
 - [ ] Scan status per agent, with every unreadable path listed.
 

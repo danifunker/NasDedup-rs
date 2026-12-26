@@ -46,6 +46,7 @@ mod store;
 pub mod sync;
 mod tree;
 pub mod videos;
+pub mod views;
 pub mod volumes;
 pub mod whereabouts;
 

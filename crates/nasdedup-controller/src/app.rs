@@ -29,6 +29,7 @@ use nasdedup_core::platform;
 
 use crate::compare::{CompareAction, CompareController, CompareEffect};
 use crate::files::{FilesAction, FilesController};
+pub use crate::found::Level;
 use crate::link::{LinkAction, LinkController, LinkEffect};
 use crate::paths;
 use crate::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
@@ -327,7 +328,7 @@ pub struct Button {
 pub enum Listing {
     Page(Page),
     /// Its rows are asked for one by one.
-    Review(Group),
+    Review(Group, Level),
     /// What is on a cleanup list.
     Cleanup,
     /// What a search found.
@@ -619,7 +620,7 @@ impl AppController {
                 "Nothing is on this list. Pick files where they are listed."
             } else if self.listing() == Listing::Search {
                 "What is found will be here."
-            } else if matches!(self.listing(), Listing::Review(_)) {
+            } else if matches!(self.listing(), Listing::Review(..)) {
                 "No file passes the filters."
             } else if self.viewer && self.page == Page::Volumes {
                 Page::Usage.when_empty()
@@ -786,7 +787,7 @@ impl AppController {
         if self.loading > 0 {
             return "Reading the index...".into();
         }
-        if matches!(self.listing(), Listing::Review(_)) {
+        if matches!(self.listing(), Listing::Review(..)) {
             return self.review_status();
         }
         if !self.home.advanced {
@@ -1028,7 +1029,7 @@ impl AppController {
             Page::Problems => self.problems_table(),
         };
         let mut table = match self.listing() {
-            Listing::Review(group) => self.files_columns(group),
+            Listing::Review(group, level) => self.files_columns(group, level),
             Listing::Cleanup => self.cleanup_table(&self.review.items),
             Listing::Search => self.search_table(self.found.as_ref().unwrap_or(&Found::default())),
             Listing::Page(_) => of_page(),
@@ -1957,7 +1958,9 @@ impl Controller for AppController {
             AppAction::Typed(text) => {
                 match self.home.step {
                     Step::List => self.list_name(text),
-                    Step::Prefix(_) => self.review.prefix = text,
+                    Step::Prefix(_) | Step::Outs(_) | Step::OutsName(_) => {
+                        self.review.prefix = text
+                    }
                     Step::Search => self.wanted = text,
                     _ => self.typed(text),
                 }
@@ -1979,7 +1982,7 @@ impl Controller for AppController {
                 let bound = KEYS.iter().find(|(k, c)| *k == key && here(c));
                 return bound.map_or(Vec::new(), |(_, command)| self.command(*command));
             }
-            AppAction::Select(row) if matches!(self.listing(), Listing::Review(_)) => {
+            AppAction::Select(row) if matches!(self.listing(), Listing::Review(..)) => {
                 self.select_file(row);
             }
             AppAction::Select(row) => {
@@ -2007,13 +2010,13 @@ impl Controller for AppController {
                 };
                 self.sorts
                     .insert(self.listing(), Sort { column, descending });
-                if matches!(self.listing(), Listing::Review(_)) {
+                if matches!(self.listing(), Listing::Review(..)) {
                     self.sift();
                 }
             }
             AppAction::Activate => {
-                if matches!(self.listing(), Listing::Review(_)) {
-                    return self.reveal(false);
+                if matches!(self.listing(), Listing::Review(..)) {
+                    return self.open_row();
                 }
                 return match self.page {
                     Page::Scans => self.command(Command::ShowProblems),
@@ -2592,7 +2595,7 @@ mod tests {
         assert!(fx.settle().is_empty());
         let view = fx.app.view();
         assert!(view.screen.unwrap().table);
-        assert_eq!(view.listing, Listing::Review(Group::Twice));
+        assert_eq!(view.listing, Listing::Review(Group::Twice, Level::Files));
         let files = view.files.unwrap();
         assert_eq!((files.count, files.kinds.len()), (1, 1));
         let row = fx.app.file_row(0).unwrap();
@@ -2617,6 +2620,64 @@ mod tests {
             fx.app.apply(undo);
             assert_eq!(count(&fx), 1);
         }
+        // The same files as folders and by type, each with the way back to them.
+        fx.press("Folders");
+        let view = fx.app.view();
+        assert_eq!(view.listing, Listing::Review(Group::Twice, Level::Folders));
+        assert_eq!(view.files.unwrap().count, 1);
+        let row = fx.app.file_row(0).unwrap();
+        assert_eq!(row.cells.len(), view.table.columns.len());
+        fx.app.apply(AppAction::Select(Some(0)));
+        assert_eq!(fx.app.view().files.unwrap().copies.rows.len(), 2);
+        fx.app.apply(AppAction::Pick(0));
+        assert!(fx.settle().is_empty() && fx.app.file_row(0).unwrap().picked);
+        fx.app.apply(AppAction::Pick(0));
+        assert!(fx.settle().is_empty() && !fx.app.file_row(0).unwrap().picked);
+        fx.app.apply(AppAction::Select(Some(0)));
+        fx.app.apply(AppAction::Activate);
+        assert!(fx.screen().about.starts_with("Only what is in both"));
+        assert_eq!(count(&fx), 1);
+        fx.press("All folders");
+        fx.press("File types");
+        let view = fx.app.view();
+        assert_eq!(view.listing, Listing::Review(Group::Twice, Level::Types));
+        let row = fx.app.file_row(0).unwrap();
+        assert_eq!(row.cells.len(), view.table.columns.len());
+        fx.press("Files");
+
+        // A list of what is left out: made, filled, used, and not used any more.
+        let choose = |fx: &mut Fixture, button: &str, wanted: &str| {
+            let menu = fx.press(button);
+            let AppEffect::Menu(labels) = &menu[0] else {
+                panic!("{menu:?}");
+            };
+            let at = labels.iter().position(|l| l.starts_with(wanted));
+            assert!(at.is_some(), "{wanted} in {labels:?}");
+            fx.app.apply(AppAction::Menu(at));
+            assert!(fx.settle().is_empty());
+        };
+        choose(&mut fx, "Leave out...", "New list...");
+        fx.app.apply(AppAction::Typed("Texts".into()));
+        fx.press("Save");
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.screen().title, "What \"Texts\" leaves out");
+        fx.app.apply(AppAction::Typed("*.txt".into()));
+        fx.press("Add");
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.screen().lines[1].title, "*.txt");
+        fx.press("Back");
+        assert_eq!(count(&fx), 0);
+        assert!(fx.screen().about.starts_with("Without \"Texts\"."));
+        choose(&mut fx, "Leave out...", "Show everything");
+        assert_eq!(count(&fx), 1);
+        choose(&mut fx, "Leave out...", "Leave out \"Texts\"");
+        choose(&mut fx, "Leave out...", "Edit \"Texts\"");
+        fx.press("Remove");
+        assert!(fx.settle().is_empty());
+        fx.press("Delete list");
+        assert!(fx.settle().is_empty());
+        assert_eq!(count(&fx), 1);
+
         // Every copy of the file, and what can be done with it.
         fx.app.apply(AppAction::Select(Some(0)));
         assert!(fx.settle().is_empty());
@@ -2721,6 +2782,52 @@ mod tests {
         assert!(settings.lines[1].detail.ends_with("tree"), "{settings:?}");
         fx.press("Read files in full, to be certain they are the same");
         assert!(fx.screen().lines[5].control == Control::Tick(true));
+    }
+
+    // One chooses which of two folders keeps its files, for this list alone, and can take it back.
+    #[test]
+    fn the_folder_that_is_kept_can_be_chosen_and_the_choice_undone() {
+        let mut fx = Fixture::new();
+        let tree = fx.tmp.path().join("tree");
+        for (at, n) in [("phone", 0), ("phone", 1), ("sorted/a", 0), ("sorted/b", 1)] {
+            let folder = tree.join(at);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{n}.jpg")), vec![n + 1; 9000]).unwrap();
+        }
+        fx.app.press(Act::Home);
+        fx.press("No, only check this computer");
+        fx.press("Continue");
+        fx.app.home.offers.clear();
+        fx.press("Add a folder...");
+        fx.app.apply(AppAction::FolderPicked(Some(tree)));
+        fx.press("Start");
+        assert!(fx.settle().is_empty());
+        fx.press("Review");
+        assert!(fx.settle().is_empty());
+        fx.app.apply(AppAction::Filter("*.jpg".into()));
+        let goes = |fx: &Fixture| {
+            let row = |i| fx.app.file_row(i).unwrap().cells[1].clone();
+            let Cell::Text(folder) = row(0) else { panic!() };
+            folder
+        };
+        let before = goes(&fx);
+        let choose = |fx: &mut Fixture, wanted: &str| {
+            fx.app.apply(AppAction::Select(Some(0)));
+            assert!(fx.settle().is_empty());
+            let AppEffect::Menu(labels) = &fx.press("Which stays...")[0] else {
+                panic!()
+            };
+            let at = labels.iter().position(|l| l.starts_with(wanted));
+            // The one whose files are listed now, so that the others go.
+            assert!(at.is_some(), "{wanted} in {labels:?}");
+            fx.app.apply(AppAction::Menu(at));
+            assert!(fx.settle().is_empty());
+        };
+        choose(&mut fx, "Keep the copies in ");
+        assert_ne!(goes(&fx), before);
+        assert_eq!(fx.app.view().files.unwrap().count, 2);
+        choose(&mut fx, "No longer prefer ");
+        assert_eq!(goes(&fx), before);
     }
 
     #[test]

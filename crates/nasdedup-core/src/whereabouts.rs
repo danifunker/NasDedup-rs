@@ -13,13 +13,14 @@
 //!   may share blocks or be held by a snapshot. `duplicates` has the careful ones.
 //!
 //! Files are listed by folder, and by where the first other copy is. Memory grows with the number of
-//! folders and not of files. Worked out after a scan and kept in `results`; on a computer that
-//! is no hub also file by file, in `findings`.
+//! folders and not of files. Worked out after a scan and kept in `results`, and file by
+//! file in `findings`, with the copy that stays when a file goes.
 //!
 //! What the user wants in both places (`keep_both`) is in no group: it is meant to be there.
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -33,6 +34,8 @@ const NAMED: usize = 300;
 const NAME: &str = "whereabouts";
 /// Set when `findings` is filled.
 const LISTED: &str = "whereabouts_listed";
+/// Set when `findings` says which copy stays; of a hub's index too.
+const PAIRED: &str = "whereabouts_paired";
 const OUTDATED: &str = "whereabouts_outdated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -248,14 +251,14 @@ struct Work<'a> {
     /// Copies the hub told of. `None` when there are none, or this is the hub's index.
     others: Option<rusqlite::CachedStatement<'a>>,
     kept: Vec<Kept>,
-    /// Where the finding for each file goes, unless this is the hub's index.
-    findings: Option<rusqlite::CachedStatement<'a>>,
+    findings: rusqlite::CachedStatement<'a>,
     /// The number of the group of same files.
     same: i64,
 }
 
 /// A copy on another machine: whether that is the hub, and whether both were read in full.
 struct There {
+    copy_id: i64,
     hub: bool,
     sure: bool,
 }
@@ -344,8 +347,9 @@ fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Overview> {
     let made = work.finish(own);
     drop(rows);
     drop(stmt);
+    let done = "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT DO NOTHING";
+    conn.execute(done, params![PAIRED])?;
     if hub.is_none() {
-        let done = "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT DO NOTHING";
         conn.execute(done, params![LISTED])?;
     }
     tx.commit()?;
@@ -384,18 +388,17 @@ impl<'a> Work<'a> {
                 .query_row("SELECT EXISTS (SELECT 1 FROM other_copies)", [], |r| {
                     r.get(0)
                 })?;
-        let others = "SELECT hash, on_hub FROM other_copies WHERE hash = ?1
-                      UNION ALL SELECT hash, on_hub FROM other_copies WHERE sample = ?2";
-        let finding = "INSERT INTO findings (entry_id, part, same, alike) VALUES (?1, ?2, ?3, ?4)";
+        let others = "SELECT hash, on_hub, copy_id FROM other_copies WHERE hash = ?1
+                      UNION SELECT hash, on_hub, copy_id FROM other_copies WHERE sample = ?2
+                      ORDER BY 3";
+        let finding = "INSERT INTO findings (entry_id, part, same, alike, stays, there)
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
         Ok(Work {
             others: match told && hub.is_none() {
                 true => Some(db.conn.prepare_cached(others)?),
                 false => None,
             },
-            findings: match hub {
-                None => Some(db.conn.prepare_cached(finding)?),
-                Some(_) => None,
-            },
+            findings: db.conn.prepare_cached(finding)?,
             kept: kept(db)?,
             same: 0,
             not_known: vec![Tally::default(); machines.len()],
@@ -454,6 +457,7 @@ impl<'a> Work<'a> {
             }
             out.push(There {
                 hub: r.get(1)?,
+                copy_id: r.get(2)?,
                 sure: theirs.is_some(),
             });
         }
@@ -471,10 +475,17 @@ impl<'a> Work<'a> {
         self.kept.iter().any(|k| k.has(volume, &path))
     }
 
-    fn finding(&mut self, c: &Copy, part: i64, alike: bool) -> Result<()> {
-        if let Some(insert) = &mut self.findings {
-            insert.execute(params![c.entry_id, part, self.same, alike])?;
-        }
+    /// `stays` is a copy of this index, `there` one the hub told of.
+    fn finding(
+        &mut self,
+        c: &Copy,
+        part: i64,
+        alike: bool,
+        stays: Option<i64>,
+        there: Option<i64>,
+    ) -> Result<()> {
+        let row = params![c.entry_id, part, self.same, alike, stays, there];
+        self.findings.execute(row)?;
         Ok(())
     }
 
@@ -501,12 +512,14 @@ impl<'a> Work<'a> {
             found(true).or_else(|| found(false))
         };
         // With what is known of the other one, when that is not in this index.
-        type Said = (usize, Group, usize, Option<usize>, Option<bool>);
+        type Said = (usize, Group, usize, Option<usize>, Option<(bool, i64)>);
         let mut said: Vec<Said> = Vec::new();
         let mut stay: Vec<usize> = Vec::new();
         let known_there = |of: &Copy, hub: bool| {
             let all = there.iter().filter(|t| t.hub == hub);
-            all.map(|t| t.sure && of.hashed).max()
+            // Of those that are certain, or else of all, the first.
+            all.map(|t| (t.sure && of.hashed, t.copy_id))
+                .max_by_key(|(sure, id)| (*sure, Reverse(*id)))
         };
         let mut owners: Vec<usize> = Vec::new();
         for (at, c) in copies.iter().enumerate() {
@@ -553,22 +566,24 @@ impl<'a> Work<'a> {
             self.between.add(copies[0].allocated, sure);
         }
         for at in stay {
-            self.finding(&copies[at], STAYS, false)?;
+            self.finding(&copies[at], STAYS, false, None, None)?;
         }
         for (machine, group, at, other, told) in said {
             let c = &copies[at];
             if group != Group::Only && self.is_kept(c) {
-                self.finding(c, KEPT, false)?;
+                self.finding(c, KEPT, false, None, None)?;
                 continue;
             }
             if group == Group::Only && !self.is_alone(c)? {
                 self.not_known[machine].add(c.allocated, true);
-                self.finding(c, NOT_KNOWN, false)?;
+                self.finding(c, NOT_KNOWN, false, None, None)?;
                 continue;
             }
             let other = other.map(|i| &copies[i]);
-            let sure = told.unwrap_or(other.is_none_or(|o| o.hashed && c.hashed));
-            self.finding(c, group as i64, !sure)?;
+            let sure = told.map(|(sure, _)| sure);
+            let sure = sure.unwrap_or(other.is_none_or(|o| o.hashed && c.hashed));
+            let (stays, there) = (other.map(|o| o.entry_id), told.map(|(_, id)| id));
+            self.finding(c, group as i64, !sure, stays, there)?;
             let key = (machine, group, c.folder, other.map(|o| o.folder));
             let row = self.rows.entry(key).or_default();
             row.one =
@@ -739,17 +754,32 @@ pub fn set_kept(db: &Db, which: &[Kept], on: bool) -> Result<()> {
     outdated(&db.conn)
 }
 
+/// The copy that stays when a file goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Staying {
+    /// `None` for one that only the hub knows.
+    pub entry_id: Option<i64>,
+    /// Its folder.
+    pub folder: Arc<Also>,
+    pub name: String,
+    pub bytes: u64,
+}
+
 /// One file of a group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
     pub entry_id: i64,
-    pub volume_id: String,
+    pub volume_id: Arc<str>,
     /// Its folder, and its name.
-    pub folder: std::sync::Arc<str>,
+    pub folder: Arc<str>,
     pub name: String,
     pub bytes: u64,
     /// Its copies have the same size and samples, and were not all read in full.
     pub alike: bool,
+    /// Files with the same number are the same.
+    pub same: i64,
+    /// `None` when there is no other, or it is gone since.
+    pub stays: Option<Staying>,
 }
 
 impl FileRow {
@@ -758,42 +788,118 @@ impl FileRow {
     }
 }
 
+/// Whether [`files_of`] has something to say: not after an update that came with other lists.
+pub fn is_listed(db: &Db) -> Result<bool> {
+    Ok(db.meta(PAIRED)?.is_some())
+}
+
 /// The files of a group on this computer, largest first, at most `limit`. Not for a hub's index.
 pub fn files(db: &Db, group: Group, limit: usize) -> Result<Vec<FileRow>> {
-    if db.meta(LISTED)?.is_none() || db.meta(OUTDATED)?.is_some() {
+    let missing = |name| Ok::<_, anyhow::Error>(db.meta(name)?.is_none());
+    if missing(LISTED)? || missing(PAIRED)? || db.meta(OUTDATED)?.is_some() {
         refresh(db, true, &|| false)?;
     }
+    Ok(files_of(db, None, group, limit)?.unwrap_or_default())
+}
+
+/// The same for one computer of an index, or for all but the hub, only reading what is kept. `None`
+/// while it was not worked out yet.
+pub fn files_of(
+    db: &Db,
+    machine: Option<&str>,
+    group: Group,
+    limit: usize,
+) -> Result<Option<Vec<FileRow>>> {
+    if !is_listed(db)? {
+        return Ok(None);
+    }
+    let hub = db.meta(crate::sync::OWN)?;
+    let own = match &hub {
+        Some(id) => Some(id.clone()),
+        None => db.meta("machine_id")?,
+    };
     let mut stmt = db.conn.prepare(
-        "SELECT e.entry_id, e.volume_id, d.path, e.name, COALESCE(e.allocated_size, e.size), f.alike
+        "SELECT e.entry_id, e.volume_id, d.path, e.name, COALESCE(e.allocated_size, e.size),
+                f.alike, f.same, o.entry_id, o.volume_id, od.path, o.name,
+                COALESCE(o.allocated_size, o.size), c.computer, c.volume_id, c.mount_point,
+                c.filesystem, c.path, c.size
          FROM findings f JOIN entries e ON e.entry_id = f.entry_id
          JOIN dirs d ON d.dir_id = e.dir_id
-         WHERE f.part = ?1 AND e.deleted_in_scan IS NULL
+         LEFT JOIN entries o ON o.entry_id = f.stays AND o.deleted_in_scan IS NULL
+         LEFT JOIN dirs od ON od.dir_id = o.dir_id
+         LEFT JOIN other_copies c ON c.copy_id = f.there
+         WHERE f.part = ?1 AND e.deleted_in_scan IS NULL AND e.volume_id IN (
+             SELECT volume_id FROM volumes
+             WHERE COALESCE(last_machine_id, ?4) = COALESCE(?3, last_machine_id, ?4)
+               AND (?3 IS NOT NULL OR ?5 IS NULL OR COALESCE(last_machine_id, ?4) <> ?5))
          ORDER BY 5 DESC, e.volume_id, d.path, e.name LIMIT ?2",
     )?;
-    let mut rows = stmt.query(params![group as i64, limit as i64])?;
+    let mut rows = stmt.query(params![group as i64, limit as i64, machine, own, hub])?;
     // Most files are in a folder with others; its path is kept once.
-    let mut folders: HashMap<String, std::sync::Arc<str>> = HashMap::new();
+    let mut texts: HashMap<String, Arc<str>> = HashMap::new();
+    let mut text = |t: &str| match texts.get(t) {
+        Some(known) => known.clone(),
+        None => {
+            let new: Arc<str> = t.into();
+            texts.insert(t.to_string(), new.clone());
+            new
+        }
+    };
+    let mut folders: HashMap<(String, Option<String>, String), Arc<Also>> = HashMap::new();
+    let mut folder = |also: Also| {
+        let key = (
+            also.volume_id.clone(),
+            also.computer.clone(),
+            also.path.clone(),
+        );
+        let new = || Arc::new(also);
+        folders.entry(key).or_insert_with(new).clone()
+    };
+    let size = |n: i64| n.max(0) as u64;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
-        let folder = r.get_ref(2)?.as_str()?;
-        let folder = match folders.get(folder) {
-            Some(known) => known.clone(),
-            None => {
-                let new: std::sync::Arc<str> = folder.into();
-                folders.insert(folder.to_string(), new.clone());
-                new
-            }
+        let stays = if let Some(entry_id) = r.get::<_, Option<i64>>(7)? {
+            Some(Staying {
+                entry_id: Some(entry_id),
+                folder: folder(Also {
+                    computer: None,
+                    volume_id: r.get(8)?,
+                    mount_point: None,
+                    filesystem: None,
+                    path: r.get(9)?,
+                }),
+                name: r.get(10)?,
+                bytes: size(r.get(11)?),
+            })
+        } else if let Some(path) = r.get::<_, Option<String>>(16)? {
+            let (above, name) = path.rsplit_once('/').unwrap_or(("", &path));
+            Some(Staying {
+                entry_id: None,
+                folder: folder(Also {
+                    computer: r.get(12)?,
+                    volume_id: r.get(13)?,
+                    mount_point: r.get(14)?,
+                    filesystem: r.get(15)?,
+                    path: above.to_string(),
+                }),
+                name: name.to_string(),
+                bytes: size(r.get(17)?),
+            })
+        } else {
+            None
         };
         out.push(FileRow {
             entry_id: r.get(0)?,
-            volume_id: r.get(1)?,
-            folder,
+            volume_id: text(r.get_ref(1)?.as_str()?),
+            folder: text(r.get_ref(2)?.as_str()?),
             name: r.get(3)?,
-            bytes: r.get::<_, i64>(4)?.max(0) as u64,
+            bytes: size(r.get(4)?),
             alike: r.get(5)?,
+            same: r.get(6)?,
+            stays,
         });
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// One place of a file, on this computer or another.

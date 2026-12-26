@@ -194,7 +194,7 @@ pub fn query_values(query: &str, name: &str) -> Vec<String> {
 }
 
 /// A group's name in an address.
-fn group_name(group: Group) -> &'static str {
+pub fn group_name(group: Group) -> &'static str {
     match group {
         Group::OnHub => "on-hub",
         Group::Twice => "twice",
@@ -667,7 +667,7 @@ pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
             Some(Act::Review(of, group)) => {
                 format!("/review?of={}&amp;group={}", encode(of), group_name(*group))
             }
-            Some(Act::Between) => "/between".into(),
+            Some(Act::Between) => "/review?group=elsewhere".into(),
             Some(Act::See(page)) => format!("/{}", name(*page)),
             Some(Act::Computers) if f.agents => "/computers".into(),
             _ => String::new(),
@@ -692,21 +692,6 @@ pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
          becomes a script that you run yourself.</p>",
     );
     framed(f, "", "Overview", &out)
-}
-
-/// The files behind a line of the first page.
-pub fn review(f: &Frame<'_>, title: &str, about: &str, table: &Table) -> String {
-    let mut out = format!(
-        "<p><a href=\"/\">Back</a></p><p class=\"soft\">{} The largest are listed first.</p>",
-        escape(about)
-    );
-    if table.rows.is_empty() {
-        out.push_str("<p>There is nothing here any more.</p>");
-        return framed(f, "review", title, &out);
-    }
-    out.push_str(&path_choice(f));
-    out.push_str(&plain_table(table));
-    framed(f, "review", title, &out)
 }
 
 /// A table one only reads.

@@ -317,6 +317,37 @@ impl Store {
         false
     }
 
+    /// Bring together what is left from before, and list the files the pages show, which an index
+    /// lacks after an update. On a thread of its own, since that can take minutes and the pages
+    /// should be there meanwhile. A scan lists them at its end as well.
+    pub fn catch_up(&self) {
+        let (own, store) = (self.own.clone(), self.clone());
+        let list = move || -> Result<()> {
+            // Without a scan there is nothing to list.
+            while own.exists() && Db::open(&own)?.meta("machine_id")?.is_some() {
+                if whereabouts::is_listed(&Db::open(&own)?)? {
+                    break;
+                }
+                match WorkLock::take(&own)? {
+                    Some(_alone) => whereabouts::refresh(&Db::open(&own)?, true, &|| false)?,
+                    None => std::thread::sleep(Duration::from_secs(5)),
+                }
+            }
+            Ok(())
+        };
+        let list = move || {
+            if let Err(e) = store.combine() {
+                log::warn!("the indexes could not be brought together: {e:#}");
+            }
+            if let Err(e) = list() {
+                log::warn!("the files that are there more than once were not listed: {e:#}");
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().spawn(list) {
+            log::warn!("no thread to list files on: {e}");
+        }
+    }
+
     fn left_to_sample(&self) -> Result<bool> {
         let asked = !self
             .asked
@@ -401,6 +432,23 @@ mod tests {
             &PC[1..],
         ] {
             assert!(!store.is_id(bad), "{bad}");
+        }
+    }
+
+    // After an update nobody has to wait for the next check to see the files again.
+    #[test]
+    fn the_lists_of_files_are_made_when_the_hub_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let own = tmp.path().join("own.db");
+        let store = Store::new(own.clone(), tmp.path().join("all.db"));
+        let db = Db::open(&own).unwrap();
+        db.machine_id("test").unwrap();
+        assert!(!whereabouts::is_listed(&db).unwrap());
+        store.catch_up();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !whereabouts::is_listed(&db).unwrap() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

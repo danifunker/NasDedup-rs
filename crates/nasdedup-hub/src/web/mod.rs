@@ -20,16 +20,20 @@ use std::time::{Duration, Instant};
 use nasdedup_controller::app::finding::HITS;
 use nasdedup_controller::app::{AppController, AppEffect, Page};
 use nasdedup_controller::control::{Control, Overnight};
+use nasdedup_controller::found::{Choices, Ready, Shelf};
 use nasdedup_controller::lists::Lists;
 use nasdedup_controller::service::TimeOfDay;
 use nasdedup_controller::table::Sort;
-use nasdedup_controller::{Controller, Failure, FailureKind, NoNotify, PathNaming, PathStyle};
+use nasdedup_controller::{
+    Controller, Failure, FailureKind, LeaveOut, NoNotify, PathNaming, PathStyle,
+};
 
 pub mod accounts;
 mod clean;
 pub mod http;
 mod media;
 mod page;
+mod review;
 
 use crate::agents::Hub;
 use accounts::{Accounts, Sessions, SignIn};
@@ -113,6 +117,7 @@ impl Console {
 pub struct Web {
     options: Options,
     console: Mutex<Console>,
+    shelf: Shelf,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -166,6 +171,7 @@ impl Web {
                 trouble: None,
                 rounds: 0,
             }),
+            shelf: Shelf::default(),
             options,
         }
     }
@@ -214,6 +220,8 @@ impl Web {
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
             (true, _, true) if path.starts_with("/lists/") => self.change_lists(ask, path),
+            (true, "/review", true) => self.change_review(ask),
+            (true, "/leave-out", true) => self.change_leave_outs(ask),
             (true, "/songs/answer", true) => self.answer_songs(ask, "/song-versions"),
             (true, "/photos/answer", true) => self.answer_songs(ask, "/photo-versions"),
             (true, "/videos/answer", true) => self.answer_songs(ask, "/video-versions"),
@@ -300,6 +308,178 @@ impl Web {
             style: chosen.unwrap_or_default(),
             server: own.unwrap_or_else(|| reached.to_string()),
         }
+    }
+
+    // --- what is there more than once -------------------------------------
+
+    fn choices(&self) -> Choices {
+        Choices::new(self.options.hub.store.own())
+    }
+
+    /// The files a page is about, once they were read. Others get their turn meanwhile.
+    fn found<'a>(
+        &'a self,
+        mut console: MutexGuard<'a, Console>,
+        ask: &review::Asked,
+    ) -> Result<(MutexGuard<'a, Console>, Option<review::Here>), Answer> {
+        let gone = || message(404, "There is no such page.");
+        let which = ask.which.as_ref().ok_or_else(gone)?;
+        let said = console.app.hub_review(which);
+        let (title, about, made_at) = said.ok_or_else(gone)?;
+        let chosen = self.choices().of(&which.view()).map_err(refused)?;
+        let index = console.db.clone();
+        let patience = Instant::now() + FIRST_READ;
+        let files = loop {
+            let ready = self.shelf.get(&index, made_at, which, &chosen.keeps);
+            match ready.map_err(refused)? {
+                Ready::Here(found) => break Some(found),
+                Ready::NotYet => {
+                    let text =
+                        "These files are being listed anew, which happens after an update. Come \
+                                back in a few minutes, or after the check that runs now.";
+                    return Err(message(200, text));
+                }
+                Ready::Reading if Instant::now() > patience => break None,
+                Ready::Reading => {
+                    drop(console);
+                    std::thread::sleep(Duration::from_millis(20));
+                    console = lock(&self.console);
+                }
+            }
+        };
+        let here = files.map(|found| review::Here {
+            title: title.clone(),
+            about,
+            made_at,
+            found,
+            outs: chosen.outs,
+        });
+        Ok((console, here))
+    }
+
+    fn review(
+        &self,
+        frame: &page::Frame<'_>,
+        console: MutexGuard<'_, Console>,
+        query: &str,
+    ) -> Answer {
+        let asked = review::Asked::new(query);
+        match self.found(console, &asked) {
+            Err(answer) => answer,
+            Ok((console, Some(here))) => {
+                let page = review::page(frame, &console.app, &asked, &here);
+                Answer::page(200, page)
+            }
+            Ok((console, None)) => {
+                drop(console);
+                Answer::page(200, review::reading(frame))
+            }
+        }
+    }
+
+    /// Say which copies stay, leave something out, or put files on the cleanup list.
+    fn change_review(&self, ask: &Ask) -> Answer {
+        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+        let at = field("at");
+        let asked = review::Asked::new(&at);
+        let mut console = lock(&self.console);
+        console.app.name_paths(self.naming(ask));
+        let (console, here) = match self.found(console, &asked) {
+            Err(answer) => return answer,
+            Ok((_, None)) => return message(503, "The files are still being read. Try again."),
+            Ok((console, Some(here))) => (console, here),
+        };
+        let old = || message(400, "The page is old by now. Go back and load it again.");
+        if field("made") != here.made_at.to_string() {
+            return old();
+        }
+        let done = field("do");
+        let (what, of) = done.split_once(':').unwrap_or((&done, ""));
+        let Some(which) = &asked.which else {
+            return old();
+        };
+        let view = which.view();
+        let back = || Answer::go_to(&format!("/review?{}", asked.address(&[])));
+        let choices = self.choices();
+        match what {
+            "keep" if which.can_choose() => {
+                let Some((side, other)) = here.sides(of) else {
+                    return old();
+                };
+                let other = other.map(|s| s.place());
+                let done = choices.keep(&view, &side.place(), other.as_ref());
+                done.map_or_else(refused, |()| back())
+            }
+            "forget" => {
+                let at = of.parse().ok().and_then(|n: usize| here.found.keeps.get(n));
+                let done = at.map_or(Ok(()), |place| choices.forget(&view, place));
+                done.map_or_else(refused, |()| back())
+            }
+            "hide" => {
+                let Some((side, _)) = here.sides(of) else {
+                    return old();
+                };
+                let [_, own] = console.app.ways(&side.at);
+                let done = choices.leave_out(asked.out, &own);
+                done.map_or_else(refused, |id| {
+                    let to = asked.address(&[("out", &id.to_string())]);
+                    Answer::go_to(&format!("/review?{to}"))
+                })
+            }
+            "add" | "all" if which.can_pick() => {
+                let ticks = page::query_values(&ask.body, "n");
+                let wanted = here.wanted(&console.app, &asked, (what == "add").then_some(&ticks));
+                drop(console);
+                if wanted.is_empty() {
+                    return message(400, "Tick something first.");
+                }
+                let added = clean::add(&self.lists(ask), wanted);
+                added.map_or_else(refused, |id| Answer::go_to(&format!("/list?of={id}")))
+            }
+            _ => message(404, "There is no such page."),
+        }
+    }
+
+    fn leave_outs(&self, frame: &page::Frame<'_>, query: &str) -> Answer {
+        let of = page::query_value(query, "of").and_then(|v| v.parse().ok());
+        let back = page::query_value(query, "back").unwrap_or_default();
+        match self.choices().of("") {
+            Ok(all) => Answer::page(200, review::leave_outs(frame, &all.outs, of, &back)),
+            Err(f) => refused(f),
+        }
+    }
+
+    fn change_leave_outs(&self, ask: &Ask) -> Answer {
+        let field = |name| page::query_value(&ask.body, name).unwrap_or_default();
+        let back = field("back");
+        let id: i64 = field("of").parse().unwrap_or(0);
+        let choices = self.choices();
+        let asked = review::Asked::new(&back);
+        // Where one came from, now with this list, or to the lists again.
+        let to = |id: Option<i64>| {
+            let id = id.map_or(String::new(), |id| id.to_string());
+            match &asked.which {
+                Some(_) => {
+                    let address = asked.address(&[("out", &id)]);
+                    Answer::go_to(&format!("/review?{address}"))
+                }
+                None => Answer::go_to("/leave-out"),
+            }
+        };
+        if field("do") == "delete" {
+            return choices.remove(id).map_or_else(refused, |()| to(None));
+        }
+        let name = field("name").trim().to_string();
+        let list = LeaveOut {
+            list_id: id,
+            name: if name.is_empty() {
+                "Left out".into()
+            } else {
+                name
+            },
+            patterns: field("patterns").replace('\r', ""),
+        };
+        choices.save(&list).map_or_else(refused, |id| to(Some(id)))
     }
 
     /// Start, stop or plan a scan.
@@ -665,21 +845,14 @@ impl Web {
             return Answer::page(200, media::beside(&frame, index, which, &key, &b));
         }
         if path == "/between" {
-            let table = console.app.hub_between();
-            let about = "Each of these is on two computers or more, and not on the NAS.";
-            let title = "On two computers, but not on the NAS";
-            return Answer::page(200, page::review(&frame, title, about, &table));
+            return Answer::go_to("/review?group=elsewhere");
+        }
+        if path == "/leave-out" {
+            drop(console);
+            return self.leave_outs(&frame, query);
         }
         if path == "/review" {
-            let of = page::query_value(query, "of").unwrap_or_default();
-            let group = page::query_value(query, "group").and_then(|g| page::group_named(&g));
-            let found = group.and_then(|g| console.app.hub_review(&of, g));
-            return match found {
-                Some((title, about, table)) => {
-                    Answer::page(200, page::review(&frame, &title, &about, &table))
-                }
-                None => message(404, "There is no such page."),
-            };
+            return self.review(&frame, console, query);
         }
         if let (Some((control, given)), true) = (&self.options.scans, path == "/settings") {
             drop(console);

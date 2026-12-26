@@ -181,7 +181,12 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - Files the rules exclude are not in the index, so two folders called the same may differ in those. The help text says so; phase 3 must look at the disk.
   - A folder with a link, a placeholder, a tagged file or a file whose contents were not read is not compared as a whole; its files are.
   - An archive counts as unpacked when its files are anywhere on disk. Links and empty files inside it are not looked for, and members with only a CRC32 are matched by size and CRC32.
-  - No filter by folder or size, and only what is on one disk only can be saved as CSV.
+  - Only what is on one disk only can be saved as CSV.
+- **Looking through extra copies** (`controller/src/found.rs`). Open:
+  - At most the 200,000 largest files of a view are read; the page says so. Not measured on the NAS.
+  - "All your computers" in the apps has the detailed pages, not these views of the hub's files.
+  - A `.bin` counts as a disk image, whatever it is.
+  - "Looks organized" goes by how copies are spread over folders, not by what folders are called.
 - **The hub's container** (`docker/`, `nasdedup-hub serve`). Open:
   - The hub only scans its own machine. Receiving and the central index are milestone 5. The web console shows this one index; choosing which scan's problems to list, search, and export are not there yet.
   - CI runs `docker/compose.yml` in Docker (`docker/hub/try-compose.sh`). It has not scanned on a NAS yet. Unknown there: the kernel's age, an older Docker's own system call filter on top of ours, and how DSM shows the volume in a container. CI scans a Btrfs volume laid out like one (`core/tests/btrfs.rs`).

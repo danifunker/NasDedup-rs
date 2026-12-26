@@ -24,6 +24,7 @@ pub mod compare;
 pub mod control;
 mod failure;
 pub mod files;
+pub mod found;
 pub mod helper;
 pub mod job;
 pub mod link;
@@ -80,10 +81,10 @@ pub use nasdedup_core::videos::{
     Facts as VideoFacts, Kin as VideoKin, Related as RelatedVideo, RelatedRow as VideoPair,
     Sound as VideoSound, Version as VideoVersion, VideoReport, VideoRow,
 };
+pub use nasdedup_core::views::LeaveOut;
 pub use nasdedup_core::volumes::{Mark, VolumeState, VolumeStatus};
 pub use nasdedup_core::whereabouts::{
-    ending, Also, FileCopy, FileRow, Found as FoundFolder, Group, Kept, Overview, Tally,
-    Whereabouts,
+    ending, Also, FileCopy, FileRow, Group, Kept, Overview, Tally, Whereabouts,
 };
 
 /// The shape every controller shares.

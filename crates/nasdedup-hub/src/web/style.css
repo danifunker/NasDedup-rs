@@ -82,3 +82,19 @@ input[type=checkbox] { display: inline-block; width: 1.05rem; height: 1.05rem; m
 .beside audio { width: 100%; }
 .beside dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem 1rem; }
 .beside dd { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.levels { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--line); margin: 1rem 0 0; }
+.levels a { padding: .45rem 1rem; color: var(--soft); text-decoration: none; border-bottom: 2px solid transparent; }
+.levels a:hover { color: var(--ink); }
+.levels a[aria-current] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+.filters { align-items: flex-end; gap: .75rem 1rem; }
+.filters input[type=search] { width: 14rem; padding: .4rem; }
+.filters select { display: block; margin-top: .25rem; }
+.filters > a { padding: .4rem 0; }
+textarea { display: block; width: 100%; max-width: 40rem; margin-top: .25rem; padding: .5rem; color: inherit;
+  font: .95em ui-monospace, Consolas, monospace; background: var(--card); border: 1px solid var(--soft); border-radius: 6px; }
+td small { display: block; color: var(--soft); }
+td small .neat { color: var(--accent); }
+.acts { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .35rem; }
+main button.small { padding: .15rem .6rem; font-size: .85rem; background: var(--card); color: var(--ink); border: 1px solid var(--soft); }
+b.path { min-width: 0; font-weight: 600; }
+.help { width: auto; color: var(--soft); }

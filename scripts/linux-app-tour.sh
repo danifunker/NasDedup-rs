@@ -106,7 +106,9 @@ for look in light dark; do
   press Back; press Back
   press Review; click 300 317; shot "$look-04-review"
   click 300 347 3; shot "$look-05-menu"; key Escape
-  press "Keep both..."; shot "$look-06-button-menu"; key Escape
+  press "Which stays..."; shot "$look-06-button-menu"; key Escape
+  press Folders; click 300 317; shot "$look-06-folders"
+  press "File types"; click 300 317; shot "$look-06-types"; press Files
   press Back; press Search
   xdotool type --delay 50 holiday; key Return; shot "$look-07-search"
   press Back; press Look; click 300 291; shot "$look-08-advanced"

@@ -127,10 +127,11 @@ fn picture(level: u32) -> Vec<u8> {
     out
 }
 
-const PAGES: [&str; 28] = [
+const PAGES: [&str; 29] = [
     "/",
     "/figures",
-    "/between",
+    "/review?group=twice",
+    "/leave-out",
     "/volumes",
     "/space",
     "/usage",
@@ -274,6 +275,93 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert!(files.contains("R&amp;D &amp;lt;i&amp;gt;.bin"), "{files}");
     let odd = web.ask("GET /review?of=x&group=twice", &[&cookie], "");
     assert_eq!(status(&odd), "404");
+    // What is on one disk only is most of a NAS: a page of its own, not a line of the first one.
+    assert!(!first.contains("href=\"/one-disk\""), "{first}");
+
+    // The files behind a pair of folders, by type, and with the filters.
+    let get = |link: &str| web.ask(&format!("GET {link}"), &[&cookie], "");
+    let to_files = files
+        .split("href=\"")
+        .find(|h| h.starts_with("/review?") && h.contains("in=") && h.contains("show=files"));
+    let to_files = to_files.unwrap_or_else(|| panic!("{files}"));
+    let to_files = to_files.split('"').next().unwrap().replace("&amp;", "&");
+    let listed = get(&to_files);
+    assert!(listed.contains("Only what is in"), "{listed}");
+    assert_eq!(listed.matches("name=\"n\"").count(), 1, "{listed}");
+    let types = get(&format!("{link}&show=types"));
+    assert!(
+        types.contains("<b>Disk images</b>") && types.contains(".bin"),
+        "{types}"
+    );
+    for (filter, there) in [
+        ("q=*.bin", true),
+        ("q=zebra", false),
+        ("not=*.bin", false),
+        ("not=*.jpg,R%26D/", true),
+        ("type=videos", false),
+        ("least=3", false),
+    ] {
+        let page = get(&format!("{link}&show=files&{filter}"));
+        assert_eq!(status(&page), "200");
+        let none = page.contains("No file passes the filters");
+        assert_eq!(none, !there, "{filter}: {page}");
+    }
+
+    // A list of what is left out: made, chosen above the files, changed, and gone.
+    let query = link.split_once('?').unwrap().1;
+    let back = query.replace('=', "%3D").replace('&', "%26");
+    let post = |path: &str, form: &str| web.ask(&format!("POST {path}"), &[&cookie], form);
+    let form = format!("of=0&name=Small+%3Cstuff%3E&patterns=*.bin%0D%0A&back={back}&do=save");
+    assert_eq!(status(&web.ask("POST /leave-out", &[], &form)), "404");
+    let made = post("/leave-out", &form);
+    let there = made
+        .split("Location: ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{made}"));
+    let there = there.split('\r').next().unwrap();
+    assert!(there.contains("out=1"), "{there}");
+    let page = get(there);
+    assert!(
+        page.contains("No file passes") && page.contains("Small &lt;stuff&gt;"),
+        "{page}"
+    );
+    let edit = get("/leave-out?of=1");
+    assert!(edit.contains("\n*.bin\n</textarea>"), "{edit}");
+    assert_eq!(status(&post("/leave-out", "of=1&do=delete")), "303");
+    assert!(!get("/leave-out").contains("stuff"));
+
+    // Which of two folders keeps its files, this list's cleanup, and a page that is old.
+    let page = get(&format!("{link}&show=folders"));
+    let value = |page: &str, name: &str| {
+        let at = page
+            .split(name)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{name} in {page}"));
+        at.split('"').next().unwrap().to_string()
+    };
+    let made_at = value(&page, "name=\"made\" value=\"");
+    let form = |what: &str, made: &str| format!("at={back}&made={made}&do={what}");
+    let keep = value(&page, "name=\"do\" value=\"keep:");
+    let keep = format!("keep:{keep}").replace(':', "%3A");
+    assert_eq!(status(&post("/review", &form(&keep, "1"))), "400");
+    assert_eq!(status(&post("/review", &form(&keep, &made_at))), "303");
+    let kept = get(&link);
+    assert!(kept.contains("value=\"forget:0\""), "{kept}");
+    let answer = post("/review", &form("forget%3A0", &made_at));
+    assert_eq!(status(&answer), "303", "{answer}");
+    assert!(!get(&link).contains("forget:"));
+    let hide = keep.replace("keep", "hide");
+    let answer = post("/review", &form(&hide, &made_at));
+    assert!(answer.contains("out=1"), "{answer}");
+    let hidden = get(&format!("{link}&out=1"));
+    assert!(hidden.contains("No file passes"), "{hidden}");
+    assert_eq!(status(&post("/leave-out", "of=1&do=delete")), "303");
+    let answer = post("/review", &form("all", &made_at));
+    assert!(answer.contains("Location: /list?of=1"), "{answer}");
+    let list = get("/list?of=1");
+    assert!(list.contains("1 on the list, 1 ready"), "{list}");
+    let answer = post("/lists/change", "of=1&do=delete");
+    assert!(answer.contains("Location: /lists\r\n"), "{answer}");
     let copies = web.ask("GET /duplicates?sort=1&down=1", &[&cookie], "");
     assert!(copies.contains("R&amp;D &amp;lt;i&amp;gt;.bin"), "{copies}");
     let at = copies.find("/duplicates/places?of=").unwrap();

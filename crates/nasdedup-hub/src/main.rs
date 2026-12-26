@@ -379,10 +379,8 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         println!("other computers can connect at port {port}");
         agents = Some(port);
     }
-    // What was left half done when it was last stopped.
-    if let Err(e) = hub.store.combine() {
-        log::warn!("the indexes could not be brought together: {e:#}");
-    }
+    // What was left half done when it was last stopped, or is new with an update.
+    hub.store.catch_up();
     let own = db.parent().map(Path::to_path_buf);
     let what = service::What {
         paths: args.scan,

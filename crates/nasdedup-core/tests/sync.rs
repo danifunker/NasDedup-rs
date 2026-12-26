@@ -431,6 +431,20 @@ fn each_file_of_a_computer_is_in_one_group_by_where_its_copies_are() {
     assert!(also.computer.is_none());
     let there = pc.part(Group::OnHub).found[0].also.as_ref().unwrap();
     assert!(there.computer.is_some() && there.path.ends_with("a.jpg"));
+    // Every file of a computer, with the copy that stays, for the hub's lists of files.
+    let twice = whereabouts::files_of(&all, Some(&ids[1]), Group::Twice, 10).unwrap();
+    let twice = twice.unwrap();
+    assert_eq!(twice.len(), 1);
+    let stays = twice[0].stays.as_ref().unwrap();
+    assert!(twice[0].path().ends_with("y/deep/two.bin") && stays.folder.path.ends_with("x"));
+    let there = whereabouts::files_of(&all, Some(&ids[1]), Group::OnHub, 10).unwrap();
+    let there = there.unwrap();
+    assert!(there
+        .iter()
+        .all(|f| f.stays.as_ref().unwrap().entry_id.is_some()));
+    assert_eq!(there.len(), 2);
+    let both = whereabouts::files_of(&all, None, Group::Elsewhere, 10).unwrap();
+    assert_eq!(both.unwrap().len(), 2);
 
     // By itself the computer knows of no hub, and says so of nothing.
     let alone = whereabouts::overview(&machines[1].db).unwrap();
@@ -496,6 +510,9 @@ fn a_computer_learns_where_its_files_are_and_of_no_others() {
     let names: Vec<(&str, bool)> = there.iter().map(|f| (f.name.as_str(), f.alike)).collect();
     // The small one was read whole, the large one only sampled here.
     assert_eq!(names, [("film.mkv", true), ("a.jpg", false)]);
+    let stays = there[1].stays.as_ref().unwrap();
+    assert!(stays.entry_id.is_none() && stays.folder.computer.is_some());
+    assert!(stays.folder.path.ends_with("Photos") && stays.name == "a.jpg");
     let copies = whereabouts::copies(&pc.db, there[0].entry_id).unwrap();
     assert_eq!(copies.len(), 2);
     assert!(copies[0].also.is_none() && copies[1].on_hub);
@@ -539,7 +556,7 @@ fn a_cleanup_list_names_a_copy_that_stays_for_every_file_that_goes() {
     whereabouts::refresh(&pc.db, true, &|| false).unwrap();
     let files = whereabouts::files(&pc.db, Group::Twice, 10).unwrap();
     assert_eq!(files.len(), 3);
-    let place = |f: &whereabouts::FileRow| (f.volume_id.clone(), f.path());
+    let place = |f: &whereabouts::FileRow| (f.volume_id.to_string(), f.path());
     let all: Vec<_> = files.iter().map(place).collect();
     let list = cleanup::create(&pc.db, "December").unwrap();
     cleanup::pick(&mut pc.db, list, &all, true).unwrap();

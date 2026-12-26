@@ -4,22 +4,19 @@
 //! A shell draws a [`Screen`] from top to bottom without knowing which one it is, and reports a
 //! press by its place. What was chosen is in `app.json` beside the database.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use nasdedup_core::platform;
 use serde::{Deserialize, Serialize};
 
 use super::cleaning::Prefixes;
-use super::{
-    counted, left, native, right, text, AppController, AppEffect, Listing, Page, Question,
-};
+use super::{counted, native, AppController, AppEffect, Listing, Page, Question};
 use crate::background;
+use crate::found::{Level, Which};
 use crate::link::LinkAction;
-use crate::table::{format_size, Cell, Row, Table};
+use crate::table::format_size;
 use crate::{
-    local_time_at, paths, Also, FoundFolder, Group, Kept, PathNaming, PathStyle, SyncMarks, Tally,
-    Whereabouts,
+    local_time_at, paths, Also, Group, Kept, PathNaming, PathStyle, SyncMarks, Tally, Whereabouts,
 };
 
 const DAY: i64 = 24 * 60 * 60;
@@ -95,7 +92,22 @@ pub enum Act {
     /// One of the detailed pages.
     See(Page),
     CompareFully,
-    KeepBoth,
+    /// Which of two copies stays, or that both do.
+    WhichStays,
+    /// The files as folders, one by one, or by type.
+    Show(Level),
+    /// Which list of what is not shown to use, or to change.
+    LeaveOuts,
+    /// Put what was typed on that list.
+    AddPattern,
+    /// Take a line off it, by its place.
+    DropPattern(usize),
+    RenameOuts,
+    /// Store the name that was typed.
+    NameOuts,
+    RemoveOuts,
+    /// Back to the files.
+    ToFiles,
     /// Want one of the things kept twice no more.
     Unkeep(usize),
     KeptScreen,
@@ -141,6 +153,10 @@ pub(super) enum Step {
     Folders,
     Home,
     Review(Group),
+    /// What a list leaves out of them.
+    Outs(Group),
+    /// The name of such a list.
+    OutsName(Group),
     Settings,
     Lists,
     /// The files on one cleanup list.
@@ -399,6 +415,8 @@ impl AppController {
             Step::Folders => self.folders_screen(),
             Step::Home => self.home_screen(),
             Step::Review(group) => self.review_screen(group),
+            Step::Outs(_) => self.outs_screen(),
+            Step::OutsName(_) => self.outs_name_screen(),
             Step::Settings => self.settings_screen(),
             Step::Lists => self.lists_screen(),
             Step::List => self.list_screen(),
@@ -643,16 +661,6 @@ impl AppController {
             );
             look("Similar documents", detail, None, Page::Documents);
         }
-        let only = &self.data.only;
-        // Of one computer alone its own group says it already.
-        if self.viewer && only.certain.files > 0 {
-            look(
-                "On one disk only, so not backed up",
-                counted(only.certain.files, "file"),
-                Some(only.certain.bytes),
-                Page::Only,
-            );
-        }
         if junk.bytes() > 0 {
             let detail = "Build output, caches, logs and the like".to_string();
             look("Potential cleanup", detail, Some(junk.bytes()), Page::Junk);
@@ -796,77 +804,42 @@ impl AppController {
         lines
     }
 
-    /// One group of a computer, for the hub's pages: its name, what it means, and the table.
-    pub fn hub_review(&self, computer: &str, group: Group) -> Option<(String, String, Table)> {
+    /// One group of a computer, for the hub's pages: its name, what it means, and when it was worked
+    /// out. Without a computer, what is on two of them and not on the hub.
+    pub fn hub_review(&self, which: &Which) -> Option<(String, String, i64)> {
         let all = &self.data.known;
+        let Some(computer) = &which.machine else {
+            let about = "Each of these is on two computers or more, and not on the NAS.";
+            let title = "On two computers, but not on the NAS";
+            return Some((title.into(), about.into(), all.of(&all.own)?.made_at));
+        };
         let c = all.of(computer)?;
         let (title, about) = if c.machine_id == all.own {
-            let (title, about) = hub_words(group);
+            let (title, about) = hub_words(which.group);
             (title.to_string(), about.to_string())
         } else {
             let about = "These files are on that computer and on the NAS.";
             (format!("On the NAS and on {}", c.hostname), about.into())
         };
-        let table = self.found_table(group, c.part(group).found.iter());
-        Some((title, about, table))
+        Some((title, about, c.made_at))
     }
 
-    /// What is on two computers and not on the hub, each pair once.
-    pub fn hub_between(&self) -> Table {
-        let mut said = HashSet::new();
-        let mut rows = Vec::new();
-        for c in &self.data.known.computers {
-            for f in &c.part(Group::Elsewhere).found {
-                let Some(also) = &f.also else { continue };
-                let mut pair = [
-                    (f.volume_id.as_str(), f.path.as_str()),
-                    (also.volume_id.as_str(), also.path.as_str()),
-                ];
-                pair.sort_unstable();
-                if said.insert(pair) {
-                    rows.push(f);
-                }
-            }
-        }
-        rows.sort_by_key(|f| std::cmp::Reverse(f.tally.bytes));
-        self.found_table(Group::Elsewhere, rows.into_iter())
+    /// The ways to write a folder, the second as its own computer does and without its name.
+    pub fn ways(&self, folder: &Also) -> [String; 2] {
+        let v = self.volume(&folder.volume_id);
+        let own = paths::on_nas(v, &folder.path)
+            .or_else(|| v.and_then(|v| paths::elsewhere(v, &folder.path)))
+            .or_else(|| {
+                let mount = folder.mount_point.as_deref()?;
+                paths::whole(mount, folder.filesystem.as_deref(), &folder.path)
+            });
+        let own = own.unwrap_or_else(|| format!("/{}", folder.path));
+        [self.shown_at(folder), own]
     }
 
-    fn found_table<'a>(&self, group: Group, found: impl Iterator<Item = &'a FoundFolder>) -> Table {
-        let row = |f: &FoundFolder| {
-            let mut cells = vec![
-                text(self.whole(&f.volume_id, &f.path)),
-                Cell::Count(f.tally.files),
-                Cell::Size(Some(f.tally.bytes)),
-            ];
-            if let Some(also) = &f.also {
-                cells.push(text(match f.tally.alike_bytes {
-                    0 => "Full match (SHA-256)",
-                    n if n == f.tally.bytes => "Size and samples match",
-                    _ => "Partly certain",
-                }));
-                cells.push(text(self.also(also)));
-            }
-            let also = f.also.as_ref();
-            let there = also.map(|a| format!("{}/{}", a.volume_id, a.path));
-            Row {
-                key: format!("{}/{}|{}", f.volume_id, f.path, there.unwrap_or_default()),
-                cells,
-            }
-        };
-        let mut columns = vec![
-            left("Folder or file", 62),
-            right("Files", 8),
-            right("Size", 11),
-        ];
-        if group != Group::Only {
-            columns.push(left("Compared by", 24));
-            columns.push(left("Also in", 62));
-        }
-        Table {
-            columns,
-            rows: found.map(row).collect(),
-        }
+    /// A folder or file as the user knows it.
+    pub fn shown_at(&self, folder: &Also) -> String {
+        self.also(folder)
     }
 
     /// A path with its drive in front, where that is known.
@@ -994,7 +967,15 @@ impl AppController {
             }
             Act::AllFolders => self.all_folders(),
             Act::CompareFully => out.extend(self.compare_fully(false)),
-            Act::KeepBoth => out.extend(self.keep_both()),
+            Act::WhichStays => out.extend(self.which_stays()),
+            Act::Show(level) => self.show_level(level),
+            Act::LeaveOuts => out.extend(self.choose_outs()),
+            Act::AddPattern => self.add_typed(),
+            Act::DropPattern(at) => self.drop_pattern(at),
+            Act::RenameOuts => self.rename_outs(),
+            Act::NameOuts => self.name_outs(),
+            Act::RemoveOuts => self.remove_outs(),
+            Act::ToFiles => self.back_to_files(),
             Act::Unkeep(which) => self.unkeep(which),
             Act::KeptScreen => self.home.step = Step::Kept,
             Act::Lists => {
@@ -1233,7 +1214,7 @@ impl AppController {
 
     pub(super) fn listing(&self) -> Listing {
         match self.home.step {
-            Step::Review(group) if !self.home.advanced => Listing::Review(group),
+            Step::Review(group) if !self.home.advanced => Listing::Review(group, self.review.level),
             Step::List if !self.home.advanced => Listing::Cleanup,
             Step::Search if !self.home.advanced => Listing::Search,
             _ => Listing::Page(self.page),

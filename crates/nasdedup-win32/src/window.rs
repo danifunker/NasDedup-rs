@@ -65,7 +65,7 @@ const ID_FOOT: i32 = 410;
 /// program only so many windows, and an ID has 16 bits.
 const ID_LINES: i32 = 1000;
 const LINES: usize = 1000;
-const FOOT: usize = 5;
+const FOOT: usize = 8;
 /// Around the list of files: a tick box for each type, the filters, and the copies of one file.
 const ID_KINDS: i32 = 420;
 const KINDS: usize = FileKind::ALL.len();

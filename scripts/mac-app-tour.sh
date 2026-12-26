@@ -84,6 +84,8 @@ for look in light dark; do
   press Change; shot "$look-3-folders"
   press Back; press Back
   press Review; row report 2; shot "$look-4-review"
+  press Folders; row report 1; shot "$look-4-folders"
+  press "File types"; row report 1; shot "$look-4-types"; press Files
   press Back; press Search; shot "$look-5-search"
   press Back; press Advanced; shot "$look-6-advanced"
   row pages Duplicates; row report 1; shot "$look-7-duplicates"

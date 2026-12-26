@@ -444,7 +444,7 @@ impl State {
         let around = Around::new();
         let copies = Table::new(Which::Copies, "Copies of the selected file");
         copies.scroll.set_height_request(140);
-        let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let foot = wrap::wrapping(8);
         let screen_table = column(14);
         margins(&screen_table, 24, 28, 20);
         for part in [&title, &about, &big] {
