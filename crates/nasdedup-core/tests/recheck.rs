@@ -93,9 +93,10 @@ fn a_damaged_file_is_told_with_a_good_copy_and_is_no_copy_any_more() {
     assert_eq!(fx.check(0).damaged, []);
 
     fx.damage("photo.jpg", "the bad  one");
-    // Somebody wrote to these, one of them with a program that sets the date back.
+    // Somebody wrote to these, one of them with a program that sets the date back. Not within the
+    // tick of the clock they were made in, or their dates would be the same.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     fs::write(fx.root.join("edited.txt"), "another text").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(30));
     fx.change_quietly("hidden.txt", "the new text");
     let done = fx.check(0);
     assert!(done.completed && done.errors == 0, "{done:?}");

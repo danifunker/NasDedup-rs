@@ -182,6 +182,7 @@ Most were settled on 2026-12-22; see docs/PLAN.md, "Settled on 2026-12-22". Stil
   - A folder with a link, a placeholder, a tagged file or a file whose contents were not read is not compared as a whole; its files are.
   - An archive counts as unpacked when its files are anywhere on disk. Links and empty files inside it are not looked for, and members with only a CRC32 are matched by size and CRC32.
   - Only what is on one disk only can be saved as CSV.
+- **Damaged files** (`core/src/recheck.rs`). A file written, scanned, and written again with the same size within one tick of the file system's clock (16 ms on NTFS, 2 s on FAT) keeps its dates, so a scan takes it for unchanged and a recheck for damaged.
 - **Looking through extra copies** (`controller/src/found.rs`). Open:
   - At most the 200,000 largest files of a view are read; the page says so. Not measured on the NAS.
   - "All your computers" in the apps has the detailed pages, not these views of the hub's files.
