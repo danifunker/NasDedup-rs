@@ -261,6 +261,23 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
         assert!(answer.contains("default-src 'none'"));
         assert!(!answer.contains("<script"));
     }
+    // The icon is there before anybody signs in, as the sign-in page has it too.
+    for (icon, kind) in [("/favicon.ico", "image/x-icon"), ("/icon.png", "image/png")] {
+        let mut s = TcpStream::connect(&web.address).unwrap();
+        write!(
+            s,
+            "GET {icon} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let head = String::from_utf8_lossy(&out[..400]);
+        assert!(
+            head.starts_with("HTTP/1.1 200") && head.contains(kind),
+            "{head}"
+        );
+        assert!(web.ask("GET /login", &[], "").contains(icon));
+    }
     // The first page says it in a line, and leads to the files.
     let first = web.ask("GET /", &[&cookie], "");
     assert!(first.contains("More than once on the NAS"), "{first}");

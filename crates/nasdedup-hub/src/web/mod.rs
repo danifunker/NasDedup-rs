@@ -202,6 +202,11 @@ impl Web {
         if path == "/style.css" {
             return Answer::new(200, "text/css; charset=utf-8", page::STYLE.to_string());
         }
+        match path {
+            "/favicon.ico" => return Answer::bytes(200, "image/x-icon", page::ICON.to_vec()),
+            "/icon.png" => return Answer::bytes(200, "image/png", page::PICTURE.to_vec()),
+            _ => {}
+        }
         let (accounts, sessions) = (&self.options.accounts, &self.options.sessions);
         let open = ask
             .cookie(COOKIE)

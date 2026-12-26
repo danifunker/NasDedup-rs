@@ -12,6 +12,13 @@ use nasdedup_controller::{local_time_at, Group, PathStyle, SenderRow};
 
 pub const STYLE: &str = include_str!("style.css");
 
+/// The apps' icon: for a browser's tab, and larger for the pages and a phone's home screen.
+pub const ICON: &[u8] = include_bytes!("../../../nasdedup-win32/assets/app.ico");
+pub const PICTURE: &[u8] = include_bytes!("../../../../assets/icon-256.png");
+
+/// Beside the name, which says it already.
+const LOGO: &str = "<img src=\"/icon.png\" alt=\"\" width=\"28\" height=\"28\">";
+
 use super::accounts::SHORTEST;
 use super::clean;
 
@@ -212,7 +219,9 @@ fn document(title: &str, head: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{head}\
-         <title>{} - NasDedup</title><link rel=\"stylesheet\" href=\"/style.css\"></head>\
+         <title>{} - NasDedup</title><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\">\
+         <link rel=\"apple-touch-icon\" href=\"/icon.png\">\
+         <link rel=\"stylesheet\" href=\"/style.css\"></head>\
          <body>{body}</body></html>\n",
         escape(title)
     )
@@ -221,7 +230,7 @@ fn document(title: &str, head: &str, body: &str) -> String {
 /// A page with nothing but a sentence.
 pub fn message(text: &str) -> String {
     let body = format!(
-        "<main class=\"small\"><h1>NasDedup</h1><p>{}</p><p><a href=\"/\">To the start</a></p></main>",
+        "<main class=\"small\"><h1 class=\"logo\">{LOGO}NasDedup</h1><p>{}</p><p><a href=\"/\">To the start</a></p></main>",
         escape(text)
     );
     document("NasDedup", "", &body)
@@ -239,7 +248,7 @@ const NAME: &str = "<input type=\"text\" name=\"user\" value=\"admin\" \
 
 pub fn sign_in(why: Option<&str>) -> String {
     let body = format!(
-        "<main class=\"small\"><h1>NasDedup</h1>{}\
+        "<main class=\"small\"><h1 class=\"logo\">{LOGO}NasDedup</h1>{}\
          <form method=\"post\" action=\"/login\">{NAME}\
          <label>Password<input name=\"password\" type=\"password\" \
          autocomplete=\"current-password\" required autofocus></label>\
@@ -333,7 +342,7 @@ pub fn framed(f: &Frame<'_>, here: &str, title: &str, content: &str) -> String {
         (false, false) => "",
     };
     let body = format!(
-        "<header><b>NasDedup</b><nav>{nav}</nav><form method=\"post\" action=\"/logout\">\
+        "<header><b class=\"logo\">{LOGO}NasDedup</b><nav>{nav}</nav><form method=\"post\" action=\"/logout\">\
          <button>Sign out</button></form></header>\
          <main><h1>{}</h1>{notes}{content}</main><footer>NasDedup {}. Your files are \
          only ever read.</footer>",
