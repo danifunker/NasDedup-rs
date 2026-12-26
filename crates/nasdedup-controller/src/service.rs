@@ -1192,10 +1192,14 @@ mod tests {
     fn a_round_that_was_cut_off_goes_on_where_it_was() {
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(tmp.path());
-        req.once = false;
         let is = |said: &[String], text: &str| said.iter().any(|l| l.contains(text));
-        let (said, _) = run(req.clone(), "gone was not scanned");
+        // What a round leaves behind that came as far as the first folder: no stop is ever as
+        // punctual as that.
+        let mut first = req.clone();
+        first.scans.truncate(1);
+        let (said, _) = run(first, "");
         assert!(is(&said, "Media in") && !is(&said, "Games in"), "{said:?}");
+        req.once = false;
         let (said, _) = run(req.clone(), "the next round starts");
         assert!(is(&said, "Media was scanned before"), "{said:?}");
         assert!(!is(&said, "Media in") && is(&said, "Games in"), "{said:?}");
