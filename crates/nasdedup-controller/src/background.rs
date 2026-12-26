@@ -313,9 +313,11 @@ pub fn turn_off(db: &Path) -> Result<(), Failure> {
 }
 
 /// The folders to scan for those the user chose. `/` stands for all of this computer.
-pub(crate) fn to_scan(chosen: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn to_scan(chosen: &[PathBuf], left_out: &[PathBuf]) -> Vec<PathBuf> {
     let each = chosen.iter().flat_map(|f| platform::own_disks(f).0);
-    each.collect()
+    // A scan looks at the folder it is given, whatever is to be left out of it.
+    each.filter(|f| !left_out.iter().any(|l| f.starts_with(l)))
+        .collect()
 }
 
 /// What to leave out of them: synced folders, some of whose files may only be online, what
@@ -335,7 +337,8 @@ fn request(db: &Path, version: &str, all: &Map<String, Value>) -> ServiceRequest
     let flag = |name: &str| all.get(name).and_then(Value::as_bool) == Some(true);
     let full_speed = flag("full_speed");
     let chosen = folders(db);
-    let left_out = to_leave_out(&chosen, &paths_in(db, "left_out"));
+    let not = paths_in(db, "left_out");
+    let left_out = to_leave_out(&chosen, &not);
     let scan = |path: PathBuf| ScanRequest {
         path,
         db: db.to_path_buf(),
@@ -351,7 +354,7 @@ fn request(db: &Path, version: &str, all: &Map<String, Value>) -> ServiceRequest
         agent_version: version.to_string(),
     };
     ServiceRequest {
-        scans: to_scan(&chosen).into_iter().map(scan).collect(),
+        scans: to_scan(&chosen, &not).into_iter().map(scan).collect(),
         shares: Vec::new(),
         db: db.to_path_buf(),
         at: at(all),
@@ -386,6 +389,7 @@ pub fn run(
         let same = |a: &Map<String, Value>| {
             [
                 "folders",
+                "left_out",
                 "thorough",
                 "full_speed",
                 "background",
@@ -425,6 +429,14 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_that_is_left_out_is_not_scanned_by_itself_either() {
+        let all = ["one", "two/deep", "three"].map(PathBuf::from);
+        let not = ["two", "th"].map(PathBuf::from);
+        let want = ["one", "three"].map(PathBuf::from);
+        assert_eq!(to_scan(&all, &not), want);
+    }
 
     // Milestone 8: each system starts the program that suits it, whichever of the two turned it on.
     #[test]

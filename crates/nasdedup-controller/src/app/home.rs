@@ -1168,7 +1168,8 @@ impl AppController {
         if self.working() {
             return Vec::new();
         }
-        let mut folders = background::to_scan(&self.home.choices.folders);
+        let mut folders =
+            background::to_scan(&self.home.choices.folders, &self.home.choices.left_out);
         folders.reverse();
         self.home.left = Some(folders);
         self.home.full = full;

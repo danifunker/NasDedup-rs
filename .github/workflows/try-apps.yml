@@ -57,16 +57,17 @@ jobs:
           keep = {"Synced"}
           out = [os.path.join(home, n) for n in os.listdir(home) if n not in keep and os.path.isdir(os.path.join(home, n))]
           out += ["/Applications", "/Library", "/opt", "/Users/Shared/not-this"]
-          print(json.dumps({"done": True, "folders": ["/"], "left_out": out}))
+          print(json.dumps({"done": True, "background": True, "folders": ["/"], "left_out": out}))
           PY
-          target/debug/nasdedup background on
-          for i in $(seq 180); do target/debug/nasdedup show search nasdedup-found | grep -q "1 copies" && break; sleep 1; done
-          sleep 5
+          target/debug/nasdedup background run > "$data/log" 2>&1 &
+          for i in $(seq 120); do grep -q "the next round" "$data/log" && break; sleep 1; done
+          kill -INT %1; wait %1 || true
+          cat "$data/log"
           target/debug/nasdedup show search nasdedup-found | grep "1 copies"
           target/debug/nasdedup show scans
           ! target/debug/nasdedup show search nasdedup-left-out | grep "1 copies"
           ! target/debug/nasdedup show search nasdedup-synced | grep "1 copies"
-          target/debug/nasdedup background off
+          target/debug/nasdedup show volumes
       - name: Go through it
         run: bash scripts/mac-app-tour.sh /Applications/NasDedup.app/Contents/MacOS/nasdedup-app target/debug/nasdedup shots
       - uses: actions/upload-artifact@v7
