@@ -715,6 +715,7 @@ impl State {
                         dialogs::alert(window, "The page could not be opened", &text);
                     }
                 }
+                AppEffect::AllowAccess => {}
                 AppEffect::Ask {
                     title,
                     text,

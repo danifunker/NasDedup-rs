@@ -137,6 +137,19 @@ ax 'set value of scroll bar 1 of scroll area 1 of window 1 to 1'
 shot "many-2-end"
 press Back; press Advanced; shot "many-3-advanced"
 kill $pid
+# A Mac that keeps some folders closed: the line about it, the question before a check, and the
+# page of System Settings it leads to.
+mkdir -p "$at/closed"
+echo "{\"done\": true, \"on_open\": false, \"folders\": [\"$HOME/Pictures\"]}" > "$at/closed/app.json"
+NASDEDUP_FULL_ACCESS=no NASDEDUP_DB="$at/closed/agent.db" "$app" > "$out/app-closed.log" 2>&1 &
+pid=$!
+sleep 4
+shot "closed-1-home"
+"$at/act" "$pid" press "Check now" & asking=$!
+sleep 3; shot "closed-2-question"
+press "Open System Settings"; wait $asking
+sleep 6; screencapture -x "$out/closed-3-settings.png"
+kill $pid; killall "System Settings" 2>/dev/null
 cat "$out"/app-*.log
 echo "$fails steps failed"
 [ "$fails" = 0 ]

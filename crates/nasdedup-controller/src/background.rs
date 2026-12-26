@@ -22,6 +22,7 @@ use nasdedup_core::db::WorkLock;
 use nasdedup_core::platform;
 use serde_json::{Map, Value};
 
+use crate::access;
 use crate::scan::{RulesChoice, ScanRequest};
 use crate::service::{ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay};
 use crate::{CompareOptions, Controller, Failure, FailureKind, NoNotify, SyncMarks, Verify};
@@ -327,7 +328,8 @@ pub(crate) fn to_leave_out(chosen: &[PathBuf], left_out: &[PathBuf]) -> Vec<Stri
     let system = chosen.iter().flat_map(|f| platform::own_disks(f).1);
     // As a scan finds it, which follows no link.
     let real = |p: &PathBuf| platform::canonical(p).unwrap_or_else(|_| p.clone());
-    let more = left_out.iter().map(real).chain(system);
+    let closed = access::closed(chosen);
+    let more = left_out.iter().chain(&closed).map(real).chain(system);
     out.extend(more.map(|p| platform::slashed(&p)));
     out.retain(|p| !p.trim_end_matches('/').is_empty());
     out

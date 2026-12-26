@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cleaning::Prefixes;
 use super::{counted, native, AppController, AppEffect, Listing, Page, Question};
+use crate::access;
 use crate::background;
 use crate::found::{Level, Which};
 use crate::link::LinkAction;
@@ -141,6 +142,8 @@ pub enum Act {
     Background,
     Thorough,
     FullSpeed,
+    /// Let the program read what the system keeps closed.
+    AllowAccess,
     Settings,
     Advanced,
     Home,
@@ -190,6 +193,8 @@ struct Choices {
     /// A program of ours checks every day, at this time; [`crate::background`] reads both.
     background: bool,
     background_at: Option<String>,
+    /// The user wanted to check without the right to read everything, and is not asked again.
+    without_access: bool,
 }
 
 impl Default for Choices {
@@ -208,6 +213,7 @@ impl Default for Choices {
             for_good: false,
             background: false,
             background_at: None,
+            without_access: false,
         }
     }
 }
@@ -243,6 +249,8 @@ pub(super) struct Home {
     /// The hub is asked again in a while, and how often that was done.
     pub(super) soon: bool,
     asked: u32,
+    /// The system keeps some of the chosen folders closed.
+    pub(super) closed: bool,
 }
 
 fn file(db: &Path) -> PathBuf {
@@ -263,6 +271,7 @@ impl Home {
         let choices = kept.unwrap_or_default();
         let old = choices.last_check.is_none_or(|at| now() - at > DAY);
         Home {
+            closed: !viewer && access::is_missing(&choices.folders),
             step: if choices.done { Step::Home } else { Step::Hub },
             advanced: viewer,
             due: choices.done && choices.on_open && old,
@@ -545,6 +554,13 @@ impl AppController {
             about.push_str(" Checks again when you open this app, once a day.");
         }
         let mut lines = Vec::new();
+        if self.home.closed {
+            let text = "macOS keeps some folders closed. Turn on NasDedup under Full Disk Access.";
+            lines.push(
+                line("Not everything can be read", text)
+                    .with(Control::Button("Allow..."), Act::AllowAccess),
+            );
+        }
         if checked.is_some() && known.is_some() {
             for group in Group::ALL {
                 let tally = of(group);
@@ -954,9 +970,10 @@ impl AppController {
                 self.home.choices.done = true;
                 self.home.step = Step::Home;
                 out.extend(self.save());
-                out.extend(self.check(false));
+                out.extend(self.check_or_ask());
             }
-            Act::CheckNow => out.extend(self.check(false)),
+            Act::CheckNow => out.extend(self.check_or_ask()),
+            Act::AllowAccess => out.push(AppEffect::AllowAccess),
             Act::FullCheck => {
                 let text = "Every new or changed file is read from beginning to end, and archives \
                             are opened. That makes every comparison certain, and can take hours. Your \
@@ -1142,6 +1159,35 @@ impl AppController {
             }),
         }
         vec![AppEffect::Redraw]
+    }
+
+    fn check_or_ask(&mut self) -> Vec<AppEffect> {
+        self.home.closed = access::is_missing(&self.home.choices.folders);
+        self.check_if_open()
+    }
+
+    /// Check, after a question if the system would keep part of it closed.
+    pub(super) fn check_if_open(&mut self) -> Vec<AppEffect> {
+        if !self.home.closed || self.home.choices.without_access || self.working() {
+            return self.check(false);
+        }
+        let text = "macOS keeps some folders closed to every program, such as Mail, the Photos \
+                    library and the data of other apps. NasDedup only reads files and never \
+                    changes them.\n\n\
+                    In System Settings, turn on NasDedup under Privacy & Security, Full Disk \
+                    Access. If it is not in the list, add it with the + button. Then open NasDedup \
+                    again.\n\n\
+                    Without this, those folders are left out.";
+        let choices = vec!["Open System Settings", "Check anyway", "Cancel"];
+        let title = "Let NasDedup read all your files?";
+        self.ask_user(Question::Access, title, text.into(), choices, 0)
+    }
+
+    pub(super) fn check_without_access(&mut self) -> Vec<AppEffect> {
+        self.home.choices.without_access = true;
+        let mut out = self.save();
+        out.extend(self.check(false));
+        out
     }
 
     /// Look at all chosen folders again, then compare, then ask the hub.

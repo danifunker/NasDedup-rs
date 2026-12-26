@@ -276,6 +276,32 @@ pub fn memory() -> Option<(u64, u64)> {
     None
 }
 
+/// Whether the user let this program read everything (Full Disk Access). `None` where a system has
+/// no such thing, or it cannot be told. Asking opens no window. `NASDEDUP_FULL_ACCESS` (`yes` or
+/// `no`) answers instead, to try what depends on it.
+pub fn full_access() -> Option<bool> {
+    match std::env::var("NASDEDUP_FULL_ACCESS").as_deref() {
+        Ok("yes") => return Some(true),
+        Ok("no") => return Some(false),
+        _ => {}
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The system's own list of such rights: there on every Mac, and readable only with this one.
+        let list = "Library/Application Support/com.apple.TCC/TCC.db";
+        let own = std::env::var_os("HOME").map(|h| Path::new(&h).join(list));
+        let all = own.into_iter().chain([Path::new("/").join(list)]);
+        for path in all {
+            match open_read(&path) {
+                Ok(_) => return Some(true),
+                Err(e) if e.raw_os_error() == Some(libc::EPERM) => return Some(false),
+                Err(_) => {}
+            }
+        }
+    }
+    None
+}
+
 /// Whether a path is on another machine. Quick, also when that machine is not there.
 pub fn is_network(path: &Path) -> bool {
     imp::is_network(path)
@@ -391,6 +417,13 @@ mod tests {
         ] {
             assert_eq!(b.wall_seconds() - a.wall_seconds(), 86_400);
         }
+    }
+
+    // Whichever it is: that it cannot be told would mean the user is never told.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_says_whether_everything_may_be_read() {
+        assert!(full_access().is_some());
     }
 
     // Between the look at a file and its opening, someone may have put a link in its place.

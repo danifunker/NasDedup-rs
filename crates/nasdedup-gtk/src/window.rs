@@ -550,6 +550,7 @@ impl State {
                 AppEffect::Reveal(path) => dialogs::reveal(over, &path),
                 AppEffect::CopyText(text) => over.clipboard().set_text(&text),
                 AppEffect::OpenPage(address) => dialogs::open_page(over, &address),
+                AppEffect::AllowAccess => {}
                 AppEffect::Ask {
                     title,
                     text,

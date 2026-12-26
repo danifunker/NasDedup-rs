@@ -83,6 +83,14 @@ pub fn open_page(address: &str) -> bool {
     url.is_some_and(|u| NSWorkspace::sharedWorkspace().openURL(&u))
 }
 
+/// Show Full Disk Access in System Settings.
+pub fn open_access() {
+    let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+    if let Some(url) = NSURL::URLWithString(&ns(pane)) {
+        NSWorkspace::sharedWorkspace().openURL(&url);
+    }
+}
+
 /// Show a file in the Finder.
 pub fn reveal(path: &Path) {
     let files = NSArray::from_retained_slice(&[url(path)]);

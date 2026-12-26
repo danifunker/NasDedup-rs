@@ -18,6 +18,7 @@
 
 use std::path::PathBuf;
 
+mod access;
 pub mod app;
 pub mod background;
 pub mod compare;

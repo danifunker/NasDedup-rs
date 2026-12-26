@@ -580,6 +580,7 @@ impl State {
                         dialogs::alert(self.mtm, "The page could not be opened", &text);
                     }
                 }
+                AppEffect::AllowAccess => dialogs::open_access(),
                 AppEffect::Ask {
                     title,
                     text,

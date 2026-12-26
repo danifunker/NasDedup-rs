@@ -432,6 +432,8 @@ pub enum AppEffect {
     CopyText(String),
     /// Open a web page in the user's browser. Always `http://` or `https://`.
     OpenPage(String),
+    /// Show where the user can let this program read everything. Only a Mac has that.
+    AllowAccess,
     /// Tell the user something went wrong.
     Alert {
         title: String,
@@ -487,6 +489,8 @@ enum Question {
     PutAll,
     /// Read every file in full.
     FullCheck,
+    /// Check though the system keeps some folders closed.
+    Access,
     Close,
 }
 
@@ -1614,6 +1618,8 @@ impl AppController {
                 vec![AppEffect::Redraw]
             }
             (Some(Question::FullCheck), Some(0)) => self.check(true),
+            (Some(Question::Access), Some(0)) => vec![AppEffect::AllowAccess],
+            (Some(Question::Access), Some(1)) => self.check_without_access(),
             (Some(Question::Close), Some(0)) => {
                 if !self.working() {
                     return vec![AppEffect::Quit];
@@ -2550,6 +2556,43 @@ mod tests {
             let lines = self.screen().lines.into_iter();
             lines.map(|l| (l.title, l.amount)).collect()
         }
+    }
+
+    // Milestone 8: a Mac's user is told of Full Disk Access before a check that needs it.
+    #[test]
+    fn a_check_that_the_system_would_cut_short_asks_first() {
+        let mut fx = Fixture::new();
+        fx.app.press(Act::Home);
+        fx.press("No, only check this computer");
+        fx.press("Continue");
+        fx.app.home.offers.clear();
+        let tree = fx.tmp.path().join("tree");
+        fx.app.apply(AppAction::FolderPicked(Some(tree)));
+        fx.press("Start");
+        assert!(fx.settle().is_empty());
+        let allow = Control::Button("Allow...");
+        assert_ne!(fx.screen().lines[0].control, allow);
+
+        fx.app.home.closed = true;
+        assert_eq!(fx.screen().lines[0].control, allow);
+        assert_eq!(fx.press("Allow...")[0], AppEffect::AllowAccess);
+        let asked = |fx: &mut Fixture| {
+            let effects = fx.app.check_if_open();
+            matches!(effects.first(), Some(AppEffect::Ask { .. }))
+        };
+        assert!(asked(&mut fx));
+        let shown = fx.app.apply(AppAction::Answer(Some(0)));
+        assert!(shown.contains(&AppEffect::AllowAccess) && !fx.app.home.checking());
+        // Not now is not never.
+        assert!(asked(&mut fx));
+        fx.app.apply(AppAction::Answer(Some(2)));
+        assert!(asked(&mut fx) && !fx.app.home.checking());
+        fx.app.apply(AppAction::Answer(Some(1)));
+        assert!(fx.app.home.checking());
+        assert!(fx.settle().is_empty());
+        assert!(!asked(&mut fx), "it was told to check anyway");
+        assert!(fx.settle().is_empty());
+        assert_eq!(fx.screen().lines[0].control, allow);
     }
 
     // The onboarding: what is asked, in which order, and what one sees after it.

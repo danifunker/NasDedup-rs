@@ -17,7 +17,7 @@ nasdedup background on --path ~/Pictures --path ~/Music
 
 It belongs to the user who turned it on: a `Run` entry on Windows, a launch agent on a Mac, a unit of the user's systemd on Linux (see `crates/nasdedup-controller/src/background.rs`). `nasdedup background off` ends it, and so does removing the Windows app. On Linux it ends when the user signs out, unless `loginctl enable-linger` was set.
 
-On a Mac, folders such as Documents and other disks need Full Disk Access: System Settings, Privacy & Security, Full Disk Access, and there NasDedup. Without it the scan lists what it could not read.
+On a Mac, folders such as Documents and other disks need Full Disk Access: System Settings, Privacy & Security, Full Disk Access, and there NasDedup. The app asks for it before a check that needs it, and has a line about it on its first screen until it is there. Without it the app leaves out the data of other apps, about which macOS would ask again and again, and the scan lists what else it could not read.
 
 The command is in the Mac app too. To have it in the Terminal: `sudo ln -s /Applications/NasDedup.app/Contents/MacOS/nasdedup /usr/local/bin/nasdedup`.
 
