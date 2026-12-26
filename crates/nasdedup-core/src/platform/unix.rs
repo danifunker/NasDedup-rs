@@ -10,6 +10,8 @@
 //!   are folders of the Data volume shown under `/`, so paths found that way are
 //!   stored as the Data volume has them.
 //!
+//! macOS also says all there is to know of a whole folder's files at once (`list_at_once`).
+//!
 //! A mount with neither falls back to the scanner's ID, made of the machine and the
 //! mount point, which survives a reboot but is not recognised on another machine.
 
@@ -50,6 +52,158 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         dev: device(path, &m),
         placeholder: is_placeholder(&m),
     })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn list_at_once(_dir: &Path) -> io::Result<Option<super::Listing>> {
+    Ok(None)
+}
+
+/// A folder's names with all there is to know of its files. `None` where the file system does not
+/// answer that. Of a file with several names nothing is said, nor of folders and links.
+#[cfg(target_os = "macos")]
+pub fn list_at_once(dir: &Path) -> io::Result<Option<super::Listing>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const COMMON: u32 = libc::ATTR_CMN_RETURNED_ATTRS
+        | ATTR_CMN_ERROR
+        | libc::ATTR_CMN_NAME
+        | libc::ATTR_CMN_OBJTYPE
+        | libc::ATTR_CMN_CRTIME
+        | libc::ATTR_CMN_MODTIME
+        | libc::ATTR_CMN_CHGTIME
+        | libc::ATTR_CMN_OWNERID
+        | libc::ATTR_CMN_FLAGS
+        | libc::ATTR_CMN_FILEID;
+    const OF_FILES: u32 =
+        libc::ATTR_FILE_LINKCOUNT | libc::ATTR_FILE_ALLOCSIZE | libc::ATTR_FILE_DATALENGTH;
+    const ATTR_CMN_ERROR: u32 = 0x2000_0000;
+    const REGULAR: u32 = 1;
+
+    /// Reads one entry's fields, which follow each other in the order of their bits.
+    struct Fields<'a>(&'a [u8]);
+    impl Fields<'_> {
+        fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+            let (head, rest) = self.0.split_first_chunk::<N>()?;
+            self.0 = rest;
+            Some(*head)
+        }
+        fn u32(&mut self) -> Option<u32> {
+            self.take().map(u32::from_ne_bytes)
+        }
+        fn i64(&mut self) -> Option<i64> {
+            self.take().map(i64::from_ne_bytes)
+        }
+        fn time(&mut self) -> Option<i64> {
+            Some(nanoseconds(self.i64()?, self.i64()?))
+        }
+    }
+
+    /// The name, and the file if it is an ordinary one and all of it is there.
+    fn entry(all: &[u8]) -> Option<(Vec<u8>, Option<FileMeta>)> {
+        let mut f = Fields(all);
+        let (common, _, _) = (f.u32()?, f.u32()?, f.u32()?);
+        let (file, _) = (f.u32()?, f.u32()?);
+        if common & ATTR_CMN_ERROR != 0 {
+            f.u32()?;
+        }
+        if common & libc::ATTR_CMN_NAME == 0 {
+            return None;
+        }
+        // Where the name is, from here.
+        let here = all.len() - f.0.len();
+        let (offset, long) = (f.u32()? as i32, f.u32()? as usize);
+        let start = here.checked_add_signed(offset as isize)?;
+        let name = all.get(start..start.checked_add(long)?)?;
+        let name = name.strip_suffix(&[0]).unwrap_or(name).to_vec();
+        let not_told = ATTR_CMN_ERROR | libc::ATTR_CMN_RETURNED_ATTRS;
+        let whole = common | not_told == COMMON && file == OF_FILES;
+        if !whole {
+            return Some((name, None));
+        }
+        let mut told = || {
+            let kind = f.u32()?;
+            let (created, mtime_ns, ctime) = (f.time()?, f.time()?, f.time()?);
+            let (owner, flags, id) = (f.u32()?, f.u32()?, f.i64()?);
+            let (links, allocated, size) = (f.u32()?, f.i64()?, f.i64()?);
+            let file = kind == REGULAR && links == 1;
+            file.then(|| FileMeta {
+                kind: Kind::File,
+                size: size as u64,
+                allocated: Some(allocated as u64),
+                mtime_ns,
+                ctime_ns: Some(ctime),
+                created_ns: Some(created).filter(|ns| *ns > 0),
+                file_id: Some(format!("{:x}", id as u64)),
+                nlink: Some(1),
+                owner: Some(owner.to_string()),
+                dev: None,
+                placeholder: flags & SF_DATALESS != 0,
+            })
+        };
+        let meta = told();
+        Some((name, meta))
+    }
+
+    // It lists the folder itself, and reads no file.
+    #[allow(clippy::disallowed_methods)]
+    let folder = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(dir)?;
+    // SAFETY: a zeroed attrlist asks for nothing; the fields below are the whole request.
+    let mut want: libc::attrlist = unsafe { std::mem::zeroed() };
+    want.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+    want.commonattr = COMMON;
+    want.fileattr = OF_FILES;
+    let mut answer = vec![0u8; 64 << 10];
+    let (mut entries, mut errors) = (Vec::new(), Vec::new());
+    loop {
+        // SAFETY: every pointer is live and the buffer's size is passed alongside.
+        let count = unsafe {
+            libc::getattrlistbulk(
+                folder.as_raw_fd(),
+                (&mut want as *mut libc::attrlist).cast(),
+                answer.as_mut_ptr().cast(),
+                answer.len(),
+                0,
+            )
+        };
+        if count == 0 {
+            return Ok(Some(super::Listing { entries, errors }));
+        }
+        if count < 0 {
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(libc::EINTR) => continue,
+                Some(libc::ENOTSUP | libc::EINVAL | libc::ENOTTY) if entries.is_empty() => {
+                    return Ok(None)
+                }
+                _ if entries.is_empty() => return Err(e),
+                _ => errors.push(e),
+            }
+            return Ok(Some(super::Listing { entries, errors }));
+        }
+        let mut rest = &answer[..];
+        for _ in 0..count {
+            let long = rest.first_chunk().map(|l| u32::from_ne_bytes(*l) as usize);
+            let one = long.and_then(|l| rest.get(4..l).zip(rest.get(l..)));
+            let Some((name, meta)) = one.and_then(|(one, after)| {
+                rest = after;
+                entry(one)
+            }) else {
+                // Nothing after it could be trusted: ask in the way that always works.
+                return Ok(None);
+            };
+            entries.push(super::Listed {
+                name: std::ffi::OsString::from_vec(name),
+                whole: meta.is_some(),
+                meta,
+            });
+        }
+    }
 }
 
 fn since_1970(t: std::time::SystemTime) -> Option<i64> {
@@ -94,8 +248,11 @@ pub fn hostname() -> Option<String> {
 #[cfg(target_os = "macos")]
 fn is_placeholder(m: &Metadata) -> bool {
     use std::os::macos::fs::MetadataExt as _;
-    m.st_flags() & 0x4000_0000 != 0
+    m.st_flags() & SF_DATALESS != 0
 }
+
+#[cfg(target_os = "macos")]
+const SF_DATALESS: u32 = 0x4000_0000;
 
 #[cfg(not(target_os = "macos"))]
 fn is_placeholder(_m: &Metadata) -> bool {

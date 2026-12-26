@@ -16,6 +16,9 @@
 //! - A folder that could not be listed, or whose listing broke part-way, is
 //!   marked incomplete and nothing beneath it is marked deleted.
 //!
+//! Folders are looked at several at a time (`scan/ahead.rs`), and where the system says with a
+//! folder's names what its files are, only new and changed files are asked for themselves.
+//!
 //! Each directory is listed, hashed (in parallel across its files) and then
 //! written in one transaction, so an interrupted scan loses at most the
 //! directory in flight and the next scan picks up without re-hashing. A caller
@@ -47,6 +50,8 @@
 //! Level 0 folders are rolled up to a byte and file count and their contents
 //! are not recorded. Without handlers, level 3 is treated as 2.
 
+mod ahead;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -58,6 +63,8 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection};
 use serde::Serialize;
+
+use ahead::{Looked, Seen};
 
 use crate::db::Db;
 use crate::handler::Registry;
@@ -636,6 +643,8 @@ struct DirTask {
     rel: String,
     entry_id: i64,
     level: u8,
+    /// Nothing is recorded in it yet.
+    new: bool,
 }
 
 // End a row and, for a directory, everything recorded beneath it. Returns rows ended.
@@ -735,6 +744,15 @@ struct Walker<'a> {
     /// Size and checksum of the first block of the archives listed while they were hashed.
     seen_archives: Mutex<HashSet<(u64, u32)>>,
     pool: rayon::ThreadPool,
+}
+
+/// Whether a file is still what its row says, as far as that can be told without reading it.
+fn is_same(row: &Row, meta: &FileMeta) -> bool {
+    row.kind == "file"
+        && row.size == meta.size
+        && row.mtime_ns == Some(meta.mtime_ns)
+        && row.ctime_ns == meta.ctime_ns
+        && row.file_id == meta.file_id
 }
 
 fn child_rel(parent: &str, name: &str) -> String {
@@ -884,43 +902,40 @@ impl Walker<'_> {
             rel: rel_root.to_string(),
             entry_id,
             level,
+            new: false,
         }];
-        while let Some(task) = stack.pop() {
+        let marks = self.opts.sync_marks;
+        while !stack.is_empty() {
             self.check_cancelled()?;
-            self.monitor
-                .progress(&platform::slashed(&task.abs), &self.counts);
-            let subdirs = if task.level == 0 {
-                self.rollup_dir(conn, &task)?;
-                Vec::new()
-            } else {
-                self.scan_dir(conn, &task)?
-            };
-            stack.extend(subdirs);
+            let mut tasks = stack.split_off(stack.len().saturating_sub(ahead::FOLDERS));
+            tasks.reverse();
+            let listed = |t: &&DirTask| t.level != 0;
+            let ahead = tasks.iter().filter(listed);
+            let ahead: Vec<(&Path, bool)> = ahead.map(|t| (&*t.abs, t.new)).collect();
+            let mut ahead = self.look_at(&ahead, marks).into_iter();
+            for task in &tasks {
+                self.check_cancelled()?;
+                self.monitor
+                    .progress(&platform::slashed(&task.abs), &self.counts);
+                if task.level == 0 {
+                    self.rollup_dir(conn, task)?;
+                    continue;
+                }
+                let looked = ahead.next().expect("one for each");
+                let looked = match looked {
+                    Ok(l) if !l.is_fresh() => {
+                        self.look_at(&[(&task.abs, task.new)], marks).remove(0)
+                    }
+                    looked => looked,
+                };
+                stack.extend(self.scan_dir(conn, task, looked)?);
+            }
         }
         Ok(())
     }
 
     fn is_skipped(&self, path: &Path, slashed: &str) -> bool {
         self.opts.rules.is_excluded(slashed) || self.opts.skip_paths.iter().any(|p| p == path)
-    }
-
-    fn read_dir(&self, dir: &Path) -> std::io::Result<std::fs::ReadDir> {
-        if self.opts.fail_dirs.iter().any(|p| p == dir) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "permission denied (injected)",
-            ));
-        }
-        std::fs::read_dir(dir)
-    }
-
-    /// Metadata as this volume can be trusted with it.
-    fn stat(&self, path: &Path) -> std::io::Result<FileMeta> {
-        let mut meta = platform::stat(path)?;
-        if !self.vol.keeps_file_ids() {
-            meta.file_id = None;
-        }
-        Ok(meta)
     }
 
     fn volume_gone(&mut self, folder: &str) {
@@ -961,62 +976,58 @@ impl Walker<'_> {
         let (mut total, mut clean, mut seen) = (Rollup::default(), true, true);
         let allocated_before = self.counts.bytes_allocated;
         let mut stack = vec![task.abs.clone()];
-        while let Some(dir) = stack.pop() {
+        while !stack.is_empty() {
             self.check_cancelled()?;
-            let listing = match self.read_dir(&dir) {
-                Ok(l) => l,
-                Err(e) => {
-                    clean = false;
-                    seen &= dir != task.abs;
-                    self.error(&platform::slashed(&dir), "read-dir", e.to_string());
-                    continue;
-                }
-            };
-            for entry in listing {
-                let entry = match entry {
-                    Ok(e) => e,
+            let dirs = stack.split_off(stack.len().saturating_sub(ahead::FOLDERS));
+            let ahead: Vec<(&Path, bool)> = dirs.iter().map(|d| (&**d, true)).collect();
+            let ahead = self.look_at(&ahead, SyncMarks::Ignore);
+            self.check_cancelled()?;
+            for (dir, looked) in dirs.iter().zip(ahead) {
+                let looked = match looked {
+                    Ok(l) => l,
                     Err(e) => {
                         clean = false;
-                        self.error(&platform::slashed(&dir), "read-dir", e.to_string());
+                        seen &= *dir != task.abs;
+                        self.error(&platform::slashed(dir), "read-dir", e.to_string());
                         continue;
                     }
                 };
-                let path = entry.path();
-                if self.is_skipped(&path, &platform::slashed(&path)) {
-                    continue;
+                for e in looked.errors {
+                    clean = false;
+                    self.error(&platform::slashed(dir), "read-dir", e.to_string());
                 }
-                let meta = match platform::stat(&path) {
-                    Ok(m) => m,
-                    Err(e) => {
+                for child in looked.children {
+                    let meta = match child.seen {
+                        Seen::Skipped => continue,
+                        Seen::Whole(meta) | Seen::Told(meta) => meta,
                         // Held open by the system: the listing still knows its size.
-                        match entry.metadata() {
-                            Ok(md) if md.is_file() => {
-                                total.files += 1;
-                                total.bytes += md.len();
-                                self.counts.bytes_allocated += md.len();
-                            }
-                            _ => {
-                                clean = false;
-                                self.error(&platform::slashed(&path), "stat", e.to_string());
-                            }
+                        Seen::Failed(_, Some(told)) => {
+                            total.files += 1;
+                            total.bytes += told.size;
+                            self.counts.bytes_allocated += told.size;
+                            continue;
                         }
+                        Seen::Failed(e, None) => {
+                            clean = false;
+                            self.error(&child.slashed, "stat", e.to_string());
+                            continue;
+                        }
+                    };
+                    let crosses = meta.dev.is_some() && meta.dev != self.root_dev;
+                    if meta.kind == Kind::Dir && crosses {
                         continue;
                     }
-                };
-                let crosses = meta.dev.is_some() && meta.dev != self.root_dev;
-                if meta.kind == Kind::Dir && crosses {
-                    continue;
-                }
-                let first = self.tally(&meta);
-                match meta.kind {
-                    Kind::Dir => stack.push(path),
-                    Kind::File => {
-                        total.files += 1;
-                        if first {
-                            total.bytes += meta.size;
+                    let first = self.tally(&meta);
+                    match meta.kind {
+                        Kind::Dir => stack.push(child.path),
+                        Kind::File => {
+                            total.files += 1;
+                            if first {
+                                total.bytes += meta.size;
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }
@@ -1065,10 +1076,15 @@ impl Walker<'_> {
     }
 
     /// Levels 1 and 2: list, plan, hash, then write one directory.
-    fn scan_dir(&mut self, conn: &mut Connection, task: &DirTask) -> Result<Vec<DirTask>> {
+    fn scan_dir(
+        &mut self,
+        conn: &mut Connection,
+        task: &DirTask,
+        looked: std::io::Result<Looked>,
+    ) -> Result<Vec<DirTask>> {
         self.counts.dirs += 1;
         let dir_slashed = platform::slashed(&task.abs);
-        let listing = match self.read_dir(&task.abs) {
+        let looked = match looked {
             Ok(l) => l,
             Err(e) => {
                 // Unreadable: keep every row below as it was and say so.
@@ -1094,25 +1110,11 @@ impl Walker<'_> {
             }
         };
 
-        let mut listing_ok = true;
-        let mut children: Vec<(String, PathBuf)> = Vec::new();
-        for entry in listing {
-            match entry {
-                Ok(e) => children.push((platform::name_to_text(&e.file_name()), e.path())),
-                Err(e) => {
-                    listing_ok = false;
-                    self.error(&dir_slashed, "read-dir", e.to_string());
-                }
-            }
+        let mut listing_ok = looked.errors.is_empty();
+        for e in &looked.errors {
+            self.error(&dir_slashed, "read-dir", e.to_string());
         }
-        if self.opts.vanished_dirs.contains(&task.abs) {
-            children.clear();
-        }
-        children.sort();
-        let provider = match self.opts.sync_marks {
-            SyncMarks::Ignore => None,
-            _ => platform::marked(&task.abs, children.iter().map(|(name, _)| name.as_str())),
-        };
+        let (provider, mut children) = (looked.provider, looked.children);
         if let Some(provider) = provider {
             let known = |r: &SyncRoot| platform::is_within(&r.path, &dir_slashed);
             if !self.sync_roots.iter().any(known) {
@@ -1127,31 +1129,20 @@ impl Walker<'_> {
         let mut existing = store::live_children(conn, dir_id)?;
         let mut seen: HashSet<String> = HashSet::new();
         let mut excluded: HashSet<String> = HashSet::new();
-        if provider.is_some() && self.opts.sync_marks == SyncMarks::LeaveOut {
-            excluded.extend(children.drain(..).map(|(name, _)| name));
-        }
         let mut simple: Vec<Simple> = Vec::new();
         let mut files: Vec<FilePlan> = Vec::new();
 
-        // Side by side, which a network share answers many times faster than one by one.
-        let looked_at: Vec<_> = self.pool.install(|| {
-            let look = |(name, path): (String, PathBuf)| {
-                let slashed = platform::slashed(&path);
-                let skip = self.monitor.cancelled() || self.is_skipped(&path, &slashed);
-                let meta = (!skip).then(|| self.stat(&path));
-                (name, path, slashed, meta)
-            };
-            children.into_par_iter().map(look).collect()
-        });
+        self.settle(&mut children, &existing, task.level);
         self.check_cancelled()?;
-        for (name, path, slashed, meta) in looked_at {
-            let Some(meta) = meta else {
-                excluded.insert(name);
-                continue;
-            };
-            let meta = match meta {
-                Ok(m) => m,
-                Err(e) => {
+        for child in children {
+            let (name, path, slashed) = (child.name, child.path, child.slashed);
+            let meta = match child.seen {
+                Seen::Skipped => {
+                    excluded.insert(name);
+                    continue;
+                }
+                Seen::Whole(meta) | Seen::Told(meta) => meta,
+                Seen::Failed(e, _) => {
                     // Present but unreadable: keep its row, never call it deleted.
                     seen.insert(name);
                     self.error(&slashed, "stat", e.to_string());
@@ -1201,6 +1192,7 @@ impl Walker<'_> {
             self.tally(meta);
             let mut entry = self.entry(dir_id, name, meta, level);
             entry.note = *note;
+            let mut new = false;
             let entry_id = match existing.remove(name) {
                 Some(row) if row.kind == entry.kind => {
                     store::update_entry(&tx, row.entry_id, &entry)?;
@@ -1210,6 +1202,7 @@ impl Walker<'_> {
                     if let Some(row) = other {
                         self.end_row(&tx, &row, &child_rel(&task.rel, name), "changed")?;
                     }
+                    new = true;
                     store::insert_entry(&tx, &entry)?
                 }
             };
@@ -1220,6 +1213,7 @@ impl Walker<'_> {
                     rel: child_rel(&task.rel, name),
                     entry_id,
                     level: *level,
+                    new,
                 });
             }
         }
@@ -1397,13 +1391,7 @@ impl Walker<'_> {
         } else {
             wanted.clamp(1, highest)
         };
-        let same = old.as_ref().is_some_and(|o| {
-            o.kind == "file"
-                && o.size == meta.size
-                && o.mtime_ns == Some(meta.mtime_ns)
-                && o.ctime_ns == meta.ctime_ns
-                && o.file_id == meta.file_id
-        });
+        let same = old.as_ref().is_some_and(|o| is_same(o, meta));
         if meta.placeholder {
             return Ok((level, Plan::Placeholder { old, same }));
         }

@@ -73,7 +73,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
 - **`nasdedup-core`** - the schema and its numbered migrations (`migrations/*.sql`), the rules file, the scanner with delta scans, hashing, the platform layer, and the `Handler` trait. No CLI, no network.
   - `db.rs` - opens SQLite (WAL), applies migrations at start-up, refuses a newer schema.
   - `rules.rs` + `default_rules.toml` - path globs to scan levels, excludes, tags; versioned by content hash.
-  - `scan.rs` - the walk and the delta decisions; its module header is the reference for how a delta scan decides.
+  - `scan.rs` - the walk and the delta decisions; its module header is the reference for how a delta scan decides. `scan/ahead.rs` looks at several folders at once.
   - `store.rs` - every SQL statement the scanner runs. Portable SQL only.
   - `volumes.rs` - known volumes, connected or not, permanent or removable. `query.rs` - read-only questions about past scans. `space.rs` and `flags.rs` - what is worked out after a scan.
   - `duplicates.rs` - the duplicate and unpacked-archive reports; its module header says how things are counted. `reference.rs` - what the reference set has already. Both stand on `tree.rs` (folders, disks, marks).
@@ -88,7 +88,7 @@ Four decisions go beyond the brief and are recorded in [docs/PLAN.md § Decision
   - `search.rs` finds every copy of something by its name, `only.rs` what is on one disk only, and `peek.rs` opens one file of the index for a person to look at.
   - `compare.rs` - likely copies by size and samples, and confirming them. A likely copy is never treated as a certain one. `compare_and_open`, which the nightly rounds use, opens what it reads in full as a scan would.
   - `hash.rs` - SHA-256 + CRC32 + content sniff in one streaming pass.
-  - `platform/` - **all** OS-specific code: `unix.rs`, `windows.rs`, behind `FileMeta` and `VolumeInfo`; `identity.rs` (volume IDs), `names.rs` (names that are not Unicode), `space.rs` (what each system knows about used space), `sync.rs` (cloud sync roots).
+  - `platform/` - **all** OS-specific code: `unix.rs`, `windows.rs`, behind `FileMeta` and `VolumeInfo`; `listing.rs` (a folder with all its files at once, where a system has that), `identity.rs` (volume IDs), `names.rs` (names that are not Unicode), `space.rs` (what each system knows about used space), `sync.rs` (cloud sync roots).
   - `handler.rs` - the trait handlers implement (`id`, `version`, `sniff`, `index`), `IndexCtx`, and the `Registry` a scan is given.
   - `contents.rs` - level 3: runs a handler, enforces the limits, opens archives inside archives through scratch. Knows no path and no database.
   - `helper.rs` - the confined process handlers run in, and what the scanner and it say to each other; `platform/confine/` starts it and takes its rights away. Every program that scans calls `nasdedup_controller::helper::run_if_helper()` first in `main`. A handler can open nothing: no files, no libraries loaded late, no threads.

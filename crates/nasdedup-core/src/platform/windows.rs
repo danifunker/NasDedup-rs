@@ -12,7 +12,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
@@ -23,10 +23,10 @@ use windows_sys::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileBasicInfo, FileIdInfo, FileStandardInfo, GetDiskFreeSpaceExW, GetDriveTypeW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetLogicalDrives,
+    FileBasicInfo, FileIdBothDirectoryInfo, FileIdInfo, FileStandardInfo, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx, GetLogicalDrives,
     GetVolumeInformationW, GetVolumePathNameW, BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
-    FILE_ID_INFO, FILE_STANDARD_INFO,
+    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_STANDARD_INFO,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
 use windows_sys::Win32::System::Registry::{
@@ -37,7 +37,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
 };
 
-use super::{identity, FileMeta, Kind, VolumeInfo};
+use super::{identity, FileMeta, Kind, Listed, Listing, VolumeInfo};
 
 /// The right to read who owns a file. It gives no access to the content.
 const READ_CONTROL: u32 = 0x0002_0000;
@@ -191,11 +191,7 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
     let mtime_ticks = ((info.ftLastWriteTime.dwHighDateTime as i64) << 32)
         | info.ftLastWriteTime.dwLowDateTime as i64;
     let index = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
-    let placeholder = attrs
-        & (FILE_ATTRIBUTE_OFFLINE
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
-        != 0;
+    let placeholder = attrs & PLACEHOLDER != 0;
 
     Ok(FileMeta {
         kind,
@@ -211,6 +207,94 @@ pub fn stat(path: &Path) -> io::Result<FileMeta> {
         owner: may_read_owner.then(|| owner_of(handle)).flatten(),
         dev: Some(info.dwVolumeSerialNumber as u64),
         placeholder,
+    })
+}
+
+const PLACEHOLDER: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// A folder's names with what the folder itself knows of its files. `None` where the file system
+/// does not answer that.
+pub fn list_at_once(dir: &Path) -> io::Result<Option<Listing>> {
+    const NO_MORE_FILES: i32 = 18;
+    const FILE_NOT_FOUND: i32 = 2;
+    // Not a folder, no such question, not supported, a wrong parameter, no such level.
+    const CANNOT: [i32; 5] = [267, 1, 50, 87, 124];
+    // The right to list a folder is none to read a file.
+    #[allow(clippy::disallowed_methods)]
+    let folder = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)?;
+    // 64-bit words, since that is how the entries are aligned.
+    let mut answer = vec![0u64; 8 << 10];
+    let size = answer.len() * 8;
+    let (mut entries, mut errors) = (Vec::new(), Vec::new());
+    loop {
+        // SAFETY: an open folder, and a live buffer whose size is passed alongside.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                folder.as_raw_handle(),
+                FileIdBothDirectoryInfo,
+                answer.as_mut_ptr().cast(),
+                size as u32,
+            )
+        };
+        if ok == 0 {
+            let e = io::Error::last_os_error();
+            match e.raw_os_error() {
+                Some(NO_MORE_FILES | FILE_NOT_FOUND) => {}
+                Some(code) if entries.is_empty() && CANNOT.contains(&code) => return Ok(None),
+                _ if entries.is_empty() => return Err(e),
+                _ => errors.push(e),
+            }
+            return Ok(Some(Listing { entries, errors }));
+        }
+        let mut at = 0;
+        loop {
+            let head = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+            assert!(at + std::mem::size_of::<FILE_ID_BOTH_DIR_INFO>() <= size);
+            // SAFETY: an entry begins here, all of it in the buffer; any bits are valid.
+            let info: FILE_ID_BOTH_DIR_INFO =
+                unsafe { std::ptr::read_unaligned(answer.as_ptr().byte_add(at).cast()) };
+            let long = info.FileNameLength as usize / 2;
+            assert!(at + head + long * 2 <= size);
+            // SAFETY: the name follows its entry, as long as that says, in the buffer.
+            let name = unsafe {
+                std::slice::from_raw_parts(answer.as_ptr().byte_add(at + head).cast::<u16>(), long)
+            };
+            let dot = u16::from(b'.');
+            if name != [dot] && name != [dot, dot] {
+                entries.push(Listed {
+                    name: std::ffi::OsString::from_wide(name),
+                    meta: listed_file(&info),
+                    whole: false,
+                });
+            }
+            match info.NextEntryOffset as usize {
+                0 => break,
+                next => at += next,
+            }
+        }
+    }
+}
+
+/// What a folder knows of an ordinary file in it.
+fn listed_file(info: &FILE_ID_BOTH_DIR_INFO) -> Option<FileMeta> {
+    let attrs = info.FileAttributes;
+    let other = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | PLACEHOLDER;
+    (attrs & other == 0).then(|| FileMeta {
+        kind: Kind::File,
+        size: info.EndOfFile as u64,
+        allocated: Some(info.AllocationSize as u64),
+        mtime_ns: ticks_to_unix_ns(info.LastWriteTime),
+        ctime_ns: Some(ticks_to_unix_ns(info.ChangeTime)),
+        created_ns: (info.CreationTime > 0).then(|| ticks_to_unix_ns(info.CreationTime)),
+        file_id: (info.FileId != 0).then(|| format!("{:x}", info.FileId)),
+        nlink: None,
+        owner: None,
+        dev: None,
+        placeholder: false,
     })
 }
 

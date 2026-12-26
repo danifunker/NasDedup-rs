@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod confine;
 mod identity;
+mod listing;
 #[cfg(any(target_os = "linux", test))]
 mod mountinfo;
 mod names;
@@ -18,6 +19,7 @@ mod program;
 mod space;
 mod sync;
 
+pub use listing::{list, Listed, Listing};
 pub use names::{from_text as name_from_text, to_text as name_to_text};
 pub use program::run_lines;
 pub use space::{candidates as space_candidates, Candidate, Measure};

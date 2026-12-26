@@ -406,6 +406,52 @@ fn hard_links_are_read_once_and_counted_once() {
     assert!(fx.live_hash("a-link.bin").is_some());
 }
 
+// What a folder says of its files may be old for one with several names (NTFS), so a rescan that goes
+// by it must still see every change, also of a file that had one name when it was scanned.
+#[test]
+fn a_change_made_under_another_name_is_seen() {
+    let mut fx = Fixture::new();
+    let a = fx.write("in/a.bin", b"1111");
+    let b = fx.write("in/b.bin", b"2222");
+    let elsewhere = tempfile::tempdir_in(fx.root.parent().unwrap()).unwrap();
+    let (a2, b2) = (elsewhere.path().join("a2"), elsewhere.path().join("b2"));
+    fs::hard_link(&a, &a2).unwrap();
+    fx.scan();
+    fs::hard_link(&b, &b2).unwrap();
+    for (name, data) in [(&a2, b"111122"), (&b2, b"222233")] {
+        fs::write(name, data).unwrap();
+        bump_mtime(name, 10);
+    }
+    let report = fx.scan();
+    assert_eq!(report.counts.changed, 2, "{:?}", report.counts);
+    assert_eq!(
+        (fx.rows("in/a.bin").len(), fx.rows("in/b.bin").len()),
+        (2, 2)
+    );
+    let report = fx.scan();
+    assert_eq!((report.counts.unchanged, report.counts.changed), (2, 0));
+}
+
+// Folders are gone through several at a time: none is left out or taken twice, however they lie.
+#[test]
+fn every_folder_of_a_deep_and_wide_tree_is_scanned_once() {
+    let mut fx = Fixture::new();
+    for i in 0..60 {
+        fx.write(&format!("wide {i}/x/y.txt"), format!("{i}").as_bytes());
+    }
+    let deep: String = (0..30).map(|i| format!("d{i}/")).collect();
+    fx.write(&format!("{deep}z.txt"), b"z");
+    let first = fx.scan();
+    assert_eq!((first.counts.new, first.counts.dirs), (61, 151));
+    let rows = fx.entry_count();
+    fx.write("wide 7/x/new.txt", b"new");
+    fs::remove_dir_all(fx.root.join("wide 8")).unwrap();
+    let c = fx.scan().counts;
+    assert_eq!((c.new, c.unchanged, c.dirs), (1, 60, 149));
+    assert_eq!(c.hashed_files, 1);
+    assert_eq!(fx.entry_count(), rows + 1);
+}
+
 // `scan --path <dir>` rescans one subtree and must not judge anything outside it.
 #[test]
 fn a_subtree_scan_leaves_the_rest_of_the_volume_alone() {

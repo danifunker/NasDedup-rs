@@ -68,6 +68,10 @@ pub struct PathNaming {
 
 pub(crate) const HIDDEN: &str = "@syno/";
 
+/// Where macOS has the user's part of its own disk. Its folders are shown under `/`, and nobody
+/// knows them by this name.
+const MAC_DATA: &str = "/System/Volumes/Data";
+
 /// `/volume1` of a folder on a Synology's volume, such as `/volume1/Media`.
 pub(crate) fn nas_volume(mount: &str) -> Option<&str> {
     let number = mount.strip_prefix("/volume")?;
@@ -99,6 +103,9 @@ pub(crate) fn whole(mount: &str, filesystem: Option<&str>, path: &str) -> Option
         let whole = format!("{}/{path}", mount.trim_end_matches('/'));
         return Some(whole.replace('/', r"\"));
     }
+    if mount == MAC_DATA {
+        return Some(format!("/{path}"));
+    }
     // A Mac's own disk, and those beside it.
     let mac = filesystem == Some("apfs") || mount.starts_with("/Volumes/");
     mac.then(|| format!("{}/{path}", mount.trim_end_matches('/')))
@@ -108,6 +115,7 @@ pub(crate) fn whole(mount: &str, filesystem: Option<&str>, path: &str) -> Option
 pub(crate) fn drive(mount: &str) -> String {
     match mount.as_bytes().get(1) {
         Some(b':') => mount.replace('/', r"\"),
+        _ if mount == MAC_DATA => "Main disk".to_string(),
         _ => mount.to_string(),
     }
 }
@@ -147,6 +155,15 @@ fn in_address(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_on_a_mac_is_where_the_finder_has_it() {
+        let of = |mount: &str| whole(mount, Some("apfs"), "Users/me/a.txt").unwrap();
+        assert_eq!(of("/System/Volumes/Data"), "/Users/me/a.txt");
+        assert_eq!(of("/Volumes/Backup"), "/Volumes/Backup/Users/me/a.txt");
+        assert_eq!(drive("/System/Volumes/Data"), "Main disk");
+        assert_eq!(drive("/Volumes/Backup"), "/Volumes/Backup");
+    }
 
     #[test]
     fn a_path_can_be_written_for_every_system() {

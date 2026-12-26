@@ -984,7 +984,11 @@ impl AppController {
                 return format!("{whole} on {computer}");
             }
         }
+        // A Mac has no letter to tell a drive by, but a whole path that says it.
+        let is_mac =
+            |v: &&VolumeStatus| v.mount_point.as_deref().is_some_and(|m| m.starts_with('/'));
         paths::named(&self.naming, v, path)
+            .or_else(|| paths::elsewhere(v.filter(is_mac)?, path))
             .unwrap_or_else(|| format!("{} ({})", native(path), self.volume_name(volume)))
     }
 
@@ -998,7 +1002,7 @@ impl AppController {
         let name = v.label.clone().or_else(|| match &v.computer {
             Some(_) => mount.map(paths::drive),
             // Not the one share that was scanned last.
-            None => mount.map(|m| native(paths::nas_volume(m).unwrap_or(m))),
+            None => mount.map(|m| native(&paths::drive(paths::nas_volume(m).unwrap_or(m)))),
         });
         let name = name.unwrap_or_else(|| id.to_string());
         match &v.computer {

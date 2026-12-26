@@ -30,6 +30,10 @@ The tests run on GitHub's ARM machines, volume IDs and the paths of the Data vol
 
 The Mac app was gone through there too (`scripts/mac-app-tour.sh`). GitHub's Macs run with System Integrity Protection off, so they do not show what a normal Mac refuses to load; `installer/macos-dmg.sh` checks the linked libraries instead. Not tried: Full Disk Access, checking in the background with the app, pairing with a hub, and songs or films beside each other.
 
+### 1b3. Faster scans, and a busy hub
+
+A scan looks at 16 folders at once, and on Windows and a Mac asks a folder for all its files (2026-12-26). Measured on made-up trees on SSDs only: whether several folders at once help on the disks of a NAS, or a Mac that has nothing in memory yet, is not known. A hub that is still bringing its indexes together says so after 45 seconds and is asked again; tried with a made-up delay, not with millions of files.
+
 ### 1b2. The Linux app
 
 Not tried: a real hub, checking in the background, Wayland, a high resolution, opening files with other programs, and the `.rpm` on Fedora or openSUSE. Distributions older than GTK 4.14 have only the command; an AppImage would bring GTK along.
