@@ -36,7 +36,7 @@ desk = Atspi.get_desktop(0)
 apps = [desk.get_child_at_index(i) for i in range(desk.get_child_count())]
 app = next((a for a in apps if a and "nasdedup" in (a.get_name() or "").lower()), None)
 if app is None: sys.exit("no app")
-order = ["radio button", "check box", "toggle button", "button", "menu item"]
+order = ["radio button", "check box", "toggle button", "button", "push button", "menu item"]
 found = []
 def walk(node):
     try:
@@ -89,6 +89,8 @@ click() { xdotool mousemove "$1" "$2" click "${3:-1}"; sleep 0.6; }
 start() {
   NASDEDUP_THEME=$2 NASDEDUP_DB=$3 "$app" > "$out/app-$1.log" 2>&1 &
   pid=$!
+  # The first start takes longest on a machine that draws without a graphics card.
+  for i in $(seq 40); do xdotool search --name '^NasDedup$' > /dev/null 2>&1 && break; sleep 0.5; done
   sleep 5
   kill -0 $pid || { echo "it ended"; cat "$out/app-$1.log"; exit 1; }
 }
