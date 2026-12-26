@@ -20,6 +20,7 @@ fn command(tmp: &Path) -> Program {
     let mut c = Program::new(env!("CARGO_BIN_EXE_nasdedup-hub"));
     c.env("NASDEDUP_DB", tmp.join("data/nas-agent.db"));
     c.env_remove("NASDEDUP_NAS_NAME");
+    c.env("NASDEDUP_ANSWER_MS", "2000");
     c
 }
 
@@ -120,6 +121,7 @@ fn sync(db: &Path) -> Result<SyncReport, String> {
         LinkAction::Sync {
             compare: true,
             confirm: Vec::new(),
+            wait: false,
         },
     ) {
         LinkEffect::Synced(report) => Ok(report),
@@ -187,7 +189,22 @@ fn a_computer_is_let_in_sends_its_index_and_is_cleared_out_again() {
     let yes = pair(&db, &hub.agents, |a| decide("approve", a));
     assert!(matches!(yes, LinkEffect::Paired(_)), "{yes:?}");
 
+    // While it is at its indexes it says so at once, and has what was sent.
+    let at_it = nasdedup_core::db::WorkLock::take(&tmp.path().join("data/hub.db"));
+    let at_it = at_it.unwrap().expect("nobody else is at it");
     let first = sync(&db).unwrap();
+    assert!(first.busy && first.more_soon, "{first:?}");
+    drop(at_it);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let later = sync(&db).unwrap();
+        assert_eq!(later.entries, 0);
+        if !later.busy {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert!(first.entries >= 2, "{first:?}");
     let shown = printed(command(tmp.path()).args(["show", "computers"]));
     assert!(shown.contains("1 files"), "{shown}");

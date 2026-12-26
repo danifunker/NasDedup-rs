@@ -37,6 +37,17 @@ const PATIENCE: Duration = Duration::from_secs(15 * 60);
 const WAIT: Duration = Duration::from_secs(15 * 60);
 const STILL: Duration = Duration::from_secs(3);
 
+/// A computer that waits for an answer gives up after five minutes; it is told before that the
+/// hub is still at it.
+const SOON: Duration = Duration::from_secs(45);
+
+/// [`SOON`], or what a test says.
+fn soon() -> Duration {
+    let set = std::env::var("NASDEDUP_ANSWER_MS").ok();
+    let set = set.and_then(|ms| ms.parse().ok());
+    set.map_or(SOON, Duration::from_millis)
+}
+
 /// What every connection needs.
 pub struct Hub {
     pub store: Store,
@@ -318,7 +329,9 @@ fn converse(
                     channel.send(&Reply::Failed("this computer was removed".into()))?;
                     bail!("{} was removed", hello.hostname);
                 }
-                match sync::take(db, &computer.machine_id, &batch) {
+                let taken = sync::take(db, &computer.machine_id, &batch);
+                hub.store.changed();
+                match taken {
                     Ok(done) => channel.send(&Reply::Done(done))?,
                     Err(e) => {
                         channel.send(&Reply::Failed(format!("{e:#}")))?;
@@ -328,15 +341,31 @@ fn converse(
                 batches += 1;
             }
             Say::Finished { others, confirm } => {
-                // Before the answer, which depends on what the others have.
-                hub.store.combine()?;
                 hub.store.ask_for(&computer.machine_id, &confirm)?;
+                // Before the answer, which depends on what the others have.
+                match hub.store.is_together(soon()) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let later = Findings {
+                            more_soon: true,
+                            busy: true,
+                            ..Findings::default()
+                        };
+                        channel.send(&Reply::Finished(Box::new(later)))?;
+                        break;
+                    }
+                    Err(e) => {
+                        channel.send(&Reply::Failed(format!("{e:#}")))?;
+                        return Err(e);
+                    }
+                }
                 let known = hub.store.others(&computer.machine_id)?;
                 let news = known.digest()? != others;
                 let found = Findings {
                     sizes: hub.store.wanted(&computer.machine_id)?,
                     others: news,
                     more_soon: hub.compares && hub.store.look_closer(),
+                    busy: false,
                 };
                 channel.send(&Reply::Finished(Box::new(found)))?;
                 if news {

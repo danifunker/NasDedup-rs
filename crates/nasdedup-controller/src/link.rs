@@ -13,6 +13,7 @@ use nasdedup_core::compare::{compare, CompareOptions};
 use nasdedup_core::sync::{self, Findings, Hello, Others, Reply, Say, Sent, Welcome};
 use nasdedup_core::{db, platform, whereabouts, Db, ScanMonitor};
 use nasdedup_link::{connect, pair, write_private, Channel, DeviceKey, Secret, PORT};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::job::{Job, JobCtx, Notify};
@@ -20,6 +21,13 @@ use crate::{lock, share, Controller, Failure, FailureKind};
 
 /// How long the hub may take to answer: it may be storing a large batch, or be asleep.
 const PATIENCE: Duration = Duration::from_secs(300);
+/// Between two questions to a hub that is still bringing its indexes together, and for how long.
+const AGAIN: u64 = 30;
+const BUSY: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// In the database: the hub was too busy to say which files to sample for it.
+const OWED: &str = "hub_owes_sizes";
+
 const REACH: Duration = Duration::from_secs(20);
 
 /// What the agent keeps about its hub.
@@ -63,6 +71,8 @@ pub enum LinkAction {
         compare: bool,
         /// Entries whose copies the hub is to read in full too.
         confirm: Vec<i64>,
+        /// Ask a busy hub again until it has an answer, instead of saying [`SyncReport::busy`].
+        wait: bool,
     },
     /// The same after so many seconds, since the hub has more to say then.
     SyncSoon(u64),
@@ -96,6 +106,8 @@ pub struct SyncReport {
     pub sampled: u64,
     /// The hub still compares files of its own: asked again soon, it may know more.
     pub more_soon: bool,
+    /// It has everything, and is not done with it yet.
+    pub busy: bool,
 }
 
 /// The hub waits for somebody to let this computer in.
@@ -209,17 +221,23 @@ fn act(
         LinkAction::Pair { address } => {
             LinkEffect::Paired(status(Some(join(db, version, &address, ctx)?)))
         }
-        LinkAction::Sync { compare, confirm } => {
+        LinkAction::Sync {
+            compare,
+            confirm,
+            wait,
+        } => {
             let _alone = lock(db)?;
             let stopped = || ctx.cancelled();
-            LinkEffect::Synced(sync_now(db, version, compare, &confirm, &stopped)?)
+            LinkEffect::Synced(sync_now(db, version, compare, &confirm, wait, &stopped)?)
         }
         LinkAction::SyncSoon(seconds) => {
             if !pause(seconds, &|| ctx.cancelled()) {
                 return Ok(LinkEffect::Status(status(hub_of(db)?)));
             }
             let _alone = lock(db)?;
-            LinkEffect::Synced(sync_now(db, version, false, &[], &|| ctx.cancelled())?)
+            LinkEffect::Synced(sync_now(db, version, false, &[], false, &|| {
+                ctx.cancelled()
+            })?)
         }
         LinkAction::Watch(seconds) => {
             if !pause(seconds, &|| ctx.cancelled()) {
@@ -432,7 +450,7 @@ fn join(
     let (mut channel, number) = pair(reach(&address)?)?;
     channel.send(&request)?;
     let (public, key) = loop {
-        match channel.receive().context("the hub hung up")? {
+        match heard(&mut channel)? {
             PairAnswer::Waiting { url, port } => ctx.tell(Some(Approval {
                 page: page_of(&address, url, port),
                 number: number.clone(),
@@ -463,6 +481,7 @@ pub(crate) fn sync_now(
     version: &str,
     and_compare: bool,
     confirm: &[i64],
+    wait: bool,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<SyncReport, Failure> {
     let hub = hub_of(path)?.ok_or_else(|| {
@@ -471,7 +490,12 @@ pub(crate) fn sync_now(
     })?;
     let mut db = Db::open(path)?;
     let confirm = &whereabouts::samples_to_confirm(&db, confirm)?;
-    let (first, found) = once(&mut db, &hub, version, confirm, stopped)?;
+    let (first, mut found) = once(&mut db, &hub, version, confirm, stopped)?;
+    if wait {
+        found = until_ready(&mut db, &hub, version, found, stopped)?;
+    }
+    let and_compare = and_compare || (!found.busy && db.meta(OWED)?.as_deref() == Some("1"));
+    db.set_meta(OWED, if found.busy { "1" } else { "0" })?;
     let mut report = SyncReport {
         address: hub.address.clone(),
         folders: first.folders,
@@ -481,6 +505,7 @@ pub(crate) fn sync_now(
         anew: first.anew,
         sampled: 0,
         more_soon: found.more_soon,
+        busy: found.busy,
     };
     if and_compare && !found.sizes.is_empty() && !stopped() {
         let options = CompareOptions {
@@ -490,13 +515,31 @@ pub(crate) fn sync_now(
         let done = compare(&mut db, &options, &Until(stopped))?;
         report.sampled = done.sampled + done.hashed;
         if report.sampled > 0 && !stopped() {
-            let (more, found) = once(&mut db, &hub, version, &[], stopped)?;
+            let (more, mut found) = once(&mut db, &hub, version, &[], stopped)?;
+            if wait {
+                found = until_ready(&mut db, &hub, version, found, stopped)?;
+            }
             report.folders += more.folders;
             report.entries += more.entries;
-            report.more_soon = found.more_soon;
+            (report.more_soon, report.busy) = (found.more_soon, found.busy);
         }
     }
     Ok(report)
+}
+
+/// Ask a hub that is busy again and again. What it says last may still be that it is.
+fn until_ready(
+    db: &mut Db,
+    hub: &Hub,
+    version: &str,
+    mut found: Findings,
+    stopped: &dyn Fn() -> bool,
+) -> anyhow::Result<Findings> {
+    let since = std::time::Instant::now();
+    while found.busy && since.elapsed() < BUSY && pause(AGAIN, stopped) {
+        found = once(db, hub, version, &[], stopped)?.1;
+    }
+    Ok(found)
 }
 
 struct Until<'a>(&'a (dyn Fn() -> bool + Sync));
@@ -539,11 +582,14 @@ fn once(
         Reply::Failed(why) => bail!("the hub failed: {why}"),
         _ => bail!("the hub answered something else"),
     };
+    if found.busy {
+        return Ok((sent, found));
+    }
     sync::want(db, &found.sizes)?;
     if found.others {
         let mut others = Others::default();
         loop {
-            match channel.receive().context("the hub hung up")? {
+            match heard(&mut channel)? {
                 Reply::Others(more) if more.copies.is_empty() && more.sizes.is_empty() => break,
                 Reply::Others(more) => {
                     others.copies.extend(more.copies);
@@ -560,7 +606,23 @@ fn once(
 
 fn ask(channel: &mut Channel<TcpStream>, say: &Say) -> anyhow::Result<Reply> {
     channel.send(say)?;
-    channel.receive().context("the hub hung up")
+    heard(channel)
+}
+
+/// The hub's next message. When none comes in time that is another trouble than a line that broke.
+fn heard<T: DeserializeOwned>(channel: &mut Channel<TcpStream>) -> anyhow::Result<T> {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    channel.receive().map_err(|e| {
+        // Which of the two it is differs by system.
+        let late = |io: &std::io::Error| matches!(io.kind(), TimedOut | WouldBlock);
+        match e.chain().filter_map(|c| c.downcast_ref()).any(late) {
+            true => anyhow::anyhow!(
+                "it did not answer for {} minutes. It may be busy; the next check asks it again",
+                PATIENCE.as_secs() / 60
+            ),
+            false => e.context("the hub hung up"),
+        }
+    })
 }
 
 #[cfg(test)]

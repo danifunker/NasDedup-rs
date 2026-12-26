@@ -1633,6 +1633,7 @@ impl AppController {
             true => self.talk(LinkAction::Sync {
                 compare: true,
                 confirm,
+                wait: false,
             }),
             false => Vec::new(),
         }

@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -36,7 +36,23 @@ pub struct Store {
     now: Arc<Mutex<Option<String>>>,
     /// The copy of it that computers fetch.
     shot: Arc<Mutex<Option<Snapshot>>>,
+    /// How far bringing the indexes together is.
+    together: Arc<(Mutex<Together>, Condvar)>,
 }
+
+/// Changes are counted, so that one that comes while the indexes are brought together is not
+/// taken for one that is in there.
+struct Together {
+    changes: u64,
+    /// So many of them are in the combined index, and since when.
+    done: u64,
+    at: Option<Instant>,
+    running: bool,
+    failed: Option<String>,
+}
+
+/// The web pages change the hub's own index without a word, so it is looked at again by then.
+const OLD: Duration = Duration::from_secs(60 * 60);
 
 /// A copy of the combined index at rest, and what each of its blocks is.
 pub struct Snapshot {
@@ -44,6 +60,17 @@ pub struct Snapshot {
     pub path: PathBuf,
     pub size: u64,
     pub sums: Vec<share::BlockSum>,
+}
+
+/// The thread that brings the indexes together ended, and why it failed if it did.
+struct Ended(Store, Option<String>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let mut now = self.0.together();
+        (now.running, now.failed) = (false, self.1.take());
+        self.0.together.1.notify_all();
+    }
 }
 
 /// Whatever becomes of a change, its stamp is looked at again.
@@ -91,6 +118,17 @@ impl Store {
             asked: Arc::default(),
             now: Arc::default(),
             shot: Arc::default(),
+            // What was there before this program started is not known to be in it.
+            together: Arc::new((
+                Mutex::new(Together {
+                    changes: 1,
+                    done: 0,
+                    at: None,
+                    running: false,
+                    failed: None,
+                }),
+                Condvar::new(),
+            )),
         }
     }
 
@@ -219,14 +257,62 @@ impl Store {
         }
         let _alone = self.alone()?;
         let _news = News(self);
+        let changes = self.together().changes;
         match self.bring_together() {
             Err(e) if is_damaged(&e) => {
                 log::warn!("the combined index was damaged and is made again: {e:#}");
                 delete(&self.all)?;
-                self.bring_together()
+                self.bring_together()?;
             }
-            done => done,
+            done => done?,
         }
+        let mut now = self.together();
+        (now.done, now.at) = (now.done.max(changes), Some(Instant::now()));
+        self.together.1.notify_all();
+        Ok(())
+    }
+
+    fn together(&self) -> MutexGuard<'_, Together> {
+        let lock = self.together.0.lock();
+        lock.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A computer sent something.
+    pub fn changed(&self) {
+        self.together().changes += 1;
+    }
+
+    /// Whether all that changed until now is in the combined index, after waiting so long for it.
+    /// That can take many minutes, and goes on on a thread of its own meanwhile.
+    pub fn is_together(&self, within: Duration) -> Result<bool> {
+        let until = Instant::now() + within;
+        let mut now = self.together();
+        if !now.running && now.at.is_some_and(|at| at.elapsed() > OLD) {
+            now.changes += 1;
+        }
+        let wanted = now.changes;
+        now.failed = now.failed.take().filter(|_| now.running);
+        while now.done < wanted {
+            if let Some(why) = &now.failed {
+                bail!("the indexes could not be brought together: {why}");
+            }
+            if !now.running {
+                let store = self.clone();
+                let work = move || {
+                    let mut ended = Ended(store, Some("it broke off".into()));
+                    ended.1 = ended.0.combine().err().map(|e| format!("{e:#}"));
+                };
+                std::thread::Builder::new().spawn(work)?;
+                now.running = true;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            let waited = self.together.1.wait_timeout(now, left);
+            now = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        Ok(true)
     }
 
     fn bring_together(&self) -> Result<()> {
@@ -450,6 +536,36 @@ mod tests {
             assert!(Instant::now() < until);
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    // A computer is answered soon, however long the hub is at its indexes.
+    #[test]
+    fn nobody_waits_for_indexes_that_are_brought_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(tmp.path().join("own.db"), tmp.path().join("hub.db"));
+        let pc = store.open(PC).unwrap();
+        let sql = "INSERT INTO machines (machine_id, hostname, os, arch, agent_version)
+                   VALUES (?1, 'PC', '', '', '')";
+        pc.conn.execute(sql, [PC]).unwrap();
+        drop(pc);
+        let long = Duration::from_secs(30);
+        let short = Duration::from_millis(50);
+        let busy = store.alone().unwrap();
+        assert!(!store.is_together(short).unwrap());
+        assert!(!store.is_together(short).unwrap());
+        drop(busy);
+        assert!(store.is_together(long).unwrap());
+        // With nothing new it is not done again, and with something it is.
+        let busy = store.alone().unwrap();
+        assert!(store.is_together(short).unwrap());
+        store.changed();
+        assert!(!store.is_together(short).unwrap());
+        // This one came too late for the one that runs by now.
+        drop(busy);
+        store.changed();
+        assert!(store.is_together(long).unwrap());
+        let now = store.together();
+        assert_eq!(now.done, now.changes);
     }
 
     #[test]

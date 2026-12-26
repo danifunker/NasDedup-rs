@@ -734,7 +734,9 @@ impl<'a> Service<'a> {
         let version = first.map_or(String::new(), |s| s.agent_version.clone());
         let ctx = self.ctx;
         let samples = self.req.compare.is_some();
-        match sync_now(&self.req.db, &version, samples, &[], &|| ctx.cancelled()) {
+        match sync_now(&self.req.db, &version, samples, &[], true, &|| {
+            ctx.cancelled()
+        }) {
             Ok(r) => {
                 self.say(format!(
                     "sent the hub {} folders and what is in {} archives; {} files sampled for it",

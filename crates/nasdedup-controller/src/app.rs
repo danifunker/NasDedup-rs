@@ -1662,6 +1662,7 @@ impl AppController {
         self.talk(LinkAction::Sync {
             compare: true,
             confirm,
+            wait: false,
         })
     }
 
@@ -1706,6 +1707,7 @@ impl AppController {
                     self.hub_answered(r.more_soon);
                     self.files_changed();
                     self.last_result = match r.folders {
+                        0 if r.busy => "Your NAS is still working out what is where".into(),
                         0 => "The comparison with your NAS is up to date".into(),
                         n => format!("Sent your NAS {} that changed", counted(n, "folder")),
                     };

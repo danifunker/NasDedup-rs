@@ -40,6 +40,7 @@ pub fn run(globals: &GlobalFlags, cmd: HubCommand) -> Result<i32> {
         HubCommand::Sync { no_compare } => LinkAction::Sync {
             compare: !no_compare,
             confirm: Vec::new(),
+            wait: true,
         },
         HubCommand::Status => LinkAction::Status,
         HubCommand::Leave => LinkAction::Leave,
@@ -95,6 +96,9 @@ fn print_sync(r: &SyncReport) {
             "{} files were sampled, since the hub has some of the same size",
             r.sampled
         );
+    }
+    if r.busy {
+        println!("the hub is still bringing the indexes together; sync again later");
     }
     for (volume, why) in &r.refused {
         println!("Warning: volume {volume} was left out: {why}");

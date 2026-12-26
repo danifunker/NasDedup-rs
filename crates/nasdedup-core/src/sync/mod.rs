@@ -164,6 +164,9 @@ pub struct Findings {
     pub others: bool,
     /// It still compares files of its own, so there may be more to say soon.
     pub more_soon: bool,
+    /// It is still bringing the indexes together, so nothing above says anything yet.
+    #[serde(default)]
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
