@@ -82,7 +82,8 @@ jobs:
       - uses: actions/checkout@v6
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb adwaita-icon-theme fonts-cantarell imagemagick
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev xvfb adwaita-icon-theme fonts-cantarell imagemagick \
+            xdotool x11-apps x11-utils dbus at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -91,3 +92,10 @@ jobs:
         run: |
           cargo build --locked -p nasdedup-agent -p nasdedup-gtk --features nasdedup-gtk/app
           cargo test --locked -p nasdedup-gtk --features app
+      - name: Go through it
+        run: bash scripts/linux-app-tour.sh target/debug/nasdedup-gtk target/debug/nasdedup shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-linux
+          path: shots
