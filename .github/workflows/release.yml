@@ -443,6 +443,10 @@ jobs:
           VERSION=$(echo "$RELEASE_VERSION" | tr - .)
           cargo build --locked --release -p nasdedup-gtk --features app
           strip target/release/nasdedup-gtk
+          # Ours is built in; the .rpm would not ask for the system's.
+          needed=$(readelf -d target/release/nasdedup-gtk | grep NEEDED)
+          echo "$needed"
+          ! grep -E 'lzma|zstd|bz2|sqlite' <<< "$needed" || exit 1
           desktop-file-validate crates/nasdedup-gtk/data/io.github.danifunker.NasDedup.desktop
           cargo deb -p nasdedup-gtk --no-build --no-strip --deb-version "$VERSION" --output nasdedup-app.deb
           cargo generate-rpm -p crates/nasdedup-gtk --auto-req disabled --set-metadata "version = \"$VERSION\"" --output nasdedup-app.rpm

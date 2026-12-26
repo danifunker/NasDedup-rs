@@ -25,6 +25,16 @@ work=$(mktemp -d)
 keychain=$work/signing.keychain-db
 trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$work"' EXIT
 
+# A library of Homebrew's is on the build machine and on nobody else's.
+for one in "$program" "$command"; do
+  libraries=$(otool -arch all -L "$one" | awk '/^\t/ { print $1 }' | sort -u)
+  [ -n "$libraries" ] || { echo "error: cannot tell what $one is linked to" >&2; exit 1; }
+  if foreign=$(grep -v -E '^(/usr/lib/|/System/Library/)' <<< "$libraries"); then
+    echo "error: $one needs libraries that are not part of macOS: $foreign" >&2
+    exit 1
+  fi
+done
+
 identity=-
 stamp=--timestamp=none
 if [ -n "${MACOS_CERTIFICATE:-}" ]; then

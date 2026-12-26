@@ -14,7 +14,8 @@ default = ["gzip", "bzip2", "xz", "zstd", "zip", "tar", "sevenz", "rar", "lha", 
 gzip = ["dep:flate2"]
 # bzip2 0.6 defaults to the pure-Rust libbz2-rs-sys.
 bzip2 = ["dep:bzip2"]
-# liblzma builds its bundled C sources with `cc`.
+# liblzma builds its bundled C sources with `cc`; without `static` it links a copy it finds on the
+# build machine, which others do not have.
 xz = ["dep:liblzma"]
 # The C libzstd, built by zstd-sys with `cc`.
 zstd = ["dep:zstd"]
@@ -74,7 +75,7 @@ serde.workspace = true
 serde_json.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 bzip2 = { version = "0.6", optional = true }
-liblzma = { version = "0.4", optional = true }
+liblzma = { version = "0.4", optional = true, features = ["static"] }
 zstd = { version = "0.14", optional = true }
 # Without threads, which a confined helper may not start.
 rars = { version = "0.13.6", optional = true, default-features = false, features = ["cjk-names"] }
