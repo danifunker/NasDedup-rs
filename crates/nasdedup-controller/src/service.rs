@@ -1309,7 +1309,13 @@ mod tests {
         Db::open(&req.db).unwrap().conn.execute(forget, []).unwrap();
         run(req.clone(), "scanning");
         let (said, _) = run(req, "the next round starts");
-        assert!(said[0].starts_with("scanning"), "{said:?}");
+        // The first folder may have been done before the stop came.
+        let first = &said[0];
+        assert!(first.starts_with("scanning") || first.contains("was scanned before"));
+        assert!(
+            said.iter().any(|l| l.contains("the report is in")),
+            "{said:?}"
+        );
     }
 
     #[test]
