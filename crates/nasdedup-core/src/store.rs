@@ -20,6 +20,7 @@ pub struct Row {
     pub ctime_ns: Option<i64>,
     pub file_id: Option<String>,
     pub nlink: Option<u64>,
+    pub allocated: Option<u64>,
     pub detected_type: Option<String>,
     pub content_hash: Option<Vec<u8>>,
     pub crc32: Option<u32>,
@@ -27,7 +28,8 @@ pub struct Row {
 }
 
 const ROW_COLUMNS: &str = "entry_id, dir_id, name, kind, size, mtime_ns, ctime_ns, file_id, \
-                           detected_type, content_hash, crc32, deleted_in_scan, nlink";
+                           detected_type, content_hash, crc32, deleted_in_scan, nlink, \
+                           allocated_size";
 
 fn row_from(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -44,6 +46,7 @@ fn row_from(r: &SqlRow<'_>) -> rusqlite::Result<Row> {
         crc32: r.get::<_, Option<i64>>(10)?.map(|c| c as u32),
         deleted_in_scan: r.get(11)?,
         nlink: r.get::<_, Option<i64>>(12)?.map(|n| n as u64),
+        allocated: r.get::<_, Option<i64>>(13)?.map(|n| n as u64),
     })
 }
 

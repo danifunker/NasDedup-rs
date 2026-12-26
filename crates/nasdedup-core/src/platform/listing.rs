@@ -5,7 +5,8 @@
 //! - **macOS** (`getattrlistbulk`) says all there is to know of an ordinary file.
 //! - **Windows** says all but who owns it and how many names it has. What it says is a copy kept
 //!   with the folder, which is only brought up to date under the name a file was opened by: of a
-//!   file with several names it may be old. So it is good to see that nothing changed in a file
+//!   file with several names it may be old, and of a compressed one it says another size on the
+//!   disk. So it is good to see that nothing changed in a file
 //!   that has one, and for no more.
 //! - **Linux** has nothing of the kind. There the names come in the order of the file IDs, which
 //!   is about the order in which a disk has what is asked for next.

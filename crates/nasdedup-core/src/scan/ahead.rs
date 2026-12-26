@@ -153,7 +153,8 @@ impl Walker<'_> {
             };
             let row = known.get(&child.name);
             if let Some(row) = row.filter(|r| self.stands(r, told, &child.slashed, level)) {
-                told.nlink = row.nlink;
+                // Of a file the system keeps compressed, a folder says more than it takes.
+                (told.nlink, told.allocated) = (row.nlink, row.allocated);
                 child.seen = Seen::Whole(told.clone());
             } else {
                 let told = told.clone();
