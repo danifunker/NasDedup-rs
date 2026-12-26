@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 
 use crate::scan::{RulesChoice, ScanRequest};
 use crate::service::{ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay};
-use crate::{CompareOptions, Controller, Failure, FailureKind, NoNotify, Verify};
+use crate::{CompareOptions, Controller, Failure, FailureKind, NoNotify, SyncMarks, Verify};
 
 /// What it is told apart by in each system.
 const NAME: &str = "NasDedup";
@@ -48,8 +48,12 @@ fn settings(db: &Path) -> Map<String, Value> {
 
 /// The folders the user chose, in the app or here.
 pub fn folders(db: &Path) -> Vec<PathBuf> {
+    paths_in(db, "folders")
+}
+
+fn paths_in(db: &Path, name: &str) -> Vec<PathBuf> {
     let all = settings(db);
-    let all = all.get("folders").and_then(Value::as_array).cloned();
+    let all = all.get(name).and_then(Value::as_array).cloned();
     let all = all.unwrap_or_default().into_iter();
     all.filter_map(|f| f.as_str().map(PathBuf::from)).collect()
 }
@@ -308,17 +312,37 @@ pub fn turn_off(db: &Path) -> Result<(), Failure> {
     }
 }
 
+/// The folders to scan for those the user chose. `/` stands for all of this computer.
+pub(crate) fn to_scan(chosen: &[PathBuf]) -> Vec<PathBuf> {
+    let each = chosen.iter().flat_map(|f| platform::own_disks(f).0);
+    each.collect()
+}
+
+/// What to leave out of them: synced folders, some of whose files may only be online, what
+/// the user left out, and the parts of the system where all of the computer was chosen.
+pub(crate) fn to_leave_out(chosen: &[PathBuf], left_out: &[PathBuf]) -> Vec<String> {
+    let mut out: Vec<String> = platform::sync_roots().into_iter().map(|r| r.path).collect();
+    let system = chosen.iter().flat_map(|f| platform::own_disks(f).1);
+    // As a scan finds it, which follows no link.
+    let real = |p: &PathBuf| platform::canonical(p).unwrap_or_else(|_| p.clone());
+    let more = left_out.iter().map(real).chain(system);
+    out.extend(more.map(|p| platform::slashed(&p)));
+    out.retain(|p| !p.trim_end_matches('/').is_empty());
+    out
+}
+
 fn request(db: &Path, version: &str, all: &Map<String, Value>) -> ServiceRequest {
     let flag = |name: &str| all.get(name).and_then(Value::as_bool) == Some(true);
     let full_speed = flag("full_speed");
-    // Files that are only online are never read, and neither is the rest of those folders.
-    let clouds: Vec<String> = platform::sync_roots().into_iter().map(|r| r.path).collect();
+    let chosen = folders(db);
+    let left_out = to_leave_out(&chosen, &paths_in(db, "left_out"));
     let scan = |path: PathBuf| ScanRequest {
         path,
         db: db.to_path_buf(),
         rules: RulesChoice::Builtin,
-        exclude: clouds.clone(),
+        exclude: left_out.clone(),
         own_folders: Vec::new(),
+        marks: SyncMarks::LeaveOut,
         verify: Verify::None,
         threads: 0,
         full_speed,
@@ -327,7 +351,7 @@ fn request(db: &Path, version: &str, all: &Map<String, Value>) -> ServiceRequest
         agent_version: version.to_string(),
     };
     ServiceRequest {
-        scans: folders(db).into_iter().map(scan).collect(),
+        scans: to_scan(&chosen).into_iter().map(scan).collect(),
         shares: Vec::new(),
         db: db.to_path_buf(),
         at: at(all),

@@ -41,8 +41,8 @@ use crate::{
     DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Found, Group, ItemKind,
     JunkReport, Mark, Notify, OnlyReport, Overview, PathNaming, PathStyle, PhotoReport,
     ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SenderRow,
-    SiblingReport, SiblingRow, Side, SongReport, SpaceReport, Standing, UsageRow, Verify,
-    VideoReport, VolumeFigures, VolumeState, VolumeStatus,
+    SiblingReport, SiblingRow, Side, SongReport, SpaceReport, Standing, SyncMarks, UsageRow,
+    Verify, VideoReport, VolumeFigures, VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -1726,7 +1726,7 @@ impl AppController {
     }
 
     fn start_scan(&mut self, path: PathBuf, quick: bool) -> Vec<AppEffect> {
-        self.scan_with(path, quick, self.full_speed, Vec::new())
+        self.scan_with(path, quick, self.full_speed, Vec::new(), SyncMarks::Label)
     }
 
     fn scan_with(
@@ -1735,6 +1735,7 @@ impl AppController {
         quick: bool,
         full_speed: bool,
         exclude: Vec<String>,
+        marks: SyncMarks,
     ) -> Vec<AppEffect> {
         self.leave_waiting();
         let request = ScanRequest {
@@ -1743,6 +1744,7 @@ impl AppController {
             rules: RulesChoice::Builtin,
             exclude,
             own_folders: Vec::new(),
+            marks,
             verify: Verify::None,
             threads: 0,
             full_speed,
@@ -1844,6 +1846,7 @@ impl AppController {
                 ScanEffect::Finished(report) => {
                     self.last_result = summary(&report);
                     self.problems_of = None;
+                    self.found_synced(&report.sync_roots);
                     match (self.home.checking(), report.completed) {
                         (true, true) => out.extend(self.next_folder()),
                         (true, false) => {
@@ -2025,7 +2028,7 @@ impl Controller for AppController {
             }
             AppAction::FolderPicked(None) => return Vec::new(),
             AppAction::FolderPicked(Some(path)) if !self.home.advanced => {
-                return self.folder_added(path)
+                return self.folder_picked(path)
             }
             AppAction::FolderPicked(Some(path)) => return self.scan_or_ask(path),
             AppAction::Answer(button) => return self.answer(button),
@@ -2341,6 +2344,77 @@ mod tests {
         assert!(fx.app.places("nothing").is_empty());
         let found = ("Found more than once", "0 folders, 1 file".to_string());
         assert!(fx.app.overview().contains(&found));
+    }
+
+    // Everything but a folder: one can be left out, and a synced one is without being asked.
+    #[test]
+    fn a_folder_can_be_left_out_and_a_synced_one_always_is() {
+        let mut fx = Fixture::new();
+        let tree = fx.tmp.path().join("tree");
+        for (file, text) in [
+            ("private/diary.txt", "mine"),
+            ("SynologyDrive/plan.txt", "ours"),
+            ("SynologyDrive/deep/more.txt", "also ours"),
+        ] {
+            let path = tree.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let live = |fx: &Fixture, name: &str| -> i64 {
+            let sql = "SELECT COUNT(*) FROM entries WHERE name = ?1 AND deleted_in_scan IS NULL";
+            let db = nasdedup_core::Db::open(&fx.app.db).unwrap();
+            db.conn.query_row(sql, [name], |r| r.get(0)).unwrap()
+        };
+        fx.app.press(Act::Home);
+        fx.press("No, only check this computer");
+        fx.press("Continue");
+        fx.app.home.offers.clear();
+        fx.app.home.clouds.clear();
+        fx.press("Add a folder...");
+        fx.app.apply(AppAction::FolderPicked(Some(tree.clone())));
+        fx.press("Start");
+        assert!(fx.settle().is_empty());
+        assert_eq!((live(&fx, "diary.txt"), live(&fx, "more.txt")), (1, 1));
+
+        // The sync program is there now, and the user wants no look at the other folder.
+        std::fs::create_dir(tree.join("SynologyDrive/.SynologyWorkingDirectory")).unwrap();
+        fx.app.press(Act::ChooseFolders);
+        let pick = fx.press("Leave out a folder...");
+        assert!(matches!(pick[0], AppEffect::PickFolder { .. }));
+        let private = tree.join("private");
+        fx.app.apply(AppAction::FolderPicked(Some(private.clone())));
+        let named = |fx: &Fixture, path: &Path| {
+            let lines = fx.screen().lines;
+            let found = lines.into_iter().find(|l| Path::new(&l.title) == path);
+            found.map(|l| l.detail)
+        };
+        assert!(named(&fx, &private).unwrap().contains("you chose so"));
+        fx.press("Start");
+        assert!(fx.settle().is_empty());
+        for gone in ["diary.txt", "plan.txt", "more.txt"] {
+            assert_eq!(live(&fx, gone), 0, "{gone}");
+        }
+        assert_eq!(live(&fx, "a.txt"), 1);
+        assert!(private.join("diary.txt").exists());
+
+        // Both are named with the reason, also after a restart, and one can be taken back.
+        let db = fx.app.db.clone();
+        fx.app = AppController::new(Arc::new(NoNotify), db, "test");
+        assert!(fx.settle().is_empty());
+        fx.app.press(Act::ChooseFolders);
+        let drive = platform::canonical(&tree).unwrap().join("SynologyDrive");
+        let why = named(&fx, &drive).unwrap();
+        assert!(why.contains("Synology Drive syncs it"), "{why}");
+        fx.app.press(Act::AddFolder);
+        let told = fx
+            .app
+            .apply(AppAction::FolderPicked(Some(drive.join("deep"))));
+        assert!(matches!(told[0], AppEffect::Alert { .. }), "{told:?}");
+        fx.app.press(Act::TakeBack(0));
+        assert!(named(&fx, &private).is_none());
+        fx.press("Start");
+        assert!(fx.settle().is_empty());
+        assert_eq!((live(&fx, "diary.txt"), live(&fx, "plan.txt")), (1, 0));
     }
 
     // A scan can end while the last one's figures are still being worked out.

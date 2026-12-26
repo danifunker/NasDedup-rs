@@ -34,7 +34,8 @@
 //! file is hashed again: an ID made up at each mount may be another file's.
 //!
 //! A folder a cloud service syncs is labelled with the service (`dirs.sync_provider`),
-//! whether or not its files are placeholders.
+//! whether or not its files are placeholders. So is one with a sync program's mark in it,
+//! or it is left out, as [`SyncMarks`] says: then what is recorded there ends as excluded.
 //!
 //! Rescanning a folder that is itself gone ends its rows ([`end_deleted_root`]),
 //! provided the folder above it can be read and shows that it is gone.
@@ -81,6 +82,18 @@ pub enum Verify {
     All,
 }
 
+/// What a sync program's mark in a folder means to a scan (`platform::marked`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SyncMarks {
+    /// Nothing: on a hub these are the originals.
+    #[default]
+    Ignore,
+    /// The folder is labelled, and scanned like any other.
+    Label,
+    /// Nothing in it is recorded.
+    LeaveOut,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
     pub root: PathBuf,
@@ -117,6 +130,7 @@ pub struct ScanOptions {
     pub scratch_dir: Option<PathBuf>,
     /// The folders cloud services sync; `None` asks this machine.
     pub sync_roots: Option<Vec<SyncRoot>>,
+    pub sync_marks: SyncMarks,
 }
 
 impl ScanOptions {
@@ -138,6 +152,7 @@ impl ScanOptions {
             helper: None,
             scratch_dir: None,
             sync_roots: None,
+            sync_marks: SyncMarks::Ignore,
         }
     }
 }
@@ -1094,11 +1109,27 @@ impl Walker<'_> {
             children.clear();
         }
         children.sort();
+        let provider = match self.opts.sync_marks {
+            SyncMarks::Ignore => None,
+            _ => platform::marked(&task.abs, children.iter().map(|(name, _)| name.as_str())),
+        };
+        if let Some(provider) = provider {
+            let known = |r: &SyncRoot| platform::is_within(&r.path, &dir_slashed);
+            if !self.sync_roots.iter().any(known) {
+                self.sync_roots.push(SyncRoot {
+                    path: dir_slashed.clone(),
+                    provider: provider.to_string(),
+                });
+            }
+        }
 
         let dir_id = self.dirs.id(conn, &task.rel)?;
         let mut existing = store::live_children(conn, dir_id)?;
         let mut seen: HashSet<String> = HashSet::new();
         let mut excluded: HashSet<String> = HashSet::new();
+        if provider.is_some() && self.opts.sync_marks == SyncMarks::LeaveOut {
+            excluded.extend(children.drain(..).map(|(name, _)| name));
+        }
         let mut simple: Vec<Simple> = Vec::new();
         let mut files: Vec<FilePlan> = Vec::new();
 

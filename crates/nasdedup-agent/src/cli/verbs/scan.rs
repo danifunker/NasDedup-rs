@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Args;
 use nasdedup_controller::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
-use nasdedup_controller::{ScanReport, Verify};
+use nasdedup_controller::{ScanReport, SyncMarks, Verify};
 
 use crate::cli::drive::{self, Waker};
 use crate::cli::exit;
@@ -81,6 +81,7 @@ pub fn run(globals: &GlobalFlags, args: ScanArgs) -> Result<i32> {
         },
         exclude: Vec::new(),
         own_folders: Vec::new(),
+        marks: SyncMarks::Label,
         verify: match (args.verify, args.verify_sample) {
             (false, _) => Verify::None,
             (true, None) | (true, Some(100)) => Verify::All,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
+use nasdedup_core::scan::SyncMarks;
 use nasdedup_core::{
     alike, platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules,
     ScanMonitor, ScanOptions, ScanReport, Verify,
@@ -32,6 +33,8 @@ pub struct ScanRequest {
     pub exclude: Vec<String>,
     /// Folders this program writes to; never scanned, by whatever name they are found.
     pub own_folders: Vec<PathBuf>,
+    /// What to do about folders a sync program marked.
+    pub marks: SyncMarks,
     pub verify: Verify,
     /// Hashing threads; 0 for the default.
     pub threads: usize,
@@ -269,6 +272,7 @@ fn options(req: &ScanRequest, root: PathBuf, rules: Rules) -> ScanOptions {
     opts.volume_id = req.volume_id.clone();
     opts.verify = req.verify;
     opts.quick = req.quick;
+    opts.sync_marks = req.marks;
     opts.skip_paths = db_files(&req.db);
     opts.handlers = nasdedup_handlers::registry(opts.rules.externals());
     opts.helper = helper();
@@ -367,10 +371,35 @@ pub(crate) fn scan_folder(
     }
 
     let mut db = Db::open(&req.db)?;
+    let mut ended = 0;
+    if req.marks == SyncMarks::LeaveOut {
+        ended = end_left_out(&mut db, req, &root, &rules)?;
+    }
     let opts = options(req, root, rules);
 
     log::info!("scanning {} into {}", opts.root.display(), req.db.display());
-    run_scan_monitored(&mut db, &opts, monitor).map_err(|e| Failure::from(e.context("scan failed")))
+    let done = run_scan_monitored(&mut db, &opts, monitor);
+    let mut report = done.map_err(|e| Failure::from(e.context("scan failed")))?;
+    report.counts.deleted += ended;
+    Ok(report)
+}
+
+// What was recorded of a folder that is left out now, where this scan does not come by it.
+fn end_left_out(
+    db: &mut Db,
+    req: &ScanRequest,
+    root: &Path,
+    rules: &Rules,
+) -> Result<u64, Failure> {
+    let mut ended = 0;
+    for path in req.exclude.iter().map(Path::new) {
+        if path.is_absolute() && !path.starts_with(root) && !root.starts_with(path) {
+            let opts = options(req, path.to_path_buf(), rules.clone());
+            let report = scan::end_excluded_root(db, &opts)?;
+            ended += report.map_or(0, |r| r.counts.deleted);
+        }
+    }
+    Ok(ended)
 }
 
 #[cfg(test)]
@@ -386,6 +415,7 @@ mod tests {
             rules: RulesChoice::Level(2),
             exclude: Vec::new(),
             own_folders: Vec::new(),
+            marks: SyncMarks::Label,
             verify: Verify::None,
             threads: 1,
             full_speed: false,

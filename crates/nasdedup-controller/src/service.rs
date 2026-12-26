@@ -949,6 +949,7 @@ mod tests {
     }
 
     fn request(tmp: &Path) -> ServiceRequest {
+        use crate::SyncMarks;
         let db = tmp.join("data/agent.db");
         let scan = |name: &str| ScanRequest {
             path: tmp.join(name),
@@ -956,6 +957,7 @@ mod tests {
             rules: RulesChoice::Builtin,
             exclude: Vec::new(),
             own_folders: Vec::new(),
+            marks: SyncMarks::Ignore,
             verify: Verify::None,
             threads: 0,
             full_speed: false,

@@ -623,6 +623,43 @@ fn folders_in_a_sync_root_carry_the_provider() {
     assert_eq!(provider(&fx, "tree/OneDrive/Work"), None);
 }
 
+// A folder with a sync program's mark is labelled, or left out with all that is recorded of it;
+// on a hub, which has the originals, the mark means nothing.
+#[test]
+fn a_folder_marked_by_a_sync_program_is_labelled_or_left_out() {
+    use nasdedup_core::scan::SyncMarks;
+    let mut fx = Fixture::new();
+    fx.write("a.txt", b"a");
+    fx.write("work/shared/b.txt", b"b");
+    fx.write("work/shared/deep/c.txt", b"c");
+    fx.write("work/shared/.stfolder/x", b"");
+    let mut opts = ScanOptions::new(&fx.root, Rules::builtin());
+    opts.sync_roots = Some(Vec::new());
+    assert!(fx.scan_with(opts.clone()).sync_roots.is_empty());
+    assert_eq!(provider(&fx, "work/shared"), None);
+
+    opts.sync_marks = SyncMarks::Label;
+    let report = fx.scan_with(opts.clone());
+    assert_eq!(report.sync_roots[0].provider, "Syncthing");
+    for dir in ["work/shared", "work/shared/deep"] {
+        assert_eq!(provider(&fx, dir).as_deref(), Some("Syncthing"), "{dir}");
+    }
+    assert_eq!(provider(&fx, "tree/work"), None);
+    assert!(fx.live_hash("work/shared/deep/c.txt").is_some());
+
+    opts.sync_marks = SyncMarks::LeaveOut;
+    let report = fx.scan_with(opts);
+    assert_eq!(report.sync_roots.len(), 1);
+    let live = "SELECT COUNT(*) FROM entries WHERE name IN ('b.txt', 'c.txt', 'deep')
+                AND deleted_in_scan IS NULL";
+    let ended = "SELECT COUNT(*) FROM entries WHERE name IN ('b.txt', 'c.txt')
+                 AND end_reason = 'excluded'";
+    let count = |sql: &str| fx.db.conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+    assert_eq!((count(live).unwrap(), count(ended).unwrap()), (0, 2));
+    assert!(fx.live_hash("a.txt").is_some());
+    assert!(fx.root.join("work/shared/deep/c.txt").exists());
+}
+
 // Milestone 2, low CPU and I/O priority: only when asked for, read back from the scan's thread.
 #[cfg(target_os = "linux")]
 #[test]

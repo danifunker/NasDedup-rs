@@ -397,6 +397,10 @@ pub fn volume_info(path: &Path) -> io::Result<VolumeInfo> {
 }
 
 /// The local drive letters with something in them.
+pub fn own_disks() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    (vec![PathBuf::from("/")], Vec::new())
+}
+
 pub fn mount_roots() -> Vec<PathBuf> {
     let mut old = 0;
     // SAFETY: plain calls. The mode stops a "no disk in the drive" box for empty card readers.

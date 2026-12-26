@@ -150,6 +150,7 @@ fn state(i: &CleanupItem) -> &'static str {
         Err(Obstacle::LastCopy) => "What stays is on the list too",
         Err(Obstacle::NoOther) => "What was to stay is gone",
         Err(Obstacle::NotOnHub) => "No copy would stay on the NAS",
+        Err(Obstacle::Synced) => "Synced: it would go everywhere",
         Err(Obstacle::Gone) => "Gone, or has no copy any more",
     }
 }

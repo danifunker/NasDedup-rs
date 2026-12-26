@@ -12,7 +12,7 @@ pub use nasdedup_controller::service::AfterRound;
 use nasdedup_controller::service::{
     ServiceAction, ServiceController, ServiceEffect, ServiceRequest, TimeOfDay,
 };
-use nasdedup_controller::{CompareOptions, Verify};
+use nasdedup_controller::{CompareOptions, SyncMarks, Verify};
 use serde::Serialize;
 
 use crate::cli::drive::{self, Waker};
@@ -141,6 +141,8 @@ pub fn request_for(path: PathBuf, db: &Path, own: &[PathBuf], args: &ScheduleArg
             .map_or(RulesChoice::Builtin, RulesChoice::File),
         exclude: args.exclude.clone(),
         own_folders: own.to_vec(),
+        // The hub has the originals of what other computers sync.
+        marks: SyncMarks::Ignore,
         verify: Verify::None,
         threads: 0,
         full_speed: args.full_speed,

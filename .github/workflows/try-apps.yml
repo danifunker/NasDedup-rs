@@ -43,6 +43,30 @@ jobs:
           hdiutil attach -readonly -nobrowse try.dmg
           cp -R /Volumes/NasDedup/NasDedup.app /Applications/
           hdiutil detach /Volumes/NasDedup
+      # `/` is not where a Mac has its users' files, so it stands for the folders that do.
+      - name: Check everything on this computer
+        run: |
+          data="$RUNNER_TEMP/all" && mkdir -p "$data" "$HOME/Synced/.stfolder" /Users/Shared/not-this
+          export NASDEDUP_DB="$data/agent.db"
+          echo a > /Users/Shared/nasdedup-found.txt
+          echo b > /Users/Shared/not-this/nasdedup-left-out.txt
+          echo c > "$HOME/Synced/nasdedup-synced.txt"
+          python3 - "$HOME" > "$data/app.json" <<'PY'
+          import json, os, sys
+          home = sys.argv[1]
+          keep = {"Synced"}
+          out = [os.path.join(home, n) for n in os.listdir(home) if n not in keep and os.path.isdir(os.path.join(home, n))]
+          out += ["/Applications", "/Library", "/opt", "/Users/Shared/not-this"]
+          print(json.dumps({"done": True, "folders": ["/"], "left_out": out}))
+          PY
+          target/debug/nasdedup background on
+          for i in $(seq 180); do target/debug/nasdedup show search nasdedup-found | grep -q "1 copies" && break; sleep 1; done
+          sleep 5
+          target/debug/nasdedup show search nasdedup-found | grep "1 copies"
+          target/debug/nasdedup show scans
+          ! target/debug/nasdedup show search nasdedup-left-out | grep "1 copies"
+          ! target/debug/nasdedup show search nasdedup-synced | grep "1 copies"
+          target/debug/nasdedup background off
       - name: Go through it
         run: bash scripts/mac-app-tour.sh /Applications/NasDedup.app/Contents/MacOS/nasdedup-app target/debug/nasdedup shots
       - uses: actions/upload-artifact@v7

@@ -80,6 +80,8 @@ pub enum Obstacle {
     NoOther,
     /// It is on the hub, and what would stay is only on a computer: that is no backup of it.
     NotOnHub,
+    /// A sync program would remove it everywhere else as well, the copy that stays included.
+    Synced,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -432,7 +434,15 @@ pub fn items_among(lists: &Db, indexes: &[&Db], list: i64) -> Result<Vec<Cleanup
             go: Err(Obstacle::Gone),
             entry_id: None,
         };
-        if p.folder {
+        if synced(index, p)? {
+            item.go = Err(Obstacle::Synced);
+            let (volume, path) = &p.place;
+            if p.folder {
+                item.bytes = whole_folder(index, volume, path)?.map_or(0, |f| f.1.size);
+            } else if let Some((entry_id, bytes)) = find(index, volume, path)? {
+                (item.bytes, item.entry_id) = (bytes, Some(entry_id));
+            }
+        } else if p.folder {
             if let Some((_, folder)) = whole_folder(index, &item.volume_id, &item.path)? {
                 item.bytes = folder.size;
                 let v =
@@ -469,6 +479,20 @@ pub fn items_among(lists: &Db, indexes: &[&Db], list: i64) -> Result<Vec<Cleanup
     }
     out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     Ok(out)
+}
+
+/// Whether something is in a folder that a sync program keeps in step, or has one in it.
+fn synced(index: &Db, p: &Pick) -> Result<bool> {
+    let (volume, path) = &p.place;
+    let above = path.rsplit_once('/').map_or("", |(above, _)| above);
+    let asked = |with: &str, at: &str| -> Result<bool> {
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM dirs d WHERE {with} AND d.sync_provider IS NOT NULL)"
+        );
+        let mut stmt = index.conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row(params![volume, at], |r| r.get(0))?)
+    };
+    Ok(asked("d.volume_id = ?1 AND d.path = ?2", above)? || p.folder && asked(BELOW, path)?)
 }
 
 type Go = std::result::Result<Box<(FileCopy, Vec<FileCopy>)>, Obstacle>;

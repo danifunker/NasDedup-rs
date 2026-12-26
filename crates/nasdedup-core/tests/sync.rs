@@ -566,6 +566,44 @@ fn a_cleanup_list_names_a_copy_that_stays_for_every_file_that_goes() {
     assert!(cleanup::lists(&pc.db).unwrap().is_empty());
 }
 
+// Removing a synced file removes it on the hub as well, so none may go, whatever copy stays.
+#[test]
+fn nothing_in_a_synced_folder_can_be_cleaned_up() {
+    use nasdedup_core::cleanup::{self, Obstacle, Pick, Reason};
+    let mut pc = Machine::new("pc");
+    pc.write("Drive/deep/a.bin", &[1; 5000]);
+    pc.write("other/a.bin", &[1; 5000]);
+    pc.scan(2);
+    let (volume, at): (String, String) = pc
+        .db
+        .conn
+        .query_row(
+            "SELECT volume_id, path FROM dirs WHERE path LIKE '%Drive/deep'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let place = (volume.clone(), format!("{at}/a.bin"));
+    let above = at.strip_suffix("/deep").unwrap().to_string();
+    let list = cleanup::create(&pc.db, "All").unwrap();
+    let folder = Pick {
+        place: (volume, above.clone()),
+        reason: Reason::Junk,
+        folder: true,
+        ..Pick::default()
+    };
+    cleanup::pick(&mut pc.db, list, &[place], true).unwrap();
+    cleanup::add(&mut pc.db, list, &[folder]).unwrap();
+    let items = cleanup::items(&pc.db, list).unwrap();
+    assert!(items.iter().all(|i| i.go.is_ok()), "{items:?}");
+    let label = "UPDATE dirs SET sync_provider = 'Synology Drive' WHERE path = ?1";
+    pc.db.conn.execute(label, [&at]).unwrap();
+    for i in cleanup::items(&pc.db, list).unwrap() {
+        assert_eq!(i.go.as_ref().unwrap_err(), &Obstacle::Synced, "{i:?}");
+        assert!(i.bytes >= 5000);
+    }
+}
+
 // Another version may stay instead of a copy, junk needs nothing to stay, and what is only small
 // files in a folder never becomes the folder.
 #[test]

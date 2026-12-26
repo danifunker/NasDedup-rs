@@ -18,7 +18,8 @@ use crate::background;
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
 use crate::{
-    local_time_at, paths, Also, FoundFolder, Group, Kept, PathNaming, PathStyle, Tally, Whereabouts,
+    local_time_at, paths, Also, FoundFolder, Group, Kept, PathNaming, PathStyle, SyncMarks, Tally,
+    Whereabouts,
 };
 
 const DAY: i64 = 24 * 60 * 60;
@@ -79,6 +80,10 @@ pub enum Act {
     OpenPage,
     Folder(usize),
     AddFolder,
+    /// Pick a folder to leave out.
+    LeaveOut,
+    /// Leave one of those out no more.
+    TakeBack(usize),
     ChooseFolders,
     Start,
     CheckNow,
@@ -153,6 +158,10 @@ struct Choices {
     /// The setup was finished once.
     done: bool,
     folders: Vec<PathBuf>,
+    /// Not looked at, though it is in one of those.
+    left_out: Vec<PathBuf>,
+    /// Folders in which a scan found the mark of a sync program, and whose it is.
+    synced: Vec<(PathBuf, String)>,
     /// Read files in full, instead of a little of those that may be copies.
     thorough: bool,
     full_speed: bool,
@@ -172,6 +181,8 @@ impl Default for Choices {
         Choices {
             done: false,
             folders: Vec::new(),
+            left_out: Vec::new(),
+            synced: Vec::new(),
             thorough: false,
             full_speed: false,
             on_open: true,
@@ -201,6 +212,10 @@ pub(super) struct Home {
     want_hub: bool,
     address: String,
     pub(super) offers: Vec<Offer>,
+    /// Synced folders, which are left out whether the user wants it or not.
+    pub(super) clouds: Vec<(PathBuf, String)>,
+    /// The folder that is being picked is one to leave out.
+    leaving_out: bool,
     /// Folders this check has still to scan; `None` when none runs.
     left: Option<Vec<PathBuf>>,
     /// And reads everything in full.
@@ -239,6 +254,8 @@ impl Home {
             want_hub: true,
             address: String::new(),
             offers: Vec::new(),
+            clouds: Vec::new(),
+            leaving_out: false,
             left: None,
             full: false,
             gave_up: false,
@@ -450,16 +467,32 @@ impl AppController {
             false => line(o.title.clone(), o.detail.clone())
                 .with(Control::Tick(o.ticked), Act::Folder(i)),
         });
+        let mut lines: Vec<Line> = lines.collect();
+        for (i, path) in self.home.choices.left_out.iter().enumerate() {
+            let one = line(
+                path.display().to_string(),
+                "Left out, because you chose so.",
+            );
+            lines.push(one.with(Control::Button("Remove"), Act::TakeBack(i)));
+        }
+        for (path, whose) in &self.home.clouds {
+            let why = format!("Left out, because {whose} syncs it.");
+            lines.push(line(path.display().to_string(), why));
+        }
         let mut start = first("Start", Act::Start);
         start.enabled = !self.working() && self.home.offers.iter().any(|o| o.ticked);
-        let mut buttons = vec![start, press("Add a folder...", Act::AddFolder)];
+        let mut buttons = vec![
+            start,
+            press("Add a folder...", Act::AddFolder),
+            press("Leave out a folder...", Act::LeaveOut),
+        ];
         if self.home.choices.done {
             buttons.push(press("Back", Act::Settings));
         }
         Screen {
             title: "What should it check?".into(),
             about: "Files are only read, never changed.".into(),
-            lines: lines.collect(),
+            lines,
             buttons,
             ..Screen::default()
         }
@@ -658,11 +691,17 @@ impl AppController {
                 line("Your NAS", "Not connected").with(Control::Button("Connect"), Act::AskForHub)
             }
         };
-        let folders: Vec<String> = c.folders.iter().map(|f| f.display().to_string()).collect();
+        let names = |all: &[PathBuf]| {
+            let all: Vec<String> = all.iter().map(|f| f.display().to_string()).collect();
+            all.join("; ")
+        };
+        let mut folders = names(&c.folders);
+        if !c.left_out.is_empty() {
+            folders.push_str(&format!(". Not {}", names(&c.left_out)));
+        }
         let mut lines = vec![
             hub,
-            line("What it checks", folders.join("; "))
-                .with(Control::Button("Change"), Act::ChooseFolders),
+            line("What it checks", folders).with(Control::Button("Change"), Act::ChooseFolders),
             line(
                 "Kept in both places",
                 match self.review.kept.len() {
@@ -910,11 +949,32 @@ impl AppController {
             Act::Folder(i) => {
                 if let Some(o) = self.home.offers.get_mut(i) {
                     o.ticked = !o.ticked;
+                    if o.ticked {
+                        // The last word counts.
+                        let path = o.path.clone();
+                        let left_out = &mut self.home.choices.left_out;
+                        left_out.retain(|l| !path.starts_with(l));
+                    }
                 }
             }
-            Act::AddFolder => out.push(AppEffect::PickFolder {
-                title: "Choose a folder to check",
-            }),
+            Act::AddFolder => {
+                self.home.leaving_out = false;
+                out.push(AppEffect::PickFolder {
+                    title: "Choose a folder to check",
+                });
+            }
+            Act::LeaveOut => {
+                self.home.leaving_out = true;
+                out.push(AppEffect::PickFolder {
+                    title: "Choose a folder to leave out",
+                });
+            }
+            Act::TakeBack(i) => {
+                if i < self.home.choices.left_out.len() {
+                    self.home.choices.left_out.remove(i);
+                    out.extend(self.save());
+                }
+            }
             Act::ChooseFolders => self.ask_for_folders(),
             Act::Start => {
                 self.home.choices.folders = chosen(&self.home.offers);
@@ -1037,11 +1097,48 @@ impl AppController {
 
     fn ask_for_folders(&mut self) {
         self.home.offers = offers(&self.home.choices);
+        self.home.clouds = clouds(&self.home.choices);
         self.home.step = Step::Folders;
     }
 
-    /// A folder picked on the setup's screen.
-    pub(super) fn folder_added(&mut self, path: PathBuf) -> Vec<AppEffect> {
+    /// A folder picked on the setup's screen, to check or to leave out.
+    pub(super) fn folder_picked(&mut self, path: PathBuf) -> Vec<AppEffect> {
+        if !std::mem::take(&mut self.home.leaving_out) {
+            return self.folder_added(path);
+        }
+        if path.parent().is_none() {
+            return vec![AppEffect::Alert {
+                title: "That is a whole drive".into(),
+                text: "Choose a folder on it, or do not tick the drive.".into(),
+            }];
+        }
+        for o in &mut self.home.offers {
+            o.ticked &= !o.path.starts_with(&path);
+        }
+        let left_out = &mut self.home.choices.left_out;
+        if !left_out.iter().any(|l| path.starts_with(l)) {
+            left_out.retain(|l| !l.starts_with(&path));
+            left_out.push(path);
+        }
+        let mut out = self.save();
+        out.push(AppEffect::Redraw);
+        out
+    }
+
+    /// A scan came by these. They are listed with those the system knows of.
+    pub(super) fn found_synced(&mut self, roots: &[crate::SyncRoot]) {
+        let known = platform::sync_roots();
+        for r in roots {
+            let path = PathBuf::from(native(&r.path));
+            let new = !known.iter().any(|k| platform::is_within(&k.path, &r.path))
+                && !self.home.choices.synced.iter().any(|(p, _)| *p == path);
+            if new {
+                self.home.choices.synced.push((path, r.provider.clone()));
+            }
+        }
+    }
+
+    fn folder_added(&mut self, path: PathBuf) -> Vec<AppEffect> {
         if let Some(cloud) = cloud_of(&path) {
             return vec![AppEffect::Alert {
                 title: format!("This folder is kept in {cloud}"),
@@ -1050,6 +1147,9 @@ impl AppController {
                     .into(),
             }];
         }
+        // The last word counts.
+        let left_out = &mut self.home.choices.left_out;
+        left_out.retain(|l| !path.starts_with(l));
         match self.home.offers.iter_mut().find(|o| o.path == path) {
             Some(o) => o.ticked = !o.closed,
             None => self.home.offers.push(Offer {
@@ -1068,7 +1168,7 @@ impl AppController {
         if self.working() {
             return Vec::new();
         }
-        let mut folders = self.home.choices.folders.clone();
+        let mut folders = background::to_scan(&self.home.choices.folders);
         folders.reverse();
         self.home.left = Some(folders);
         self.home.full = full;
@@ -1091,14 +1191,10 @@ impl AppController {
         match left.pop() {
             Some(folder) => {
                 let quick = !self.home.choices.thorough && !self.home.full;
-                // Files that are only online are never read, and neither is the rest of those folders.
-                let clouds = platform::sync_roots().into_iter().map(|r| r.path);
-                self.scan_with(
-                    folder,
-                    quick,
-                    self.home.choices.full_speed,
-                    clouds.collect(),
-                )
+                let c = &self.home.choices;
+                let left_out = background::to_leave_out(&c.folders, &c.left_out);
+                let full_speed = c.full_speed;
+                self.scan_with(folder, quick, full_speed, left_out, SyncMarks::LeaveOut)
             }
             None => self.start_compare(self.home.full),
         }
@@ -1146,10 +1242,23 @@ impl AppController {
 
 /// The cloud a folder is kept in, if any.
 fn cloud_of(path: &Path) -> Option<String> {
-    let path = platform::slashed(path);
-    let mut roots = platform::sync_roots().into_iter();
-    let root = roots.find(|r| platform::is_within(&r.path, &path))?;
-    Some(root.provider)
+    platform::synced_at(path).map(|root| root.provider)
+}
+
+/// The synced folders to name as left out: those that are there.
+fn clouds(choices: &Choices) -> Vec<(PathBuf, String)> {
+    let known = platform::sync_roots().into_iter();
+    let known = known.map(|r| (PathBuf::from(native(&r.path)), r.provider));
+    // One that is not synced any more is scanned again.
+    let found = choices.synced.iter().cloned();
+    let found = found.filter(|(p, _)| cloud_of(p).is_some());
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    for (path, whose) in known.chain(found) {
+        if path.is_dir() && !out.iter().any(|(p, _)| *p == path) {
+            out.push((path, whose));
+        }
+    }
+    out
 }
 
 /// The folders people keep their files in, the whole drive, and those chosen before.
@@ -1185,7 +1294,10 @@ fn offers(choices: &Choices) -> Vec<Offer> {
                 true => format!("All of drive {}", native(&drive.display().to_string())),
                 false => "Everything on this computer".into(),
             },
-            detail: "Takes longer.".into(),
+            detail: match cfg!(windows) {
+                true => "Takes longer.".into(),
+                false => "Without external and network drives. Takes longer.".into(),
+            },
             ticked: was(drive),
             closed: false,
             path: drive.to_path_buf(),

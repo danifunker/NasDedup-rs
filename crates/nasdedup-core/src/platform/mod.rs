@@ -21,7 +21,7 @@ mod sync;
 pub use names::{from_text as name_from_text, to_text as name_to_text};
 pub use program::run_lines;
 pub use space::{candidates as space_candidates, Candidate, Measure};
-pub use sync::{is_within, sync_roots, SyncRoot};
+pub use sync::{is_within, marked, sync_roots, synced_at, SyncRoot};
 
 #[cfg(unix)]
 mod unix;
@@ -32,6 +32,16 @@ use unix as imp;
 mod windows;
 #[cfg(windows)]
 use windows as imp;
+
+/// What to scan for all of this computer when the user chose `/`, and what under it to leave out.
+/// A scan stays on one volume, and `/` alone is not where a Mac has its users' files. External
+/// drives, network shares and what belongs to the system are not in it. Any other folder is itself.
+pub fn own_disks(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    match folder == Path::new("/") {
+        true => imp::own_disks(),
+        false => (vec![folder.to_path_buf()], Vec::new()),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

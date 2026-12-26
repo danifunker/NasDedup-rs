@@ -405,6 +405,69 @@ pub fn mount_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+pub fn own_disks() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    (mountinfo::own_disks(&mounts(), &built_in), Vec::new())
+}
+
+/// Whether a disk is part of the computer. The kernel says of a stick or a card that it is
+/// removable, and of what is plugged into a USB or Thunderbolt port that the device is.
+#[cfg(target_os = "linux")]
+fn built_in(source: &str) -> bool {
+    let name = fs::canonicalize(source).ok();
+    let name = name.as_deref().and_then(Path::file_name);
+    name.is_some_and(|n| built_in_block(&Path::new("/sys/class/block").join(n), 0))
+}
+
+#[cfg(target_os = "linux")]
+fn built_in_block(block: &Path, depth: u8) -> bool {
+    let Ok(at) = fs::canonicalize(block) else {
+        return false;
+    };
+    // An encrypted or joined disk is where the disks it is made of are.
+    let parts = fs::read_dir(at.join("slaves")).into_iter().flatten();
+    let parts: Vec<PathBuf> = parts.flatten().map(|e| e.path()).collect();
+    if !parts.is_empty() {
+        return depth < 8 && parts.iter().all(|p| built_in_block(p, depth + 1));
+    }
+    let says = |folder: &Path| {
+        // The kernel's word on a device, not something a scan found.
+        #[allow(clippy::disallowed_methods)]
+        let said = fs::read_to_string(folder.join("removable")).unwrap_or_default();
+        said.trim().to_string()
+    };
+    !at.ancestors()
+        .any(|p| ["1", "removable"].contains(&says(p).as_str()))
+}
+
+/// The folders of the Data volume that are shown under `/`, such as `/Users`. The rest is
+/// macOS itself, its caches and swap space (`/private`), and every other disk (`/Volumes`).
+#[cfg(target_os = "macos")]
+pub fn own_disks() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let on = |p: &Path| stat(p).ok().filter(|m| m.kind == Kind::Dir)?.dev;
+    let data = on(Path::new("/System/Volumes/Data"));
+    let (mut own, mut other) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir("/").into_iter().flatten().flatten() {
+        let path = entry.path();
+        let system = ["Volumes", "private", "cores"].iter();
+        let system = system.into_iter().any(|s| path == Path::new("/").join(s));
+        match data.is_some() && on(&path) == data && !system {
+            true => own.push(path),
+            false => other.push(path),
+        }
+    }
+    own.sort();
+    match own.is_empty() {
+        true => (vec![PathBuf::from("/")], Vec::new()),
+        false => (own, other),
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn own_disks() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    (vec![PathBuf::from("/")], Vec::new())
+}
+
 /// Where the file system a path is on is mounted, and what statfs says of it.
 #[cfg(target_os = "macos")]
 fn mounted_at(path: &Path) -> Option<(PathBuf, libc::statfs)> {
@@ -508,6 +571,17 @@ pub fn mount_roots() -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
+    // Everything on this computer: a scan of `/` alone has no file of any user in it.
+    #[test]
+    fn all_of_a_mac_is_its_users_files_and_no_other_disk() {
+        let (own, other) = own_disks();
+        assert!(own.contains(&"/Users".into()), "{own:?}");
+        assert!(own.contains(&"/Applications".into()), "{own:?}");
+        for system in ["/Volumes", "/System", "/private", "/usr"] {
+            assert!(other.contains(&system.into()), "{system} {other:?}");
+        }
+    }
+
     // A scan stays on its volume by the device number, so System and Data must differ in it, or
     // a scan of `/` would list everything on Data twice under the wrong volume.
     #[test]
@@ -539,6 +613,13 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_of_this_computer_has_its_root_and_only_folders() {
+        let (own, _) = own_disks();
+        assert_eq!(own[0], Path::new("/"));
+        assert!(own.iter().all(|p| p.is_dir()), "{own:?}");
+    }
 
     // Milestone 2, volume identity in a container: the ioctl and the device lookup must agree.
     #[test]

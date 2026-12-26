@@ -26,6 +26,57 @@ pub fn mount_of<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a Mount> {
         .max_by_key(|m| m.mount_point.components().count())
 }
 
+/// The root and every other mount on a disk that is part of the computer. Not those where a desktop
+/// shows what was plugged in, nor what the system and containers mount for themselves.
+pub fn own_disks(mounts: &[Mount], built_in: &dyn Fn(&str) -> bool) -> Vec<PathBuf> {
+    const NOT: [&str; 9] = [
+        "/boot",
+        "/efi",
+        "/run",
+        "/media",
+        "/snap",
+        "/nix",
+        "/var/snap",
+        "/var/lib",
+        "/tmp",
+    ];
+    let mut sorted: Vec<&Mount> = mounts.iter().collect();
+    sorted.sort_by_key(|m| (m.mount_point.components().count(), &m.mount_point));
+    let mut out = vec![PathBuf::from("/")];
+    // A folder that is mounted a second time elsewhere is one folder.
+    let mut seen = Vec::new();
+    for m in sorted {
+        let at = &m.mount_point;
+        // Something may have been mounted over it since.
+        if mount_of(mounts, at) != Some(m) || !m.source.starts_with("/dev/") {
+            continue;
+        }
+        let inside = |root: &str| {
+            let root = root.trim_end_matches('/');
+            m.root
+                .strip_prefix(root)
+                .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        };
+        // Below a Btrfs root each subvolume is apart, so only the very same one is a repetition.
+        let again = seen.iter().any(|(source, root): &(&String, &String)| {
+            *source == &m.source
+                && match m.fstype == "btrfs" {
+                    true => *root == &m.root,
+                    false => inside(root),
+                }
+        });
+        seen.push((&m.source, &m.root));
+        let skip = again
+            || at == std::path::Path::new("/")
+            || NOT.iter().any(|n| at.starts_with(n))
+            || !built_in(&m.source);
+        if !skip {
+            out.push(at.clone());
+        }
+    }
+    out
+}
+
 /// The part of a mount that keeps its own file IDs, and what it is called on the volume. Below
 /// one Btrfs mount every subvolume (each share of a Synology) is a device and has IDs of its own.
 pub fn part_of(
@@ -111,6 +162,29 @@ mod tests {
         assert_eq!(at("/shares/MediaOther").fstype, "overlay");
         assert_eq!(at("/shares/My Games/a").root, "/@syno/My Games");
         assert_eq!(at("/mnt/usb").fstype, "ext4", "mounted over the vfat one");
+    }
+
+    // Everything on this computer, but no external drive: another disk in it is part of it.
+    #[test]
+    fn all_of_a_computer_is_every_disk_in_it_and_none_plugged_in() {
+        let mounts = parse(
+            "\
+1 0 0:30 /@ / rw - btrfs /dev/nvme0n1p2 rw
+2 1 0:30 /@home /home rw - btrfs /dev/nvme0n1p2 rw
+3 1 8:1 / /mnt/data rw - ext4 /dev/sda1 rw
+4 1 8:1 /films /srv/films rw - ext4 /dev/sda1 rw
+5 1 8:17 / /mnt/stick rw - ext4 /dev/sdb1 rw
+6 1 8:33 / /media/me/CARD rw - vfat /dev/sdc1 rw
+7 1 259:1 / /boot/efi rw - vfat /dev/nvme0n1p1 rw
+8 1 0:5 / /proc rw - proc proc rw
+9 1 0:60 / /mnt/nas rw - cifs //nas/Media rw
+10 1 7:1 / /snap/core/1 ro - squashfs /dev/loop1 ro
+",
+        );
+        let built_in = |source: &str| source != "/dev/sdb1";
+        let own = own_disks(&mounts, &built_in);
+        let want = ["/", "/home", "/mnt/data"].map(PathBuf::from);
+        assert_eq!(own, want);
     }
 
     // The whole volume mounted once: each share is a part of its own, named as if mounted alone.

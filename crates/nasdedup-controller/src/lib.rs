@@ -67,7 +67,7 @@ pub use nasdedup_core::recheck::{
 pub use nasdedup_core::reference::{
     Amount, MarkedFolder, ReferenceItem, ReferenceQuery, ReferenceReport, Standing, VolumeFigures,
 };
-pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, Verify};
+pub use nasdedup_core::scan::{Counts, ScanError, ScanReport, SyncMarks, Verify};
 pub use nasdedup_core::search::{Copy as FoundCopy, Found, Hit};
 pub use nasdedup_core::siblings::{SiblingReport, SiblingRow, Side};
 pub use nasdedup_core::songs::{

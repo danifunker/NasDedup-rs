@@ -14,7 +14,7 @@ use nasdedup_controller::link::{
     Approval, LinkAction, LinkController, LinkEffect, SyncReport, Watched,
 };
 use nasdedup_controller::scan::{RulesChoice, ScanAction, ScanController, ScanEffect, ScanRequest};
-use nasdedup_controller::{Controller, NoNotify, Verify};
+use nasdedup_controller::{Controller, NoNotify, SyncMarks, Verify};
 
 fn command(tmp: &Path) -> Program {
     let mut c = Program::new(env!("CARGO_BIN_EXE_nasdedup-hub"));
@@ -95,6 +95,7 @@ fn scan(folder: PathBuf, db: PathBuf) {
         rules: RulesChoice::Level(2),
         exclude: Vec::new(),
         own_folders: Vec::new(),
+        marks: SyncMarks::Label,
         verify: Verify::None,
         threads: 1,
         full_speed: true,
