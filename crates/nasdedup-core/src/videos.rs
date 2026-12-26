@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -300,6 +300,7 @@ pub fn videos(db: &Db) -> Result<VideoReport> {
             }
             Ok(report)
         }
+        None if db.kept_only => Ok(Default::default()),
         None => Ok(work_out(db, &|| false)?.unwrap_or_default()),
     }
 }
@@ -327,8 +328,9 @@ impl Videos {
         let read = |hash: &[u8]| -> Result<Vec<u32>> {
             let sql = "SELECT print FROM looks WHERE content_hash = ?1";
             let mut stmt = db.conn.prepare_cached(sql)?;
-            let print: Vec<u8> = stmt.query_row([hash], |r| r.get(0))?;
-            Ok(crate::handler::print_from(&print))
+            // It may have been read anew since it was listed.
+            let print: Option<Vec<u8>> = stmt.query_row([hash], |r| r.get(0)).optional()?;
+            Ok(crate::handler::print_from(&print.unwrap_or_default()))
         };
         let hash = &self.all[i].hash;
         let Some(parts) = self.made.get(hash) else {

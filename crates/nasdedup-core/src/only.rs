@@ -65,6 +65,7 @@ pub struct OnlyFile {
 pub fn only(db: &Db) -> Result<OnlyReport> {
     match crate::alike::stored(db, NAME)? {
         Some(report) => Ok(report),
+        None if db.kept_only => Ok(Default::default()),
         None => work_out(db),
     }
 }

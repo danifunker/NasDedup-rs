@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
 use rayon::prelude::*;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::alike::{known, stored, Groups, Known, Place};
@@ -219,6 +219,9 @@ const CROWD: usize = 200;
 /// What the last scan's refresh found.
 pub fn photos(db: &Db) -> Result<PhotoReport> {
     let Some(mut report) = stored::<PhotoReport>(db, NAME)? else {
+        if db.kept_only {
+            return Ok(PhotoReport::default());
+        }
         return Ok(work_out(db, &|| false)?.unwrap_or_default());
     };
     let given = answers(db)?;
@@ -279,8 +282,9 @@ pub(crate) fn tiny_bmp(print: &[u32]) -> Option<Vec<u8>> {
 fn small_of(db: &Db, hash: &[u8]) -> Result<Option<Small>> {
     let sql = "SELECT print FROM looks WHERE content_hash = ?1";
     let mut stmt = db.conn.prepare_cached(sql)?;
-    let print: Vec<u8> = stmt.query_row([hash], |r| r.get(0))?;
-    Ok(Small::from_print(&crate::handler::print_from(&print)))
+    // It may have been read anew since it was listed.
+    let print: Option<Vec<u8>> = stmt.query_row([hash], |r| r.get(0)).optional()?;
+    Ok(print.and_then(|p| Small::from_print(&crate::handler::print_from(&p))))
 }
 
 /// Compare what was not seen before with everything. False when stopped; what was done until

@@ -154,6 +154,8 @@ pub struct ShowController {
     db: PathBuf,
     /// Another index to answer from, but for what is about this computer alone.
     other: Option<PathBuf>,
+    /// Work nothing out that a round works out at its end.
+    kept_only: bool,
     app_version: String,
     /// Queries still running, oldest first; each answers on its own.
     jobs: Vec<Job<(), ShowEffect>>,
@@ -165,8 +167,18 @@ impl ShowController {
             notify,
             db,
             other: None,
+            kept_only: false,
             app_version: app_version.to_string(),
             jobs: Vec::new(),
+        }
+    }
+
+    /// For looking on while something else fills the index: it must neither wait for a look at
+    /// it, nor be slowed down by one.
+    pub fn looking_on(self) -> Self {
+        ShowController {
+            kept_only: true,
+            ..self
         }
     }
 
@@ -185,9 +197,14 @@ impl ShowController {
         path: PathBuf,
         run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static,
     ) {
+        let kept_only = self.kept_only;
         self.jobs
             .push(Job::start("show", Arc::clone(&self.notify), move |_| {
-                Ok(run(&open(&path)?)?)
+                let db = open(&path)?;
+                Ok(run(&match kept_only {
+                    true => db.only_what_is_kept(),
+                    false => db,
+                })?)
             }));
     }
 }

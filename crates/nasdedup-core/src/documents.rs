@@ -209,6 +209,7 @@ const FAMILIES: usize = 10_000;
 pub fn documents(db: &Db) -> Result<DocumentReport> {
     match stored(db, NAME)? {
         Some(report) => Ok(report),
+        None if db.kept_only => Ok(DocumentReport::default()),
         None => Ok(work_out(db, &|| false)?.unwrap_or_default()),
     }
 }

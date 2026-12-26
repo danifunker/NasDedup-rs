@@ -149,6 +149,7 @@ impl Overview {
 pub fn overview(db: &Db) -> Result<Overview> {
     match stored(db, NAME)? {
         Some(kept) => Ok(kept),
+        None if db.kept_only => Ok(Overview::default()),
         None => work_out(db, &|| false),
     }
 }
@@ -579,10 +580,14 @@ impl<'a> Work<'a> {
 
     /// Whether a file that has no copy is known to have none.
     fn is_alone(&mut self, c: &Copy) -> Result<bool> {
-        let (files, unread, only_hashed, only_sampled): (i64, i64, i64, i64) =
-            self.sizes.query_row([c.size], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
+        let of_size = self.sizes.query_row([c.size], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        });
+        // A file that came in since they were counted: what else has its size is not known.
+        let Some(counts) = of_size.optional()? else {
+            return Ok(false);
+        };
+        let (files, unread, only_hashed, only_sampled): (i64, i64, i64, i64) = counts;
         Ok(files < 2
             || match (c.hashed, c.sampled) {
                 (false, false) => false,

@@ -161,6 +161,7 @@ const OUTDATED: &str = "siblings_outdated";
 pub fn siblings(db: &Db, limit: usize) -> Result<SiblingReport> {
     let mut report = match stored(db)? {
         Some(report) => report,
+        None if db.kept_only => SiblingReport::default(),
         None => work_out(db, &|| false)?,
     };
     report.rows.truncate(limit);

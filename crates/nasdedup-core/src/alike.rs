@@ -67,7 +67,12 @@ pub(crate) fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
 /// Work them all out anew, for whoever has the right to fill the database, when a scan has ended.
 /// `changed` is whether it found anything new. Stopped, it keeps what was there.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
-    let known = stored::<serde_json::Value>(db, only::NAME)?.is_some();
+    let known = stored::<only::OnlyReport>(db, only::NAME)?.is_some()
+        && stored::<songs::SongReport>(db, songs::NAME)?.is_some()
+        && stored::<documents::DocumentReport>(db, documents::NAME)?.is_some()
+        && stored::<videos::VideoReport>(db, videos::NAME)?.is_some()
+        && stored::<photos::PhotoReport>(db, photos::NAME)?.is_some()
+        && stored::<junk::JunkReport>(db, junk::NAME)?.is_some();
     if !changed && known && db.meta(OUTDATED)?.is_none() {
         return Ok(());
     }

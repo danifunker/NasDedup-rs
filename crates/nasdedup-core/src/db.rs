@@ -40,6 +40,8 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 pub struct Db {
     pub conn: Connection,
+    /// See [`Db::only_what_is_kept`].
+    pub(crate) kept_only: bool,
 }
 
 impl Db {
@@ -69,6 +71,15 @@ impl Db {
         Self::init(conn)
     }
 
+    /// Answer with what the last round worked out, and with nothing where there is none yet. To
+    /// work it out takes minutes on a large index, and some of it is written down meanwhile.
+    pub fn only_what_is_kept(self) -> Self {
+        Db {
+            kept_only: true,
+            ..self
+        }
+    }
+
     /// An in-memory database, for tests.
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
@@ -89,7 +100,10 @@ impl Db {
         // reading could then fail at its first write; one that asks to write at once waits.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.busy_timeout(Duration::from_secs(60))?;
-        let mut db = Db { conn };
+        let mut db = Db {
+            conn,
+            kept_only: false,
+        };
         db.migrate()?;
         Ok(db)
     }

@@ -355,6 +355,8 @@ fn lasted(seconds: u64) -> String {
 /// the form for the schedule is there only when nothing does.
 pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
     let mut out = String::new();
+    // Counting them can take minutes, for which no page waits.
+    let totals = control.totals();
     let button = |action: &str, text: &str| {
         format!(
             "<form class=\"choice\" method=\"post\" action=\"/scan/{action}\">\
@@ -389,7 +391,7 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         out.push_str(&button("start", "Check now"));
         out.push_str(&button("full", "Full check"));
         out.push_str("</div>");
-        if let Ok((files, bytes)) = control.unread() {
+        if let Some((files, bytes)) = totals.map(|t| t.unread) {
             // What a Synology's disks read when nothing else is asked of them, roughly.
             let hours = bytes / (120 << 20) / 3600;
             let _ = write!(
@@ -487,7 +489,11 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
          were first read. It begins after the nightly check, and no file after the time above, or \
          07:00. A damaged file is only reported, with where a good copy is.</p>",
     );
-    if let Some(s) = control.rechecked().ok().filter(|s| s.files > 0 && days > 0) {
+    if totals.is_none() && days > 0 {
+        out.push_str("<p class=\"soft\">The files are being counted. Look again in a while.</p>");
+    }
+    let standing = totals.map(|t| t.standing);
+    if let Some(s) = standing.filter(|s| s.files > 0 && days > 0) {
         let _ = write!(
             out,
             "<p>{} of {} files, {} of {}, were read within the last {days} days.</p>",
@@ -497,7 +503,7 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
             format_size(s.bytes)
         );
     }
-    let unread = control.unread().unwrap_or_default();
+    let unread = totals.map(|t| t.unread).unwrap_or_default();
     if days > 0 && unread.0 > 0 {
         let _ = write!(
             out,

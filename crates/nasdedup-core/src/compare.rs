@@ -244,10 +244,11 @@ pub fn read_in_full(
 
 /// How many files were never read in full, and their size.
 pub fn unread(db: &Db) -> Result<(u64, u64)> {
+    // From end to end: by the index of hashes it would jump about the disk once for each file.
     let row: (i64, i64) = db.conn.query_row(
         "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM entries
          WHERE kind = 'file' AND deleted_in_scan IS NULL AND +parent_entry IS NULL AND +size > 0
-           AND content_hash IS NULL",
+           AND +content_hash IS NULL",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;

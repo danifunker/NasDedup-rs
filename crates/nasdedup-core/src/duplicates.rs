@@ -37,7 +37,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -865,11 +865,16 @@ fn unpacked(db: &Db, hash: &[u8], around: &mut Vec<Vec<u8>>) -> Result<Option<Un
             return Ok(None);
         };
         // The inner archive's files stand in for it; its own size is among the bytes above.
-        let own: i64 = db.conn.query_row(
+        let own = db.conn.query_row(
             "SELECT size FROM members WHERE container_hash = ?1 AND content_hash = ?2 LIMIT 1",
             params![hash, inner],
             |r| r.get(0),
-        )?;
+        );
+        // It may have been listed anew since; the next look sees all of it.
+        let Some(own): Option<i64> = own.optional()? else {
+            around.pop();
+            return Ok(None);
+        };
         out.files = out.files - 1 + found.files;
         out.bytes = out.bytes.saturating_sub(own as u64) + found.bytes;
         out.by_checksum |= found.by_checksum;

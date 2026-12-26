@@ -566,6 +566,39 @@ fn a_cleanup_list_names_a_copy_that_stays_for_every_file_that_goes() {
     assert!(cleanup::lists(&pc.db).unwrap().is_empty());
 }
 
+// A page is looked at while a scan adds files, whose sizes were not there a moment before.
+#[test]
+fn where_the_files_are_can_be_asked_during_a_scan() {
+    let mut pc = Machine::new("pc");
+    pc.write("a.bin", &[1; 5000]);
+    let file = pc._tmp.path().join("pc.db");
+    pc.db = Db::open(&file).unwrap();
+    pc.scan(2);
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            let db = Db::open(&file).unwrap();
+            let add = "INSERT INTO entries (volume_id, dir_id, name, kind, size, scan_level,
+                           first_scan, last_scan)
+                       SELECT volume_id, dir_id, 'new ' || ?1, kind, ?1, scan_level, first_scan,
+                           last_scan FROM entries WHERE name = 'a.bin'";
+            for size in 10_000..200_000 {
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                db.conn.execute(add, [size]).unwrap();
+            }
+        });
+        let asked = (0..60).map(|_| whereabouts::overview(&pc.db).map(|_| ()));
+        let all: Result<Vec<()>, _> = asked.collect();
+        // One who only looks on writes nothing, so that the scan never waits for it.
+        let looks = Db::open(&file).unwrap().only_what_is_kept();
+        assert_eq!(whereabouts::overview(&looks).unwrap(), Default::default());
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        all.unwrap();
+    });
+}
+
 // Removing a synced file removes it on the hub as well, so none may go, whatever copy stays.
 #[test]
 fn nothing_in_a_synced_folder_can_be_cleaned_up() {

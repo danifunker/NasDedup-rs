@@ -314,6 +314,7 @@ pub fn songs(db: &Db) -> Result<SongReport> {
             }
             Ok(report)
         }
+        None if db.kept_only => Ok(Default::default()),
         None => Ok(work_out(db, &|| false)?.unwrap_or_default()),
     }
 }

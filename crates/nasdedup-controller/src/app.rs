@@ -552,7 +552,13 @@ impl AppController {
             naming: PathNaming::default(),
             scan: ScanController::new(Arc::clone(&notify)),
             compare: CompareController::new(Arc::clone(&notify)),
-            show: ShowController::new(Arc::clone(&notify), db.clone(), version),
+            show: match (
+                viewer,
+                ShowController::new(Arc::clone(&notify), db.clone(), version),
+            ) {
+                (true, show) => show.looking_on(),
+                (false, show) => show,
+            },
             marks: VolumesController::new(Arc::clone(&notify), db.clone(), version),
             link: LinkController::new(Arc::clone(&notify), db.clone(), version),
             files: FilesController::new(notify, db.clone()),

@@ -196,6 +196,7 @@ struct Folder {
 pub fn junk(db: &Db) -> Result<JunkReport> {
     match stored(db, NAME)? {
         Some(report) => Ok(report),
+        None if db.kept_only => Ok(Default::default()),
         None => work_out(db),
     }
 }

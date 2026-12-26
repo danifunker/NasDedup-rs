@@ -15,7 +15,7 @@
 use std::cmp::Reverse;
 
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::db::Db;
@@ -156,7 +156,8 @@ pub fn reference(db: &Db, query: &ReferenceQuery) -> Result<ReferenceReport> {
 
     let filesystem = |id: &str| -> Result<Option<String>> {
         let sql = "SELECT filesystem FROM volumes WHERE volume_id = ?1";
-        Ok(db.conn.query_row(sql, params![id], |r| r.get(0))?)
+        let found = db.conn.query_row(sql, params![id], |r| r.get(0));
+        Ok(found.optional()?.flatten())
     };
     let mut figures: Vec<VolumeFigures> = Vec::new();
     let mut shares = Vec::new();

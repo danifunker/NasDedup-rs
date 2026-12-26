@@ -1,14 +1,15 @@
 //! What a second shell in the same program may ask of a running service, and what it can see of
 //! it: the web console, beside the log. The service looks here between its steps.
 
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use nasdedup_core::recheck::{standing, Standing};
 use nasdedup_core::{platform, Db};
 use serde::{Deserialize, Serialize};
 
+use crate::job::{Job, NoNotify};
 use crate::scan::{folders_in, rules_of, ScanRequest};
 use crate::service::{wall_now, Line, TimeOfDay};
 use crate::Failure;
@@ -43,6 +44,44 @@ pub struct Running {
     pub since: Instant,
     /// It was told to stop, and is finishing what it has open.
     pub stopping: bool,
+}
+
+/// How long figures of the whole index are good for, at the least.
+const COUNTED_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// Figures that take reading the whole index, minutes for a large one on a busy disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Totals {
+    /// Files that were never read in full, and their size.
+    pub unread: (u64, u64),
+    /// How many of the others were read again of late.
+    pub standing: Standing,
+}
+
+struct Counting {
+    job: Job<(), (Totals, Duration)>,
+    rounds: u64,
+    days: u32,
+}
+
+fn count(db: &Path, days: u32) -> Result<Totals, Failure> {
+    if !db.exists() {
+        return Ok(Totals::default());
+    }
+    let db = Db::open(db)?;
+    Ok(Totals {
+        unread: nasdedup_core::compare::unread(&db)?,
+        standing: standing(&db, days)?,
+    })
+}
+
+struct Counted {
+    /// `None` when it could not be done.
+    totals: Option<Totals>,
+    at: Instant,
+    took: Duration,
+    rounds: u64,
+    days: u32,
 }
 
 /// What the nightly rounds read in full, once everything else is done.
@@ -95,6 +134,8 @@ struct State {
     /// Rounds that ended, however they did.
     ended: u64,
     lines: Vec<Line>,
+    counted: Option<Counted>,
+    counting: Option<Counting>,
 }
 
 /// Says whether the service may begin.
@@ -283,21 +324,48 @@ impl Control {
         self.lock().recheck_given = Some(days);
     }
 
-    /// How many of all files were read within that time.
-    pub fn rechecked(&self) -> Result<Standing, Failure> {
-        if !self.db.exists() {
-            return Ok(Standing::default());
-        }
+    /// The figures as they were last counted, at once: `None` until they were for the first time.
+    /// One job counts them again when they are old, however often this is asked.
+    pub fn totals(&self) -> Option<Totals> {
         let days = self.recheck().max(1);
-        Ok(standing(&Db::open(&self.db)?, days)?)
-    }
-
-    /// Files that were never read in full, and their size.
-    pub fn unread(&self) -> Result<(u64, u64), Failure> {
-        if !self.db.exists() {
-            return Ok((0, 0));
+        let mut state = self.lock();
+        let ended = state.counting.as_ref().and_then(|c| c.job.take_outcome());
+        if let (Some(outcome), Some(of)) = (ended, state.counting.take_if(|c| !c.job.is_running()))
+        {
+            let old = state.counted.as_ref().and_then(|c| c.totals);
+            let (totals, took) = match outcome {
+                Ok((totals, took)) => (Some(totals), took),
+                Err(f) => {
+                    log::warn!("the files could not be counted: {}", f.message);
+                    (old, Duration::ZERO)
+                }
+            };
+            state.counted = Some(Counted {
+                totals,
+                at: Instant::now(),
+                took,
+                rounds: of.rounds,
+                days: of.days,
+            });
         }
-        Ok(nasdedup_core::compare::unread(&Db::open(&self.db)?)?)
+        let rounds = state.ended;
+        let good = state.counted.as_ref().is_some_and(|c| {
+            let same = c.rounds == rounds && c.days == days;
+            same && c.at.elapsed() < COUNTED_FOR.max(c.took * 20)
+        });
+        if !good && state.counting.is_none() {
+            let db = self.db.clone();
+            state.counting = Some(Counting {
+                job: Job::start("count", Arc::new(NoNotify), move |_| {
+                    let begun = Instant::now();
+                    let totals = count(&db, days)?;
+                    Ok((totals, begun.elapsed()))
+                }),
+                rounds,
+                days,
+            });
+        }
+        state.counted.as_ref().and_then(|c| c.totals)
     }
 
     /// Start a round as soon as none runs.
@@ -405,5 +473,44 @@ impl Control {
             lines.remove(0);
         }
         lines.push(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The settings page shows figures of the whole index, and opens at once however large it is.
+    #[test]
+    fn figures_of_the_whole_index_are_counted_beside_the_page() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("agent.db");
+        let db = Db::open(&file).unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO volumes (volume_id) VALUES ('v');
+                 INSERT INTO dirs (dir_id, volume_id, path) VALUES (1, 'v', '');
+                 PRAGMA foreign_keys = OFF;
+                 INSERT INTO entries (volume_id, dir_id, name, kind, size, scan_level, first_scan,
+                     last_scan) VALUES ('v', 1, 'a', 'file', 7, 2, 1, 1);",
+            )
+            .unwrap();
+        let control = Arc::new(Control::new(file));
+        assert_eq!(control.totals(), None, "it does not wait");
+        let until = Instant::now() + Duration::from_secs(20);
+        let first = loop {
+            if let Some(totals) = control.totals() {
+                break totals;
+            }
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(first.unread, (1, 7));
+        // Asked again it is not counted again, until a round has ended; the old figures stay.
+        let counting = |c: &Control| c.lock().counting.is_some();
+        assert_eq!(control.totals(), Some(first));
+        assert!(!counting(&control));
+        control.end();
+        assert_eq!(control.totals(), Some(first));
     }
 }
