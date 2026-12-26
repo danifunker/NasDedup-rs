@@ -436,6 +436,14 @@ fn each_file_of_a_computer_is_in_one_group_by_where_its_copies_are() {
     let twice = twice.unwrap();
     assert_eq!(twice.len(), 1);
     let stays = twice[0].stays.as_ref().unwrap();
+    assert!(!stays.kept);
+    let folder = whereabouts::Kept::Folder {
+        volume_id: stays.folder.volume_id.clone(),
+        path: stays.folder.path.clone(),
+    };
+    whereabouts::set_kept(&all, &[folder], true).unwrap();
+    let again = whereabouts::files_of(&all, Some(&ids[1]), Group::Twice, 10).unwrap();
+    assert!(again.unwrap()[0].stays.as_ref().unwrap().kept);
     assert!(twice[0].path().ends_with("y/deep/two.bin") && stays.folder.path.ends_with("x"));
     let there = whereabouts::files_of(&all, Some(&ids[1]), Group::OnHub, 10).unwrap();
     let there = there.unwrap();

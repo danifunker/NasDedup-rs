@@ -599,6 +599,7 @@ fn prefer(rows: &mut [FileRow], keeps: &[Place]) {
         let Some(Staying {
             entry_id: Some(id),
             folder,
+            kept: false,
             ..
         }) = &f.stays
         else {
@@ -634,6 +635,7 @@ fn prefer(rows: &mut [FileRow], keeps: &[Place]) {
             folder: folder.clone(),
             name: f.name.clone(),
             bytes: f.bytes,
+            kept: false,
         };
         new.insert(*id, (stays, f.alike));
     }
@@ -965,6 +967,7 @@ mod tests {
                 }),
                 name: other,
                 bytes,
+                kept: false,
             }),
         }
     }
@@ -1100,6 +1103,14 @@ mod tests {
             there.extend(found.rows[0].stays.as_ref().unwrap().entry_id);
             assert_eq!(there, HashSet::from([1, 2, 3, 4]));
         }
+        // What is wanted in both places never goes for another one.
+        let mut rows = rows();
+        for f in &mut rows {
+            f.stays.as_mut().unwrap().kept = true;
+        }
+        let found = Found::of(rows, vec![("v".into(), "C".into())]);
+        let mut all = found.rows.iter();
+        assert!(all.all(|f| f.stays.as_ref().unwrap().folder.path == "A"));
     }
 
     // What is left out is shown at no level, whichever of the two copies it is.

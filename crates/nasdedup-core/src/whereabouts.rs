@@ -763,6 +763,8 @@ pub struct Staying {
     pub folder: Arc<Also>,
     pub name: String,
     pub bytes: u64,
+    /// The user wants it wherever it is, so it stays whatever else is chosen.
+    pub kept: bool,
 }
 
 /// One file of a group.
@@ -856,19 +858,24 @@ pub fn files_of(
         folders.entry(key).or_insert_with(new).clone()
     };
     let size = |n: i64| n.max(0) as u64;
+    let both = kept(db)?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
         let stays = if let Some(entry_id) = r.get::<_, Option<i64>>(7)? {
+            let folder = folder(Also {
+                computer: None,
+                volume_id: r.get(8)?,
+                mount_point: None,
+                filesystem: None,
+                path: r.get(9)?,
+            });
+            let name: String = r.get(10)?;
+            let path = || join(&folder.path, &name);
             Some(Staying {
                 entry_id: Some(entry_id),
-                folder: folder(Also {
-                    computer: None,
-                    volume_id: r.get(8)?,
-                    mount_point: None,
-                    filesystem: None,
-                    path: r.get(9)?,
-                }),
-                name: r.get(10)?,
+                kept: both.iter().any(|k| k.has(&folder.volume_id, &path())),
+                folder,
+                name,
                 bytes: size(r.get(11)?),
             })
         } else if let Some(path) = r.get::<_, Option<String>>(16)? {
@@ -884,6 +891,7 @@ pub fn files_of(
                 }),
                 name: name.to_string(),
                 bytes: size(r.get(17)?),
+                kept: false,
             })
         } else {
             None
