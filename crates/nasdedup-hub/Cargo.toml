@@ -23,6 +23,9 @@ anyhow.workspace = true
 serde.workspace = true
 clap.workspace = true
 log.workspace = true
+env_logger.workspace = true
+# Packs the logs of days gone by.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde_json.workspace = true
 # The web console. Pure Rust, no async runtime: a handful of people on a home network.
 tiny_http = { version = "0.12", default-features = false }
@@ -34,4 +37,3 @@ sha2.workspace = true
 tempfile.workspace = true
 # To make the picture that is looked at.
 crc32fast.workspace = true
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

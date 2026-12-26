@@ -648,6 +648,29 @@ fn a_scan_is_started_and_planned_from_the_pages() {
     // What a round found is on the pages as soon as it has ended.
     wait_for("the next round starts", 1);
     let page = wait_for("Nothing is running", 1);
+    // The log is on disk beside the index, for whoever is signed in, and as detailed as is wanted.
+    let name = page.split("href=\"/logs/").nth(1).unwrap();
+    let name = name.split('"').next().unwrap();
+    assert_eq!(
+        status(&web.ask(&format!("GET /logs/{name}"), &[], "")),
+        "303"
+    );
+    let log = web.ask(&format!("GET /logs/{name}"), &[&cookie], "");
+    assert!(log.contains(" starts") && log.contains("scanned "), "{log}");
+    assert!(log.contains("working out siblings"), "{log}");
+    for bad in ["level", "..%2Fnas-agent.db", "../nas-agent.db", ""] {
+        let answer = web.ask(&format!("GET /logs/{bad}"), &[&cookie], "");
+        assert_eq!(status(&answer), "404", "{bad}");
+    }
+    assert_eq!(
+        status(&web.ask("POST /logs/level", &[&cookie], "level=loud")),
+        "400"
+    );
+    let set = web.ask("POST /logs/level", &[&cookie], "level=DEBUG");
+    assert_eq!(status(&set), "303");
+    wait_for("value=\"DEBUG\" selected", 1);
+    let log = web.ask(&format!("GET /logs/{name}"), &[&cookie], "");
+    assert!(log.contains("DEBUG web: GET /settings: 200"), "{log}");
     let scans = web.ask("GET /scans", &[&cookie], "");
     assert_eq!(scans.matches("Finished").count(), 1, "only Media: {scans}");
     assert!(page.contains("Left out: Old, Time Machine"), "{page}");

@@ -38,6 +38,7 @@ use web::accounts::{Accounts, Sessions};
 mod agents;
 mod computers;
 mod front;
+mod logbook;
 mod store;
 mod web;
 
@@ -309,7 +310,7 @@ fn show_pages(
         agents,
     });
     front::start(listener, Arc::new(pages))?;
-    println!("the web pages are at {url}");
+    logbook::say(&format!("the web pages are at {url}"));
     Ok(())
 }
 
@@ -334,6 +335,9 @@ fn reset_password(globals: &GlobalFlags, stdin: bool) -> Result<i32> {
 }
 
 fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
+    let logs = std::path::absolute(globals.db_path())?.with_file_name("logs");
+    let level = globals.log_level.parse().unwrap_or(log::LevelFilter::Warn);
+    logbook::start(logs, level, nasdedup_agent::cli::APP_VERSION);
     let own_files = !args.shares.is_empty() || !args.scan.is_empty();
     let mut nothing = (!own_files && args.agents.is_none()).then(|| {
         "there is nothing to do; name this machine's own files with --shares or --scan, or take \
@@ -376,7 +380,7 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         let listener = TcpListener::bind(at).with_context(|| format!("listening on {at}"))?;
         let port = listener.local_addr()?.port();
         agents::start(listener, Arc::clone(&hub));
-        println!("other computers can connect at port {port}");
+        logbook::say(&format!("other computers can connect at port {port}"));
         agents = Some(port);
     }
     // What was left half done when it was last stopped, or is new with an update.
@@ -387,6 +391,7 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
         shares: args.shares,
         own_folders: own.into_iter().collect(),
         after_round: Some(after_round(&hub)),
+        say: logbook::said,
     };
     let mut control = None;
     if let Some((listener, _, url)) = pages {
@@ -408,7 +413,9 @@ fn serve(globals: &GlobalFlags, args: ServeArgs) -> Result<i32> {
             std::thread::park();
         }
     }
-    service::run_schedule(globals, what, args.schedule, false, control)
+    let code = service::run_schedule(globals, what, args.schedule, false, control);
+    logbook::end();
+    code
 }
 
 /// Bring what the hub's own scans found together with the other computers' files.
@@ -441,10 +448,16 @@ fn main() {
     front::run_if_front();
     let cli = Cli::parse();
     output::record_active_format(cli.globals.format);
-    logging::init(&cli.globals);
+    // What runs all the time keeps a log of its own beside the index.
+    if !matches!(cli.command, Command::Serve(_)) {
+        logging::init(&cli.globals);
+    }
     let code = run(cli).unwrap_or_else(|e| {
         output::emit_error_envelope_for(&e);
         eprintln!("error: {e:#}");
+        if let Some(book) = logbook::book() {
+            book.failed(&format!("{e:#}"));
+        }
         exit::code_for(&e)
     });
     std::process::exit(code);

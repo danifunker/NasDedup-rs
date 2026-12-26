@@ -113,13 +113,16 @@ struct Outcome {
 pub fn run(globals: &GlobalFlags, args: ServiceArgs) -> Result<i32> {
     let what = What {
         paths: args.paths,
-        ..What::default()
+        shares: Vec::new(),
+        own_folders: Vec::new(),
+        after_round: None,
+        say: print,
     };
     run_schedule(globals, what, args.schedule, args.once, None)
 }
 
 /// The folders to scan, whichever way they were named.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct What {
     pub paths: Vec<PathBuf>,
     /// Scan every folder directly inside these.
@@ -128,6 +131,13 @@ pub struct What {
     pub own_folders: Vec<PathBuf>,
     /// What the hub does with what a round found.
     pub after_round: Option<AfterRound>,
+    /// Where a line of the log goes: the time, and what is said.
+    pub say: fn(&str, &str),
+}
+
+/// Onto the screen, and nowhere else.
+pub fn print(at: &str, text: &str) {
+    println!("{at}  {text}");
 }
 
 /// How a round scans one folder.
@@ -190,12 +200,13 @@ pub fn run_schedule(
     let mut log = Vec::new();
     let each = |effect| match effect {
         ServiceEffect::Said(line) => {
-            let line = format!("{}  {}", line.at, line.text);
+            let at = line.at.to_string();
             if json {
+                let line = format!("{at}  {}", line.text);
                 log::info!("{line}");
                 log.push(line);
             } else {
-                println!("{line}");
+                (what.say)(&at, &line.text);
             }
             None
         }

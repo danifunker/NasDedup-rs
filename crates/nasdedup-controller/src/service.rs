@@ -23,6 +23,7 @@
 //!   that fails waits for the next day; neither it nor a database that cannot be
 //!   written ends the service, which would only be started again and again.
 
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -51,6 +52,9 @@ const TICK: Duration = Duration::from_millis(500);
 
 /// Where the end of the last round is kept in the database, in seconds by the clock on the wall.
 pub(crate) const LAST_ROUND: &str = "service_last_round";
+
+/// The folders the round that is not done yet has scanned to the end: when, and with what choices.
+const SCANNED: &str = "service_scanned";
 
 /// A time of day, in seconds since midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +272,7 @@ impl ScanMonitor for Watch<'_> {
         if let Some(control) = &self.service.req.control {
             control.progress(at, files, counts.hashed_bytes);
         }
+        log::trace!("{}: at {at}", self.what);
         let mut last = locked(&self.last);
         if last.elapsed() >= STILL_THERE {
             *last = Instant::now();
@@ -457,7 +462,10 @@ impl<'a> Service<'a> {
     fn remember(&mut self) {
         let now = wall_now();
         self.last = Some(now);
-        let kept = Db::open(&self.req.db).and_then(|db| db.set_meta(LAST_ROUND, &now.to_string()));
+        let kept = Db::open(&self.req.db).and_then(|db| {
+            db.set_meta(SCANNED, "{}")?;
+            db.set_meta(LAST_ROUND, &now.to_string())
+        });
         if let Err(e) = kept {
             self.trouble(format!("the end of this round could not be stored: {e:#}"));
         }
@@ -528,11 +536,25 @@ impl<'a> Service<'a> {
                 Err(f) => self.trouble(format!("the shares were not scanned: {}", f.message)),
             }
         }
+        // One that was cut off goes on after the folders it had scanned. One that was asked for
+        // looks at all of them.
+        let mut scanned = self.scanned();
         for scan in &scans {
             if self.stopped() {
                 return Ok(false);
             }
             let path = scan.path.display().to_string();
+            let choices = choices_of(scan);
+            let known = scanned.get(&path);
+            let since_due = |at: i64| {
+                self.at()
+                    .is_some_and(|due| !is_due(Some(at), wall_now(), due))
+            };
+            if known.is_some_and(|(at, c)| *c == choices && since_due(*at)) && !self.by_hand {
+                changed = true;
+                self.say(format!("{path} was scanned before the program was ended"));
+                continue;
+            }
             self.step(format!("scanning {path}"));
             let scan = &ScanRequest {
                 quick: scan.quick && !self.full,
@@ -545,6 +567,8 @@ impl<'a> Service<'a> {
                 }
                 Ok(r) => {
                     changed |= news(&r);
+                    scanned.insert(path.clone(), (wall_now(), choices));
+                    self.keep_scanned(&scanned);
                     let c = &r.counts;
                     self.say(format!(
                         "scanned {path} in {}: {} files, {} new, {} changed, {} deleted",
@@ -673,6 +697,21 @@ impl<'a> Service<'a> {
             ));
         }
         Ok(())
+    }
+
+    fn scanned(&self) -> BTreeMap<String, (i64, String)> {
+        let kept = || Db::open(&self.req.db).ok()?.meta(SCANNED).ok()?;
+        let kept = self.req.db.exists().then(kept).flatten();
+        kept.and_then(|k| serde_json::from_str(&k).ok())
+            .unwrap_or_default()
+    }
+
+    fn keep_scanned(&self, scanned: &BTreeMap<String, (i64, String)>) {
+        let kept = serde_json::to_string(scanned).map_err(anyhow::Error::from);
+        let kept = kept.and_then(|k| Db::open(&self.req.db)?.set_meta(SCANNED, &k));
+        if let Err(e) = kept {
+            log::warn!("how far this round is could not be stored: {e:#}");
+        }
     }
 
     fn siblings(&mut self, changed: bool) {
@@ -824,6 +863,11 @@ impl<'a> Service<'a> {
         }
         Ok(found)
     }
+}
+
+/// What a scan of a folder depends on: with other choices it is another one.
+fn choices_of(scan: &ScanRequest) -> String {
+    format!("{} {}", scan.quick, scan.exclude.join("|"))
 }
 
 /// Whether a round is due: none has ended since the latest scheduled moment. All by the clock on
@@ -1141,6 +1185,24 @@ mod tests {
             assert!(Instant::now() < deadline, "{said:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    // A round that was cut off, by a crash or an update, goes on after the folders it had done.
+    #[test]
+    fn a_round_that_was_cut_off_goes_on_where_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(tmp.path());
+        req.once = false;
+        let is = |said: &[String], text: &str| said.iter().any(|l| l.contains(text));
+        let (said, _) = run(req.clone(), "gone was not scanned");
+        assert!(is(&said, "Media in") && !is(&said, "Games in"), "{said:?}");
+        let (said, _) = run(req.clone(), "the next round starts");
+        assert!(is(&said, "Media was scanned before"), "{said:?}");
+        assert!(!is(&said, "Media in") && is(&said, "Games in"), "{said:?}");
+        // It is done now, and one that is asked for looks at everything.
+        req.once = true;
+        let (said, _) = run(req, "");
+        assert!(is(&said, "Media in") && is(&said, "Games in"), "{said:?}");
     }
 
     // What the NAS does every night: all shares, a missing one does not stop the rest.

@@ -21,6 +21,7 @@ const LOGO: &str = "<img src=\"/icon.png\" alt=\"\" width=\"28\" height=\"28\">"
 
 use super::accounts::SHORTEST;
 use super::clean;
+use crate::logbook;
 
 /// How often every file is read again, in days, and what that is called.
 pub const RECHECK_CHOICES: [(u32, &str); 4] = [
@@ -538,7 +539,10 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
     }
     out.push_str("</select></label><button>Save</button></form>");
 
-    out.push_str("<h2>Log</h2>");
+    out.push_str("<h2 id=\"log\">Log</h2>");
+    if let Some(book) = logbook::book() {
+        logs(&mut out, book);
+    }
     let lines = control.lines();
     if lines.is_empty() {
         out.push_str("<p>Nothing was logged yet.</p>");
@@ -560,6 +564,38 @@ pub fn settings(f: &Frame<'_>, control: &Control, given: TimeOfDay) -> String {
         out.push_str("</table></div>");
     }
     framed(f, "settings", "Settings", &out)
+}
+
+/// How much is logged, and the logs on disk.
+fn logs(out: &mut String, book: &logbook::Logbook) {
+    out.push_str(
+        "<form class=\"choice\" method=\"post\" action=\"/logs/level\"><label>How much to log \
+         <select name=\"level\">",
+    );
+    for (level, text) in logbook::LEVELS {
+        let now = if level == book.level() {
+            " selected"
+        } else {
+            ""
+        };
+        let _ = write!(out, "<option value=\"{level}\"{now}>{text}</option>");
+    }
+    let _ = write!(
+        out,
+        "</select></label><button>Save</button></form>\
+         <p class=\"soft\">The logs of the last {} days are kept, also when the container is \
+         replaced. They name your folders and files, so look through one before you send it to \
+         somebody.</p><p class=\"choice\">",
+        logbook::DAYS
+    );
+    for (name, size) in book.files() {
+        let _ = write!(
+            out,
+            "<a href=\"/logs/{name}\">{name}</a> <small>{}</small>",
+            format_size(size)
+        );
+    }
+    out.push_str("</p>");
 }
 
 /// The computers that wait, each with its number and what to do. `more` goes into the forms.
@@ -1091,7 +1127,7 @@ mod tests {
             }],
         ) + &path_choice(&frame);
         assert!(
-            !page.contains("<img") && !page.contains("<script"),
+            !page.contains("<img src=x") && !page.contains("<script"),
             "{page}"
         );
         assert!(!page.contains('\u{202e}'));

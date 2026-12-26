@@ -36,6 +36,7 @@ mod page;
 mod review;
 
 use crate::agents::Hub;
+use crate::logbook;
 use accounts::{Accounts, Sessions, SignIn};
 use http::{Answer, Ask};
 
@@ -47,6 +48,9 @@ const CSV_ROWS: usize = 500_000;
 
 /// How long the first page waits for them.
 const FIRST_READ: Duration = Duration::from_secs(3);
+
+/// A page that takes longer is worth a line in the log.
+const SLOW: Duration = Duration::from_secs(10);
 
 const COOKIE: &str = "nasdedup";
 
@@ -177,7 +181,17 @@ impl Web {
     }
 
     pub fn answer(&self, ask: &Ask) -> Answer {
-        self.find(ask)
+        let begun = Instant::now();
+        let answer = self.find(ask);
+        // Without what is behind the question mark, which may name files.
+        let path = ask.url.split('?').next().unwrap_or_default();
+        let (status, took) = (answer.status, begun.elapsed());
+        if took > SLOW {
+            log::info!("{} {path} took {} s", ask.method, took.as_secs());
+        } else {
+            log::debug!("{} {path}: {status} in {} ms", ask.method, took.as_millis());
+        }
+        answer
             // File names are nobody else's business: not a cache's, a frame's or a linked site's.
             .with("Cache-Control", "no-store".into())
             // Not "no-referrer": with that a browser hides from us where a form comes from.
@@ -225,6 +239,7 @@ impl Web {
             (true, "/setup/folders" | "/settings/folders", true) => self.choose(ask, path),
             (true, _, true) if path.starts_with("/computers/") => self.computers(ask, path),
             (true, _, true) if path.starts_with("/lists/") => self.change_lists(ask, path),
+            (true, "/logs/level", true) => set_log_level(ask),
             (true, "/review", true) => self.change_review(ask),
             (true, "/leave-out", true) => self.change_leave_outs(ask),
             (true, "/songs/answer", true) => self.answer_songs(ask, "/song-versions"),
@@ -733,6 +748,9 @@ impl Web {
             }
         }
         let index = self.options.hub.store.shown();
+        if let Some(name) = path.strip_prefix("/logs/") {
+            return log_file(name);
+        }
         match path {
             "/file" => return media::file(index, ask, query),
             "/tiny" => return media::tiny(index, query),
@@ -916,6 +934,38 @@ impl Web {
         // Drawing a long table is slow enough to let others go first.
         drop(console);
         Answer::page(200, page::table(&frame, &view, &offered))
+    }
+}
+
+/// A log to keep or to send to somebody.
+fn log_file(name: &str) -> Answer {
+    let Some(bytes) = logbook::book().and_then(|b| b.read(name)) else {
+        return message(404, "This log is not there any more.");
+    };
+    let kind = match name.ends_with(".gz") {
+        true => "application/gzip",
+        false => "text/plain; charset=utf-8",
+    };
+    let how = format!("attachment; filename=\"{name}\"");
+    Answer::bytes(200, kind, bytes).with("Content-Disposition", how)
+}
+
+fn set_log_level(ask: &Ask) -> Answer {
+    let wanted = page::query_value(&ask.body, "level").unwrap_or_default();
+    let mut all = logbook::LEVELS.into_iter();
+    let level = all.find(|(l, _)| l.as_str().eq_ignore_ascii_case(&wanted));
+    let (Some((level, name)), Some(book)) = (level, logbook::book()) else {
+        return message(400, "That cannot be chosen.");
+    };
+    match book.set_level(level) {
+        Ok(()) => {
+            logbook::say(&format!("the log is now: {name}"));
+            Answer::go_to("/settings#log")
+        }
+        Err(e) => {
+            log::error!("how much is logged could not be stored: {e}");
+            message(500, "That could not be stored. The log says why.")
+        }
     }
 }
 

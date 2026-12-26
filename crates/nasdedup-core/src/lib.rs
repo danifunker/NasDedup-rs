@@ -42,6 +42,7 @@ pub mod siblings;
 pub mod songs;
 pub mod sorting;
 pub mod space;
+pub mod steps;
 mod store;
 pub mod sync;
 mod tree;

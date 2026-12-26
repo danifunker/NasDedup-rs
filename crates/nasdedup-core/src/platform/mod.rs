@@ -258,6 +258,24 @@ pub fn is_root() -> bool {
     false
 }
 
+/// The memory this program has now, and the most it ever had, in bytes; where that is easily known.
+pub fn memory() -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        // Not one of the user's files: what the kernel says of us.
+        #[allow(clippy::disallowed_methods)]
+        let said = std::fs::read_to_string("/proc/self/status").ok()?;
+        let of = |name: &str| {
+            let line = said.lines().find_map(|l| l.strip_prefix(name))?;
+            let kb: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+            Some(kb << 10)
+        };
+        Some((of("VmRSS:")?, of("VmHWM:")?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// Whether a path is on another machine. Quick, also when that machine is not there.
 pub fn is_network(path: &Path) -> bool {
     imp::is_network(path)

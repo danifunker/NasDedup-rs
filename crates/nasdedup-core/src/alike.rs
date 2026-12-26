@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::db::Db;
 use crate::handler::print_from;
 use crate::tree::join;
-use crate::{documents, junk, only, photos, songs, videos};
+use crate::{documents, junk, only, photos, songs, steps, videos};
 
 /// In `meta` while the results are older than the index.
 const OUTDATED: &str = "alike_outdated";
@@ -64,6 +64,13 @@ pub(crate) fn keep(db: &Db, name: &str, of: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Done {
+    Kept,
+    Stopped,
+    LeftOut,
+}
+
 /// Work them all out anew, for whoever has the right to fill the database, when a scan has ended.
 /// `changed` is whether it found anything new. Stopped, it keeps what was there.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
@@ -79,27 +86,47 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
     // Before the work, so that what comes in meanwhile is not forgotten.
     db.conn
         .execute("DELETE FROM meta WHERE key = ?1", [OUTDATED])?;
+    /// What a step came to: `None` when it was stopped or is left out, and `left_out` says which.
+    fn step<T: Serialize>(
+        db: &Db,
+        name: &'static str,
+        said: &str,
+        work: impl FnOnce() -> Result<Option<T>>,
+    ) -> Result<Done> {
+        steps::attempt(db, said, Done::LeftOut, || {
+            Ok(match work()? {
+                Some(found) => {
+                    keep(db, name, &found)?;
+                    Done::Kept
+                }
+                None => Done::Stopped,
+            })
+        })
+    }
     let done = (|| {
-        let Some(songs) = songs::work_out(db, stopped)? else {
-            return Ok(false);
+        let mut all = true;
+        let mut go_on = |done: Done| {
+            all &= done == Done::Kept;
+            done != Done::Stopped
         };
-        keep(db, songs::NAME, &songs)?;
-        let Some(documents) = documents::work_out(db, stopped)? else {
+        if !(go_on(step(db, songs::NAME, "songs", || {
+            songs::work_out(db, stopped)
+        })?) && go_on(step(db, documents::NAME, "documents", || {
+            documents::work_out(db, stopped)
+        })?) && go_on(step(db, videos::NAME, "videos", || {
+            videos::work_out(db, stopped)
+        })?) && go_on(step(db, photos::NAME, "pictures", || {
+            photos::work_out(db, stopped)
+        })?) && go_on(step(db, junk::NAME, "potential cleanup", || {
+            junk::work_out(db).map(Some)
+        })?)) {
             return Ok(false);
-        };
-        keep(db, documents::NAME, &documents)?;
-        let Some(videos) = videos::work_out(db, stopped)? else {
-            return Ok(false);
-        };
-        keep(db, videos::NAME, &videos)?;
-        let Some(photos) = photos::work_out(db, stopped)? else {
-            return Ok(false);
-        };
-        keep(db, photos::NAME, &photos)?;
-        keep(db, junk::NAME, &junk::work_out(db)?)?;
+        }
         // Last: that it is there says that all are. It leaves out what is junk.
-        keep(db, only::NAME, &only::work_out(db)?)?;
-        anyhow::Ok(true)
+        go_on(step(db, only::NAME, "what is on one disk only", || {
+            only::work_out(db).map(Some)
+        })?);
+        anyhow::Ok(all)
     })();
     if !matches!(done, Ok(true)) {
         outdated(&db.conn)?;

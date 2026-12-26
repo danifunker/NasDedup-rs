@@ -19,7 +19,7 @@ You need Container Manager (from Package Center) or Portainer, and a NAS with an
 3. Start it. The image, with the program in it, is downloaded from `ghcr.io/danifunker/nasdedup-hub`.
    - **Portainer:** **Stacks**, **Add stack**, **Web editor**. Name it `nasdedup-hub` and paste `compose.yml`.
    - **Container Manager:** copy `compose.yml` into `docker/nasdedup-hub`. Then **Project**, **Create**, name it `nasdedup-hub` and choose that folder. No web portal is needed.
-4. Open `http://<your NAS>:8420`. It asks for a password, then which shared folders to check and when, and shows how to add your computers. The first round starts once the folders are chosen; **Settings** and the container's log show what it does.
+4. Open `http://<your NAS>:8420`. It asks for a password, then which shared folders to check and when, and shows how to add your computers. The first round starts once the folders are chosen; **Settings** and the container's log show what it does. The hub also keeps a log of its own in `data/logs`, a file for each day of the last week, which stays when the container is replaced. **Settings** has them to download, and how much is to be logged.
 
 ## The web pages
 

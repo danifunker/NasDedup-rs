@@ -200,7 +200,11 @@ pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()>
     // Before the work, so that what comes in meanwhile is not forgotten.
     let done = "DELETE FROM meta WHERE key = ?1";
     db.conn.execute(done, params![OUTDATED])?;
-    let report = work_out(db, stopped)?;
+    let Some(report) =
+        crate::steps::attempt(db, "siblings", None, || work_out(db, stopped).map(Some))?
+    else {
+        return outdated_again(db);
+    };
     if stopped() {
         return outdated_again(db);
     }
