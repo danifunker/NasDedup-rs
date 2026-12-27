@@ -309,13 +309,14 @@ pub fn lower_thread_priority() -> io::Result<()> {
     io
 }
 
-// Darwin's background state throttles CPU and disk together.
+// Behind what a person is doing, for CPU and disk. Darwin's background state (PRIO_DARWIN_BG)
+// all but stops on a busy Mac: 280 to 410 seconds for a tree this class scans in 17.
 #[cfg(target_os = "macos")]
 pub fn lower_thread_priority() -> io::Result<()> {
-    // SAFETY: a plain call; 0 is the calling thread.
-    match unsafe { libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, libc::PRIO_DARWIN_BG) } {
+    // SAFETY: a plain call about the calling thread.
+    match unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) } {
         0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
+        e => Err(io::Error::from_raw_os_error(e)),
     }
 }
 
@@ -826,5 +827,31 @@ mod tests {
         assert_eq!(name_in(passwd, 1030).as_deref(), Some("dani"));
         assert_eq!(name_in(passwd, 0).as_deref(), Some("root"));
         assert_eq!((name_in(passwd, 100), name_in(passwd, 7)), (None, None));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_priority {
+    use super::*;
+
+    // Milestone 2, low CPU and I/O priority: read back from the system, on its own thread alone.
+    #[test]
+    fn a_scan_is_behind_what_a_person_does_and_not_in_the_background() {
+        // SAFETY: plain calls about the calling thread, into a local.
+        let current = || unsafe {
+            let (mut class, mut relative) = (libc::qos_class_t::QOS_CLASS_UNSPECIFIED, 0);
+            let rc =
+                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative);
+            assert_eq!(rc, 0);
+            class as u32
+        };
+        let before = std::thread::spawn(current).join().unwrap();
+        let lowered = std::thread::spawn(move || {
+            lower_thread_priority().unwrap();
+            current()
+        });
+        let utility = libc::qos_class_t::QOS_CLASS_UTILITY as u32;
+        assert_eq!(lowered.join().unwrap(), utility);
+        assert_eq!(std::thread::spawn(current).join().unwrap(), before);
     }
 }
