@@ -1312,12 +1312,18 @@ mod tests {
         assert_eq!(said.len(), 1, "{said:?}");
         // Stopped in the middle: it goes on at the next start.
         let forget = "DELETE FROM meta WHERE key = 'service_last_round'";
-        Db::open(&req.db).unwrap().conn.execute(forget, []).unwrap();
+        let forget = || Db::open(&req.db).unwrap().conn.execute(forget, []).unwrap();
+        forget();
         run(req.clone(), "scanning");
-        let (said, _) = run(req, "the next round starts");
+        // Two small folders may all be done before the stop comes, and then nothing is due.
+        forget();
+        let (said, _) = run(req.clone(), "the next round starts");
         // The first folder may have been done before the stop came.
         let first = &said[0];
-        assert!(first.starts_with("scanning") || first.contains("was scanned before"));
+        assert!(
+            first.starts_with("scanning") || first.contains("was scanned before"),
+            "{said:?}"
+        );
         assert!(
             said.iter().any(|l| l.contains("the report is in")),
             "{said:?}"
