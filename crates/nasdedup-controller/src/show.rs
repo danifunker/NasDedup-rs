@@ -1,7 +1,7 @@
 //! Read-only views of the agent's database, the built-in rules and this build.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use nasdedup_core::{
     db, documents, duplicates, junk, only, photos, query, recheck, reference, search, siblings,
@@ -159,6 +159,8 @@ pub struct ShowController {
     app_version: String,
     /// Queries still running, oldest first; each answers on its own.
     jobs: Vec<Job<(), ShowEffect>>,
+    /// Held by a query that reads the whole index.
+    turn: Arc<Mutex<()>>,
 }
 
 impl ShowController {
@@ -170,6 +172,7 @@ impl ShowController {
             kept_only: false,
             app_version: app_version.to_string(),
             jobs: Vec::new(),
+            turn: Arc::default(),
         }
     }
 
@@ -190,6 +193,21 @@ impl ShowController {
     fn query(&mut self, run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static) {
         let path = self.other.clone().unwrap_or_else(|| self.db.clone());
         self.query_in(path, run);
+    }
+
+    /// For one that reads the whole index and keeps much of it in memory. Looking on, only one at a
+    /// time does: a NAS has little of it, and the work looked on at needs it.
+    fn large_query(
+        &mut self,
+        run: impl FnOnce(&Db) -> anyhow::Result<ShowEffect> + Send + 'static,
+    ) {
+        let turn = self.kept_only.then(|| Arc::clone(&self.turn));
+        self.query(move |db| {
+            let turn = turn.as_ref().map(|t| t.lock());
+            let found = run(db);
+            drop(turn);
+            found
+        });
     }
 
     fn query_in(
@@ -274,13 +292,17 @@ impl Controller for ShowController {
             ShowAction::Usage => self.query(|db| Ok(ShowEffect::Usage(query::usage(db)?))),
             ShowAction::Flags => self.query(|db| Ok(ShowEffect::Flags(query::flags(db)?))),
             ShowAction::Duplicates(q) => {
-                self.query(move |db| Ok(ShowEffect::Duplicates(duplicates::duplicates(db, &q)?)));
+                self.large_query(move |db| {
+                    Ok(ShowEffect::Duplicates(duplicates::duplicates(db, &q)?))
+                });
             }
             ShowAction::Reference(q) => {
-                self.query(move |db| Ok(ShowEffect::Reference(reference::reference(db, &q)?)));
+                self.large_query(move |db| {
+                    Ok(ShowEffect::Reference(reference::reference(db, &q)?))
+                });
             }
             ShowAction::Extracted => {
-                self.query(|db| Ok(ShowEffect::Extracted(duplicates::extracted(db)?)));
+                self.large_query(|db| Ok(ShowEffect::Extracted(duplicates::extracted(db)?)));
             }
             ShowAction::Siblings { limit } => {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));

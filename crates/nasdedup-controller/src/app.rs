@@ -471,6 +471,8 @@ struct Data {
     damaged: Vec<DamagedFile>,
     computers: Vec<SenderRow>,
     known: Overview,
+    /// Whether `known` was read at all.
+    known_read: bool,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -655,6 +657,11 @@ impl AppController {
     /// Whether the index is being read.
     pub fn loading(&self) -> bool {
         self.loading > 0
+    }
+
+    /// Whether what the first page shows is still to come. The rest takes much longer.
+    pub fn overview_loading(&self) -> bool {
+        self.loading() && !self.data.known_read
     }
 
     /// Read the index again.
@@ -1929,7 +1936,10 @@ impl AppController {
             ShowEffect::Damaged(all) => self.data.damaged = all,
             ShowEffect::Found(found) => self.found = Some(found),
             ShowEffect::Computers(rows) => self.data.computers = rows,
-            ShowEffect::Whereabouts(known) => self.data.known = known,
+            ShowEffect::Whereabouts(known) => {
+                self.data.known = known;
+                self.data.known_read = true;
+            }
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
             ShowEffect::Rules(_)

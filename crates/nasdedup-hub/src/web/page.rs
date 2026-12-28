@@ -703,7 +703,11 @@ pub fn first_computers(all: &[Computer], waiting: &[Waiting], address: &str) -> 
 /// The first page: where the copies are, in a few lines.
 pub fn home(f: &Frame<'_>, lines: &[Line]) -> String {
     if lines.is_empty() {
-        let text = "<p>Nothing was checked yet. What is found will be here.</p>";
+        let text = match (f.loading, &f.scanning) {
+            (true, _) => "",
+            (_, Some(_)) => "<p>What is found will be here once this check is far enough.</p>",
+            _ => "<p>Nothing was checked yet. What is found will be here.</p>",
+        };
         return framed(f, "", "Overview", text);
     }
     let mut out = String::from("<div class=\"lines\">");

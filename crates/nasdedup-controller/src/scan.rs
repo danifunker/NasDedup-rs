@@ -98,10 +98,11 @@ impl Controller for ScanController {
                     let _alone = lock(&request.db)?;
                     let mut report = scan_folder(&request, &Monitor(ctx))?;
                     if report.completed {
-                        let done = refresh(&request.db, news(&report), &|| ctx.cancelled());
+                        let done =
+                            refresh(&request.db, news(&report), &|| ctx.cancelled(), &|_| {});
                         // The scan itself is done and must not be reported as failed.
                         if let Err(f) = done {
-                            let note = format!("the siblings were not worked out: {}", f.message);
+                            let note = format!("the lists were not worked out: {}", f.message);
                             report.notes.push(note);
                         }
                     }
@@ -154,12 +155,20 @@ pub(crate) fn news(r: &ScanReport) -> bool {
 }
 
 /// Work out anew what takes too long to be worked out for every look at it. The caller holds the
-/// database's lock.
-pub(crate) fn refresh(db: &Path, changed: bool, stopped: &dyn Fn() -> bool) -> Result<(), Failure> {
+/// database's lock. What the first page shows comes first; `begins` hears of each part.
+pub(crate) fn refresh(
+    db: &Path,
+    changed: bool,
+    stopped: &dyn Fn() -> bool,
+    begins: &dyn Fn(&str),
+) -> Result<(), Failure> {
     let db = Db::open(db)?;
-    siblings::refresh(&db, changed, stopped)?;
+    begins("finding out where the copies are");
+    whereabouts::refresh(&db, changed, stopped)?;
+    begins("comparing songs, videos, pictures and documents");
     alike::refresh(&db, changed, stopped)?;
-    Ok(whereabouts::refresh(&db, changed, stopped)?)
+    begins("looking for siblings");
+    Ok(siblings::refresh(&db, changed, stopped)?)
 }
 
 /// How a scan of `req` opens archives, for whoever reads the files later than it did.

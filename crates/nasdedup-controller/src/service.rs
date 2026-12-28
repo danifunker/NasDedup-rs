@@ -617,7 +617,7 @@ impl<'a> Service<'a> {
         if let Err(f) = self.recheck() {
             self.trouble(format!("no files were read again: {}", f.message));
         }
-        self.siblings(changed);
+        self.lists(changed);
         self.sync();
         if let Some(AfterRound(after)) = &self.req.after_round {
             if let Err(why) = after() {
@@ -714,13 +714,13 @@ impl<'a> Service<'a> {
         }
     }
 
-    fn siblings(&mut self, changed: bool) {
+    fn lists(&mut self, changed: bool) {
         if !self.req.db.exists() {
             return;
         }
-        self.step("looking for siblings".into());
-        if let Err(f) = refresh(&self.req.db, changed, &|| self.stopped()) {
-            self.trouble(format!("the siblings were not worked out: {}", f.message));
+        let begins = |what: &str| self.step(what.into());
+        if let Err(f) = refresh(&self.req.db, changed, &|| self.stopped(), &begins) {
+            self.trouble(format!("the lists were not worked out: {}", f.message));
         }
     }
 
@@ -1345,6 +1345,16 @@ mod tests {
             "{said:?} {end:?}"
         );
         assert!(!tmp.path().join("data/report").exists());
+    }
+
+    // The first page needs only the first of these, and the last took hours on a real NAS.
+    #[test]
+    fn what_the_first_page_shows_is_worked_out_first_and_each_part_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (said, _) = run(request(tmp.path()), "");
+        let at = |what: &str| said.iter().position(|l| l.contains(what)).expect(what);
+        assert!(at("where the copies are") < at("comparing songs"));
+        assert!(at("comparing songs") < at("looking for siblings"));
     }
 
     // A full disk must not end the service: whoever starts it again would only start the round

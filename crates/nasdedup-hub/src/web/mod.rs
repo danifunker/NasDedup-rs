@@ -767,7 +767,12 @@ impl Web {
                 .sort_out(&chosen, &page::query_values(query, "t"));
         }
         let patience = Instant::now() + FIRST_READ;
-        while console.app.loading() && Instant::now() < patience {
+        // The first page shows what there is, and does not wait for the figures of all others.
+        let loading = |app: &AppController| match path {
+            "/" => app.overview_loading(),
+            _ => app.loading(),
+        };
+        while loading(&console.app) && Instant::now() < patience {
             // Others get their turn meanwhile.
             drop(console);
             std::thread::sleep(Duration::from_millis(20));
@@ -788,7 +793,7 @@ impl Web {
             version: self.options.version,
             trouble: console.trouble.clone(),
             scanning: doing.or_else(|| console.app.scanning().map(|f| format!("scanning {f}"))),
-            loading: console.app.loading(),
+            loading: loading(&console.app),
             scans: self.options.scans.is_some(),
             agents: self.options.agents.is_some(),
             waiting: self.options.hub.computers.waiting().len(),

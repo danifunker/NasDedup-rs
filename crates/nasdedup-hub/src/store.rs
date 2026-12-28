@@ -344,9 +344,10 @@ impl Store {
         if let Some(own) = &read_own {
             recheck::bring(own, &all)?;
         }
-        siblings::refresh(&all, false, &|| false)?;
+        // What the first page and the computers wait for comes first.
+        whereabouts::refresh(&all, false, &|| false)?;
         alike::refresh(&all, false, &|| false)?;
-        whereabouts::refresh(&all, false, &|| false)
+        siblings::refresh(&all, false, &|| false)
     }
 
     /// What to tell a computer of copies elsewhere.
@@ -492,9 +493,9 @@ impl Store {
         if self.all.exists() {
             let mut all = Db::open(&self.all)?;
             sync::purge(&mut all, machine)?;
-            siblings::refresh(&all, true, &|| false)?;
-            alike::refresh(&all, true, &|| false)?;
             whereabouts::refresh(&all, true, &|| false)?;
+            alike::refresh(&all, true, &|| false)?;
+            siblings::refresh(&all, true, &|| false)?;
         }
         Ok(())
     }

@@ -60,6 +60,9 @@ const ENOUGH: usize = 15;
 const PLACES: i64 = 20;
 const FOLDERS: usize = 3;
 
+/// Files asked for one by one in a folder before all of it is listed instead.
+const ONE_BY_ONE: usize = 64;
+
 /// Archives inside archives, on the way out to a file on disk.
 const DEPTH: usize = 8;
 
@@ -222,10 +225,12 @@ fn outdated_again(db: &Db) -> Result<()> {
 
 fn work_out(db: &Db, stopped: &dyn Fn() -> bool) -> Result<SiblingReport> {
     db.large_cache()?;
-    let all = sketches(db)?;
+    let all = sketches(db, stopped)?;
     let mut finder = Finder {
         db,
+        on_disk: on_disk_at_all(db)?,
         places: HashMap::new(),
+        nowhere: HashMap::new(),
         folder_files: HashMap::new(),
     };
     let mut rows = Vec::new();
@@ -266,7 +271,86 @@ fn mix((size, crc): Contents) -> u64 {
     x ^ (x >> 31)
 }
 
-fn sketches(db: &Db) -> Result<Vec<Sketched>> {
+/// The contents of all files on disk that were read, in order.
+fn on_disk_at_all(db: &Db) -> Result<Vec<u64>> {
+    let mut stmt = db
+        .conn
+        .prepare("SELECT DISTINCT size, crc32 FROM entries WHERE size > 0 AND crc32 IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(mix((
+            r.get::<_, i64>(0)? as u64,
+            r.get::<_, i64>(1)? as u32,
+        )))
+    })?;
+    let mut out: Vec<u64> = rows.collect::<rusqlite::Result<_>>()?;
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// A file as four columns from `at` on have it: size, checksum, and when it was changed and made.
+fn on_disk(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<OnDisk> {
+    let seconds = |ns: Option<i64>| ns.map(|ns| ns.div_euclid(1_000_000_000));
+    Ok(OnDisk {
+        size: r.get::<_, i64>(at)? as u64,
+        crc: r.get::<_, Option<i64>>(at + 1)?.map(|c| c as u32),
+        time: seconds(r.get(at + 2)?),
+        made: seconds(r.get(at + 3)?),
+    })
+}
+
+/// Those of the named files that are directly in a folder.
+fn files_in(
+    db: &Db,
+    volume_id: &str,
+    path: &str,
+    names: &[&str],
+) -> Result<HashMap<String, OnDisk>> {
+    let dir: Option<i64> = db
+        .conn
+        .prepare_cached("SELECT dir_id FROM dirs WHERE volume_id = ?1 AND path = ?2")?
+        .query_row(params![volume_id, path], |r| r.get(0))
+        .optional()?;
+    let Some(dir) = dir else {
+        return Ok(HashMap::new());
+    };
+    const LIVE: &str = "e.kind = 'file' AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL";
+    const WHAT: &str = "SELECT e.name, e.size, e.crc32, e.mtime_ns, e.created_ns FROM entries e";
+    let mut out = HashMap::new();
+    let mut take = |r: &rusqlite::Row<'_>| -> rusqlite::Result<()> {
+        out.insert(r.get(0)?, on_disk(r, 1)?);
+        Ok(())
+    };
+    // One listing is quicker than many questions, unless the folder has far more than is asked for.
+    if names.len() > ONE_BY_ONE {
+        let sql = "SELECT COUNT(*) FROM (SELECT 1 FROM entries WHERE dir_id = ?1 LIMIT ?2)";
+        let enough = names.len() as i64 * 8;
+        let there: i64 = db
+            .conn
+            .prepare_cached(sql)?
+            .query_row(params![dir, enough], |r| r.get(0))?;
+        if there < enough {
+            let mut stmt = db
+                .conn
+                .prepare_cached(&format!("{WHAT} WHERE e.dir_id = ?1 AND {LIVE}"))?;
+            let mut rows = stmt.query(params![dir])?;
+            while let Some(r) = rows.next()? {
+                take(r)?;
+            }
+            return Ok(out);
+        }
+    }
+    let sql = format!("{WHAT} WHERE e.dir_id = ?1 AND e.name = ?2 AND {LIVE}");
+    let mut stmt = db.conn.prepare_cached(&sql)?;
+    for name in names {
+        let mut rows = stmt.query(params![dir, name])?;
+        while let Some(r) = rows.next()? {
+            take(r)?;
+        }
+    }
+    Ok(out)
+}
+
+fn sketches(db: &Db, stopped: &dyn Fn() -> bool) -> Result<Vec<Sketched>> {
     let mut stmt = db.conn.prepare(
         "SELECT m.container_hash, m.path, m.size, m.crc32
          FROM containers c JOIN members m ON m.container_hash = c.content_hash
@@ -289,6 +373,9 @@ fn sketches(db: &Db) -> Result<Vec<Sketched>> {
     while let Some(r) = rows.next()? {
         let hash = r.get_ref(0)?.as_blob()?;
         if out.last().is_none_or(|last| last.hash != hash) {
+            if stopped() {
+                return Ok(Vec::new());
+            }
             finish(&mut out, &mut smallest, document);
             document = false;
             out.push(Sketched {
@@ -359,6 +446,10 @@ fn pairs(all: &[Sketched]) -> Vec<(usize, usize)> {
 
 struct Finder<'a> {
     db: &'a Db,
+    /// What [`on_disk_at_all`] says.
+    on_disk: Vec<u64>,
+    /// Contents that were found nowhere, and from how deep they were looked for.
+    nowhere: HashMap<Hash, usize>,
     places: HashMap<Hash, Option<(String, String, Option<String>)>>,
     /// Files below a folder, by volume and path.
     folder_files: HashMap<(String, String), u64>,
@@ -392,6 +483,9 @@ impl Finder<'_> {
     fn place(&mut self, hash: &[u8], depth: usize) -> Result<Option<Side>> {
         if let Some(known) = self.places.get(hash) {
             return Ok(known.as_ref().map(side));
+        }
+        if self.nowhere.get(hash).is_some_and(|from| depth >= *from) {
+            return Ok(None);
         }
         let direct = self
             .db
@@ -433,6 +527,8 @@ impl Finder<'_> {
         // Not from a place deeper in: an archive may have been left out only for the depth.
         if depth == 0 || found.is_some() {
             self.places.insert(hash.to_vec(), found.clone());
+        } else {
+            self.nowhere.insert(hash.to_vec(), depth);
         }
         Ok(found.as_ref().map(side))
     }
@@ -509,6 +605,9 @@ impl Finder<'_> {
                 break;
             }
             asked += 1;
+            if self.on_disk.binary_search(&mix(m.contents)).is_err() {
+                continue;
+            }
             let rel = below(m);
             let mut stmt = self.db.conn.prepare_cached(
                 "SELECT e.volume_id, d.path, e.name FROM entries e
@@ -558,7 +657,11 @@ impl Finder<'_> {
         members: Vec<(String, &Member)>,
     ) -> Result<Option<SiblingRow>> {
         other.files = self.files_below(&other.volume_id, &other.path)?;
-        // Listed once for all the files in it: asking for each would take many times as long.
+        let mut wanted: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (rel, _) in &members {
+            let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+            wanted.entry(dir).or_default().push(name);
+        }
         let mut listings: HashMap<&str, HashMap<String, OnDisk>> = HashMap::new();
         let mut row = SiblingRow::new(one, other, 0, 0);
         let (mut found, mut created) = (0, Vec::new());
@@ -572,7 +675,9 @@ impl Finder<'_> {
             let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
             if !listings.contains_key(dir) {
                 let full = join(&row.other.path, dir);
-                listings.insert(dir, self.listing(&row.other.volume_id, &full)?);
+                let names = wanted.get(dir).map_or(&[][..], Vec::as_slice);
+                let files = files_in(self.db, &row.other.volume_id, &full, names)?;
+                listings.insert(dir, files);
             }
             let Some(there) = listings.get(dir).and_then(|l| l.get(name)) else {
                 note(&mut row.missing, &mut row.missing_paths, rel);
@@ -607,27 +712,6 @@ impl Finder<'_> {
         row.newer = changed.iter().filter(|d| *d - zone > 2).count() as u64;
         row.unpacked_at = most_at_once(created);
         Ok(Some(row))
-    }
-
-    /// The files directly in a folder, by name.
-    fn listing(&self, volume_id: &str, path: &str) -> Result<HashMap<String, OnDisk>> {
-        let mut stmt = self.db.conn.prepare_cached(
-            "SELECT e.name, e.size, e.crc32, e.mtime_ns, e.created_ns FROM dirs d
-             JOIN entries e ON e.dir_id = d.dir_id
-             WHERE d.volume_id = ?1 AND d.path = ?2 AND e.kind = 'file'
-               AND e.deleted_in_scan IS NULL AND +e.parent_entry IS NULL",
-        )?;
-        let seconds = |ns: Option<i64>| ns.map(|ns| ns.div_euclid(1_000_000_000));
-        let rows = stmt.query_map(params![volume_id, path], |r| {
-            let file = OnDisk {
-                size: r.get::<_, i64>(1)? as u64,
-                crc: r.get::<_, Option<i64>>(2)?.map(|c| c as u32),
-                time: seconds(r.get(3)?),
-                made: seconds(r.get(4)?),
-            };
-            Ok((r.get(0)?, file))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Files that hold something, in a folder and all below it, rolled-up ones included.
@@ -769,6 +853,31 @@ mod tests {
         assert_eq!(of(&["app-1/src/a", "app-10/src/b"]), 0);
         assert_eq!(of(&["a", "b/c"]), 0);
         assert_eq!(of(&[]), 0);
+    }
+
+    // Asked for one by one, listed at once, or in a folder with far more in it: the same answer.
+    #[test]
+    fn files_are_found_in_small_and_in_very_large_folders() {
+        let db = Db::open_in_memory().unwrap();
+        db.conn
+            .execute_batch(
+                "INSERT INTO dirs (dir_id, volume_id, path) VALUES (1, 'v', 'a');
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+                 INSERT INTO entries (volume_id, dir_id, name, kind, size, crc32, scan_level,
+                                      first_scan, last_scan)
+                 SELECT 'v', 1, 'f' || i, 'file', i, i, 2, 1, 1 FROM n;",
+            )
+            .unwrap();
+        for wanted in [1, ONE_BY_ONE, 100, 500] {
+            let names: Vec<String> = (0..wanted).map(|i| format!("f{}", i * 3)).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).chain(["no"]).collect();
+            let found = files_in(&db, "v", "a", &names).unwrap();
+            assert!(!found.contains_key("no"));
+            for (i, name) in names[..wanted].iter().enumerate() {
+                assert_eq!(found[*name].crc, Some(i as u32 * 3), "{wanted}");
+            }
+        }
+        assert!(files_in(&db, "v", "b", &["f1"]).unwrap().is_empty());
     }
 
     #[test]
