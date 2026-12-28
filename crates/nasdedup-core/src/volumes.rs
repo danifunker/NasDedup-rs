@@ -302,6 +302,7 @@ fn set_reference(db: &Db, volume_id: &str, path: &str, reference: bool) -> Resul
             params![volume_id, path, reference],
         )?;
     }
+    crate::figures::outdated(&db.conn)?;
     Ok(())
 }
 

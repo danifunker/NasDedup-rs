@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use nasdedup_controller::share;
+use nasdedup_core::cleanup::Place;
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, Which};
 use nasdedup_core::db::WorkLock;
+use nasdedup_core::revisit::{self, Seen};
 use nasdedup_core::sync::Others;
-use nasdedup_core::{alike, recheck, siblings, songs, sync, whereabouts, Db, ScanMonitor};
+use nasdedup_core::{alike, figures, recheck, siblings, songs, sync, whereabouts, Db, ScanMonitor};
 
 /// How long to wait for another who brings the indexes together.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
@@ -346,8 +348,22 @@ impl Store {
         }
         // What the first page and the computers wait for comes first.
         whereabouts::refresh(&all, false, &|| false)?;
+        figures::refresh(&all, false, &|| false)?;
         alike::refresh(&all, false, &|| false)?;
         siblings::refresh(&all, false, &|| false)
+    }
+
+    /// See whether these files of the hub are still there, and take those that are gone off the lists.
+    /// While something else fills an index, one that changed waits for the next check.
+    pub fn look_again(&self, places: &[Place]) -> Result<Seen> {
+        let look = revisit::look(&Db::open(&self.own)?, places)?;
+        let mut indexes = vec![&self.own];
+        indexes.extend(Some(&self.all).filter(|all| all.exists()));
+        for index in indexes {
+            let alone = WorkLock::take(index)?;
+            revisit::settle(&mut Db::open(index)?, &look, alone.is_some())?;
+        }
+        Ok(look.seen)
     }
 
     /// What to tell a computer of copies elsewhere.
@@ -412,11 +428,16 @@ impl Store {
         let list = move || -> Result<()> {
             // Without a scan there is nothing to list.
             while own.exists() && Db::open(&own)?.meta("machine_id")?.is_some() {
-                if whereabouts::is_listed(&Db::open(&own)?)? {
+                let db = Db::open(&own)?;
+                let listed = whereabouts::is_listed(&db)?;
+                if listed && figures::is_known(&db)? {
                     break;
                 }
                 match WorkLock::take(&own)? {
-                    Some(_alone) => whereabouts::refresh(&Db::open(&own)?, true, &|| false)?,
+                    Some(_alone) => {
+                        whereabouts::refresh(&db, !listed, &|| false)?;
+                        figures::refresh(&db, false, &|| false)?;
+                    }
                     None => std::thread::sleep(Duration::from_secs(5)),
                 }
             }
@@ -494,6 +515,7 @@ impl Store {
             let mut all = Db::open(&self.all)?;
             sync::purge(&mut all, machine)?;
             whereabouts::refresh(&all, true, &|| false)?;
+            figures::refresh(&all, true, &|| false)?;
             alike::refresh(&all, true, &|| false)?;
             siblings::refresh(&all, true, &|| false)?;
         }

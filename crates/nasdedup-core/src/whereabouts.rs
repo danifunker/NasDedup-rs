@@ -19,7 +19,7 @@
 //! What the user wants in both places (`keep_both`) is in no group: it is meant to be there.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -27,7 +27,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::tree::{join, Tree};
+use crate::tree::{disk_of, join, Tree};
 
 /// Folders named in each group; the figures are of all.
 const NAMED: usize = 300;
@@ -37,6 +37,8 @@ const LISTED: &str = "whereabouts_listed";
 /// Set when `findings` says which copy stays; of a hub's index too.
 const PAIRED: &str = "whereabouts_paired";
 const OUTDATED: &str = "whereabouts_outdated";
+/// Set by [`mend`]: the lists are good enough to look at, and the next check makes them anew.
+const MENDED: &str = "whereabouts_mended";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -167,13 +169,15 @@ pub(crate) fn outdated(conn: &Connection) -> Result<()> {
 
 /// Work it out anew and keep it, if anything `changed` or came in. Stopped, it keeps the old one.
 pub fn refresh(db: &Db, changed: bool, stopped: &dyn Fn() -> bool) -> Result<()> {
-    let outdated_before = db.meta(OUTDATED)?.is_some();
+    let outdated_before = db.meta(OUTDATED)?.is_some() || db.meta(MENDED)?.is_some();
     if !changed && !outdated_before && stored::<Overview>(db, NAME)?.is_some() {
         return Ok(());
     }
     // Before the work, so that what comes in meanwhile is not forgotten.
-    db.conn
-        .execute("DELETE FROM meta WHERE key = ?1", params![OUTDATED])?;
+    db.conn.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        params![OUTDATED, MENDED],
+    )?;
     let name = "where the copies are";
     let Some(made) = crate::steps::attempt(db, name, None, || work_out(db, stopped).map(Some))?
     else {
@@ -680,6 +684,135 @@ impl<'a> Work<'a> {
             between: self.between,
         }
     }
+}
+
+/// A file of a group whose copies [`mend`] goes through.
+struct Mended {
+    entry_id: i64,
+    part: i64,
+    alike: bool,
+    stays: Option<i64>,
+    live: bool,
+    volume: String,
+    path: String,
+    bytes: u64,
+}
+
+/// Files with these numbers have ended: take them off the lists, and let another copy stay for those
+/// that were to go because of them. What this cannot judge is off the lists until the next check.
+pub(crate) fn mend(conn: &Connection, groups: &HashSet<i64>) -> Result<()> {
+    let meta = |key: &str| -> Result<Option<String>> {
+        let sql = "SELECT value FROM meta WHERE key = ?1";
+        Ok(conn.query_row(sql, [key], |r| r.get(0)).optional()?)
+    };
+    let hub = meta(crate::sync::OWN)?;
+    let own = match &hub {
+        Some(id) => id.clone(),
+        None => meta("machine_id")?.unwrap_or_default(),
+    };
+    // Of each volume: its computer, whether that is the hub, and its disk.
+    let mut stmt = conn.prepare("SELECT volume_id, last_machine_id, capacity FROM volumes")?;
+    let rows = stmt.query_map([], |r| {
+        let (id, machine): (String, Option<String>) = (r.get(0)?, r.get(1)?);
+        let machine = machine.unwrap_or_else(|| own.clone());
+        let on_hub = hub.as_ref() == Some(&machine) || hub.is_none() && id.starts_with("share:");
+        let disk = disk_of(&id, r.get(2)?);
+        Ok((id, (machine, on_hub, disk)))
+    })?;
+    let volumes: HashMap<String, (String, bool, String)> = rows.collect::<rusqlite::Result<_>>()?;
+    let body = "SELECT body FROM results WHERE name = ?1";
+    let body: Option<String> = conn.query_row(body, [NAME], |r| r.get(0)).optional()?;
+    let mut known: Overview = body
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default();
+    let mut less = |m: &Mended| {
+        let of = volumes.get(&m.volume).map(|v| &v.0);
+        let mut computers = known.computers.iter_mut();
+        let computer = computers.find(|c| Some(&c.machine_id) == of);
+        if let Some(part) = computer.and_then(|c| c.parts.get_mut(m.part as usize)) {
+            let t = &mut part.tally;
+            t.files = t.files.saturating_sub(1);
+            t.bytes = t.bytes.saturating_sub(m.bytes);
+            t.alike_bytes = t
+                .alike_bytes
+                .saturating_sub(if m.alike { m.bytes } else { 0 });
+        }
+    };
+    let mut of_group = conn.prepare_cached(
+        "SELECT f.entry_id, f.part, f.alike, f.stays, e.deleted_in_scan IS NULL, e.volume_id,
+                d.path, e.name, COALESCE(e.allocated_size, e.size)
+         FROM findings f JOIN entries e ON e.entry_id = f.entry_id JOIN dirs d ON d.dir_id = e.dir_id
+         WHERE f.same = ?1",
+    )?;
+    let mut drop_it = conn.prepare_cached("DELETE FROM findings WHERE entry_id = ?1")?;
+    let mut stay = conn.prepare_cached(
+        "UPDATE findings SET part = ?2, stays = NULL, alike = 0 WHERE entry_id = ?1",
+    )?;
+    let mut point = conn.prepare_cached("UPDATE findings SET stays = ?2 WHERE entry_id = ?1")?;
+    for group in groups {
+        let rows = of_group.query_map([group], |r| {
+            Ok(Mended {
+                entry_id: r.get(0)?,
+                part: r.get(1)?,
+                alike: r.get(2)?,
+                stays: r.get(3)?,
+                live: r.get(4)?,
+                volume: r.get(5)?,
+                path: join(&r.get::<_, String>(6)?, &r.get::<_, String>(7)?),
+                bytes: r.get::<_, i64>(8)?.max(0) as u64,
+            })
+        })?;
+        let all: Vec<Mended> = rows.collect::<rusqlite::Result<_>>()?;
+        let (mut live, gone): (Vec<Mended>, Vec<Mended>) = all.into_iter().partition(|m| m.live);
+        for m in &gone {
+            less(m);
+            drop_it.execute([m.entry_id])?;
+        }
+        // As `Work::group` does: the likeliest to be kept first.
+        live.sort_by_cached_key(|m| (m.part != STAYS, m.path.len(), m.path.clone()));
+        for i in 0..live.len() {
+            let m = &live[i];
+            let dead = |id: i64| gone.iter().any(|g| g.entry_id == id);
+            if !m.stays.is_some_and(dead) {
+                continue;
+            }
+            let at = |m: &Mended| volumes.get(&m.volume);
+            let group = Group::ALL.get(m.part as usize);
+            let fits = |o: &&Mended| {
+                let (Some(here), Some(there)) = (at(m), at(o)) else {
+                    return false;
+                };
+                o.entry_id != m.entry_id
+                    && match group {
+                        Some(Group::OnHub) => there.1,
+                        Some(Group::Elsewhere) => here.0 != there.0,
+                        Some(Group::Twice) => here.0 == there.0 && here.2 == there.2,
+                        _ => here.0 == there.0,
+                    }
+            };
+            let staying = live.iter().filter(|o| o.part == STAYS).find(fits);
+            let other = staying.or_else(|| live.iter().find(fits));
+            let takes_over = matches!(group, Some(Group::Twice | Group::OtherDrive));
+            match other {
+                // This one is the copy that stays from now on.
+                Some(o) if takes_over && o.part != STAYS => {
+                    less(m);
+                    stay.execute(params![m.entry_id, STAYS])?;
+                    live[i].part = STAYS;
+                }
+                Some(o) => drop(point.execute(params![m.entry_id, o.entry_id])?),
+                None => {
+                    less(m);
+                    drop_it.execute([m.entry_id])?;
+                }
+            }
+        }
+    }
+    let kept = "UPDATE results SET body = ?2 WHERE name = ?1";
+    conn.execute(kept, params![NAME, serde_json::to_string(&known)?])?;
+    let mended = "INSERT INTO meta (key, value) VALUES (?1, '1') ON CONFLICT (key) DO NOTHING";
+    conn.execute(mended, params![MENDED])?;
+    Ok(())
 }
 
 /// What the user wants in both places.

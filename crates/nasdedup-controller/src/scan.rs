@@ -7,7 +7,7 @@ use nasdedup_core::db::WorkLock;
 use nasdedup_core::helper::Launch;
 use nasdedup_core::scan::SyncMarks;
 use nasdedup_core::{
-    alike, platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules,
+    alike, figures, platform, run_scan_monitored, scan, siblings, volumes, whereabouts, Db, Rules,
     ScanMonitor, ScanOptions, ScanReport, Verify,
 };
 
@@ -165,6 +165,8 @@ pub(crate) fn refresh(
     let db = Db::open(db)?;
     begins("finding out where the copies are");
     whereabouts::refresh(&db, changed, stopped)?;
+    begins("counting what is there more than once");
+    figures::refresh(&db, changed, stopped)?;
     begins("comparing songs, videos, pictures and documents");
     alike::refresh(&db, changed, stopped)?;
     begins("looking for siblings");

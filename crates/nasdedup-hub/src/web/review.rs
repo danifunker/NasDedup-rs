@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use nasdedup_controller::app::{AppController, FileKind, SIZES};
-use nasdedup_controller::files::Wanted;
+use nasdedup_controller::files::{places_of, seen_words, Seen, Wanted};
 use nasdedup_controller::found::{Found, Level, Pair, Pattern, Shown, Side, Which, Wish};
 use nasdedup_controller::table::{format_size, Locale};
 use nasdedup_controller::{Also, Group, LeaveOut, Pick};
@@ -35,6 +35,26 @@ pub struct Asked {
     /// A pair of folders, by its key.
     pair: String,
     page: usize,
+    /// What a quick refresh has just found.
+    seen: Option<Seen>,
+}
+
+/// What a quick refresh found, for the address: figures only, so that no link can put words there.
+pub fn said(s: &Seen) -> String {
+    format!("{}.{}.{}.{}", s.same, s.gone, s.changed, s.not_reached)
+}
+
+fn heard(said: &str) -> Option<Seen> {
+    let all: Option<Vec<usize>> = said.split('.').map(|n| n.parse().ok()).collect();
+    let [same, gone, changed, not_reached] = all?[..] else {
+        return None;
+    };
+    Some(Seen {
+        same,
+        gone,
+        changed,
+        not_reached,
+    })
 }
 
 fn kind_name(kind: FileKind) -> String {
@@ -81,6 +101,7 @@ impl Asked {
             least: number("least").unwrap_or(0).min(SIZES.len() - 1),
             pair: text("in"),
             page: number("p").unwrap_or(0),
+            seen: heard(&text("said")),
         }
     }
 
@@ -188,6 +209,27 @@ impl Here {
         self.found.shown(&wish, &|a| app.ways(a))
     }
 
+    /// Where the files are that are to be looked at again: of a pair, one file, or all shown.
+    pub fn places(&self, app: &AppController, asked: &Asked, of: &str) -> Vec<(String, String)> {
+        let rows = &self.found.rows;
+        let shown = || self.shown(app, asked).files.into_iter();
+        let which: Vec<usize> = match of.split_once('=') {
+            Some(("file", id)) => {
+                let id = id.parse().ok();
+                let at = rows.iter().position(|f| Some(f.entry_id) == id);
+                at.into_iter().collect()
+            }
+            Some(("pair", wanted)) => {
+                let at = self.found.pairs.iter().position(|p| key(p) == wanted);
+                let of_pair = shown().map(|i| i as usize);
+                let of_pair = of_pair.filter(|i| Some(self.found.pair_of(*i)) == at);
+                of_pair.take(AT_ONCE).collect()
+            }
+            _ => shown().take(AT_ONCE).map(|i| i as usize).collect(),
+        };
+        which.iter().flat_map(|i| places_of(&rows[*i])).collect()
+    }
+
     /// The ticked files, or all that pass the filters.
     pub fn wanted(
         &self,
@@ -241,6 +283,13 @@ pub fn page(f: &Frame<'_>, app: &AppController, asked: &Asked, here: &Here) -> S
         "<p><a href=\"/\">Back</a></p><p class=\"soft\">{} The largest are listed first.</p>",
         escape(&here.about)
     );
+    if let Some(seen) = &asked.seen {
+        let _ = write!(
+            out,
+            "<p class=\"note\" role=\"status\">{}</p>",
+            escape(&seen_words(seen))
+        );
+    }
     if found.rows.is_empty() {
         out.push_str("<p>There is nothing here any more.</p>");
         return page::framed(f, "review", &here.title, &out);
@@ -320,6 +369,17 @@ pub fn page(f: &Frame<'_>, app: &AppController, asked: &Asked, here: &Here) -> S
         let _ = write!(
             out,
             "<button name=\"do\" value=\"all\">{all}</button> <a href=\"/lists\">Cleanup lists</a></p>"
+        );
+    }
+    if some {
+        let all = match shown.files.len() > AT_ONCE {
+            true => format!("the largest {AT_ONCE} files"),
+            false => "these files".into(),
+        };
+        let _ = write!(
+            out,
+            "<p class=\"choice\"><button class=\"small\" name=\"do\" value=\"look\">Quick refresh files</button> \
+             <small>Looks whether {all} are still there, without a full check.</small></p>"
         );
     }
     let rows = match asked.level {
@@ -527,7 +587,7 @@ fn folders(
         });
         let _ = write!(
             out,
-            "<tr>{}<td class=\"n\">{}</td><td class=\"n\">{}</td>{}<td>{}</td><td>{}</td></tr>",
+            "<tr>{}<td class=\"n\">{}</td><td class=\"n\">{}</td>{}<td>{}</td><td>{}{}</td></tr>",
             side(app, which, pair, false, goes),
             Plain.count(row.sum.files),
             format_size(row.sum.bytes),
@@ -537,11 +597,20 @@ fn folders(
                 &[("show", "files"), ("in", &key(pair)), ("p", "")],
                 "View files",
                 " class=\"button whole\""
-            )
+            ),
+            look(&format!("pair={}", key(pair)))
         );
     }
     out.push_str("</tbody></table></div>");
     rows.len()
+}
+
+/// The button that has the files of one row looked at again.
+fn look(of: &str) -> String {
+    format!(
+        "<span class=\"acts whole\"><button class=\"small\" name=\"do\" value=\"look:{of}\">\
+         Quick refresh files</button></span>"
+    )
 }
 
 fn files(
@@ -562,6 +631,7 @@ fn files(
         ("Folder", false),
         (other, false),
         ("Compared by", false),
+        ("", false),
     ];
     if can_pick {
         columns.insert(0, ("", false));
@@ -588,7 +658,7 @@ fn files(
         let _ = write!(
             out,
             "<td class=\"path\">{}</td><td class=\"n\">{}</td><td class=\"path\">{}</td>\
-             <td class=\"path\">{}</td><td>{}</td></tr>",
+             <td class=\"path\">{}</td><td>{}</td><td>{}</td></tr>",
             escape(&f.name),
             format_size(f.bytes),
             path(&app.shown_at(&place(&f.volume_id, &f.folder))),
@@ -596,7 +666,8 @@ fn files(
             match f.alike {
                 true => "Size and samples match",
                 false => "Full match (SHA-256)",
-            }
+            },
+            look(&format!("file={}", f.entry_id))
         );
     }
     out.push_str("</tbody></table></div>");

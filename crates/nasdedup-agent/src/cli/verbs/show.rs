@@ -300,6 +300,8 @@ pub fn run(globals: &GlobalFlags, cmd: ShowCommand) -> Result<i32> {
         ShowEffect::Usage(rows) => print_usage(&rows),
         ShowEffect::Flags(rows) if json => emit_envelope(&rows, exit::SUCCESS)?,
         ShowEffect::Flags(rows) => print_flags(&rows),
+        // Only a page asks for them together.
+        ShowEffect::Figures(_) => {}
         ShowEffect::Duplicates(r) if json => emit_envelope(&r, exit::SUCCESS)?,
         ShowEffect::Duplicates(r) => print_duplicates(&r),
         ShowEffect::Reference(r) if json => emit_envelope(&r, exit::SUCCESS)?,

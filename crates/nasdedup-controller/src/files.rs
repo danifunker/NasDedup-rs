@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nasdedup_core::cleanup::{self, CleanupItem, CleanupList, Place};
+use nasdedup_core::db::WorkLock;
+use nasdedup_core::revisit;
+pub use nasdedup_core::revisit::Seen;
 use nasdedup_core::views::{self, LeaveOut};
 use nasdedup_core::{junk, whereabouts, Db};
 
@@ -13,11 +16,52 @@ use crate::job::{Job, Notify};
 use crate::script::{self, Plan, Step};
 use crate::share;
 use crate::{
-    local_time, Controller, Failure, FileCopy, Group, JunkRow, Kept, Pick, Reason, VolumeStatus,
+    local_time, Controller, Failure, FileCopy, FileRow, Group, JunkRow, Kept, Pick, Reason,
+    VolumeStatus,
 };
 
 /// Files listed of one group. More would take more memory than a list is worth.
 pub const MOST: usize = 200_000;
+
+/// What a quick refresh found, in words.
+pub fn seen_words(seen: &Seen) -> String {
+    let count = |n: usize, one: &str, more: &str| match n {
+        1 => format!("1 file {one}"),
+        n => format!("{n} files {more}"),
+    };
+    let mut said = vec![match (seen.gone, seen.changed) {
+        (0, 0) if seen.same == 0 => String::new(),
+        (0, 0) => format!("{}.", count(seen.same, "is still there", "are still there")),
+        (0, _) => String::new(),
+        (n, _) => format!("{} gone and off the list.", count(n, "is", "are")),
+    }];
+    if seen.changed > 0 {
+        let changed = count(seen.changed, "has changed", "have changed");
+        said.push(format!("{changed} and will be compared by the next check."));
+    }
+    if seen.not_reached > 0 {
+        let not = count(seen.not_reached, "is", "are");
+        said.push(format!(
+            "{not} on another computer or could not be reached, and stay as listed."
+        ));
+    }
+    said.retain(|s| !s.is_empty());
+    said.join(" ")
+}
+
+/// The places on this computer a listed file is at: its own, and that of the copy that stays.
+pub fn places_of(f: &FileRow) -> impl Iterator<Item = Place> + '_ {
+    let stays = f.stays.as_ref().filter(|s| s.entry_id.is_some());
+    let stays = stays.map(|s| (s.folder.volume_id.clone(), join(&s.folder.path, &s.name)));
+    std::iter::once((f.volume_id.to_string(), f.path())).chain(stays)
+}
+
+fn join(folder: &str, name: &str) -> String {
+    match folder {
+        "" => name.to_string(),
+        folder => format!("{folder}/{name}"),
+    }
+}
 
 /// What a page has for a cleanup list.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +112,8 @@ pub enum FilesAction {
     RemoveLeaveOut(i64),
     /// Every place of a file.
     Copies(i64),
+    /// See whether these files are still there.
+    Look(Vec<Place>),
     Kept,
     Keep {
         which: Vec<Kept>,
@@ -106,6 +152,8 @@ pub enum FilesEffect {
     /// The lists of what is left out, and the one just stored.
     LeaveOuts(Vec<LeaveOut>, Option<i64>),
     Copies(i64, Vec<FileCopy>),
+    /// What a look at some files found; the lists are right again.
+    Looked(Seen),
     Kept(Vec<Kept>),
     /// What is wanted twice has changed, and with it the groups.
     Changed,
@@ -249,6 +297,12 @@ fn act(path: &std::path::Path, action: FilesAction) -> Result<FilesEffect, Failu
             Ok(FilesEffect::LeaveOuts(views::leave_outs(&db)?, None))
         }
         FilesAction::Copies(id) => Ok(FilesEffect::Copies(id, whereabouts::copies(&db, id)?)),
+        FilesAction::Look(places) => {
+            let look = revisit::look(&db, &places)?;
+            let alone = WorkLock::take(path)?;
+            revisit::settle(&mut db, &look, alone.is_some())?;
+            Ok(FilesEffect::Looked(look.seen))
+        }
         FilesAction::Kept => Ok(FilesEffect::Kept(whereabouts::kept(&db)?)),
         FilesAction::Keep { which, on } => {
             whereabouts::set_kept(&db, &which, on)?;

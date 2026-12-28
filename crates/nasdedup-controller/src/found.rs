@@ -870,6 +870,12 @@ pub enum Ready {
 }
 
 impl Shelf {
+    /// The lists are others now, though no check has ended.
+    pub fn clear(&self) {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.clear();
+    }
+
     /// The files of a view, with these copies staying.
     pub fn get(
         &self,

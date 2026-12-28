@@ -190,6 +190,7 @@ fn look(
     }
     if run.report.sampled + run.report.hashed > 0 {
         crate::whereabouts::outdated(&db.conn)?;
+        crate::figures::outdated(&db.conn)?;
     }
     Ok(run.report)
 }
@@ -238,6 +239,7 @@ pub fn read_in_full(
     run.report.completed = run.all(db, &jobs, true)?;
     if run.report.hashed > 0 {
         crate::whereabouts::outdated(&db.conn)?;
+        crate::figures::outdated(&db.conn)?;
     }
     Ok(run.report)
 }

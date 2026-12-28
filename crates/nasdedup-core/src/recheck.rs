@@ -338,6 +338,7 @@ fn store_batch(
         crate::siblings::outdated(&tx)?;
         crate::alike::outdated(&tx)?;
         crate::whereabouts::outdated(&tx)?;
+        crate::figures::outdated(&tx)?;
     }
     Ok(tx.commit()?)
 }

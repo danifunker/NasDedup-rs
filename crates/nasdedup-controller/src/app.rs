@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nasdedup_core::figures::Figures;
 use nasdedup_core::platform;
 
 use crate::compare::{CompareAction, CompareController, CompareEffect};
@@ -39,11 +40,11 @@ use crate::table::{format_size, Cell, Column, Row, Sort, Table};
 use crate::volumes::{VolumesAction, VolumesController, VolumesEffect};
 use crate::{
     CompareOptions, CompareReport, Controller, CopyRow, DamagedFile, DocumentReport, DuplicateItem,
-    DuplicateQuery, DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Found, Group, ItemKind,
-    JunkReport, Mark, Notify, OnlyReport, Overview, PathNaming, PathStyle, PhotoReport,
-    ReferenceItem, ReferenceQuery, ReferenceReport, Role, ScanReport, ScanRow, SenderRow,
-    SiblingReport, SiblingRow, Side, SongReport, SpaceReport, Standing, SyncMarks, UsageRow,
-    Verify, VideoReport, VolumeFigures, VolumeState, VolumeStatus,
+    DuplicateReport, ErrorRow, ExtractedRow, FlagRow, Found, Group, ItemKind, JunkReport, Mark,
+    Notify, OnlyReport, Overview, PathNaming, PathStyle, PhotoReport, ReferenceItem,
+    ReferenceReport, Role, ScanReport, ScanRow, SenderRow, SiblingReport, SiblingRow, Side,
+    SongReport, SpaceReport, Standing, SyncMarks, UsageRow, Verify, VideoReport, VolumeFigures,
+    VolumeState, VolumeStatus,
 };
 pub use home::{Act, Control, Line, Press, Screen};
 use home::{Home, Step};
@@ -473,6 +474,8 @@ struct Data {
     known: Overview,
     /// Whether `known` was read at all.
     known_read: bool,
+    /// Whether duplicates, unpacked archives and the reference set were ever counted.
+    counted: bool,
     /// The scan whose problems are listed, and the list.
     problems: Option<(i64, Vec<ErrorRow>)>,
 }
@@ -630,6 +633,13 @@ impl AppController {
                 "No file passes the filters."
             } else if self.viewer && self.page == Page::Volumes {
                 Page::Usage.when_empty()
+            } else if !self.data.counted
+                && matches!(
+                    self.page,
+                    Page::Duplicates | Page::Reference | Page::Extracted
+                )
+            {
+                "This is counted when a check ends, and was not yet."
             } else {
                 self.page.when_empty()
             },
@@ -1482,7 +1492,6 @@ impl AppController {
         self.ask(ShowAction::Space { scan: None });
         self.ask(ShowAction::Usage);
         self.ask(ShowAction::Flags);
-        self.ask(ShowAction::Extracted);
         self.ask(ShowAction::Computers);
         self.ask(ShowAction::Whereabouts);
         if !self.viewer {
@@ -1504,14 +1513,7 @@ impl AppController {
     }
 
     fn ask_about_copies(&mut self) {
-        self.ask(ShowAction::Duplicates(DuplicateQuery {
-            limit: DUPLICATES_SHOWN,
-            reference_only: false,
-        }));
-        self.ask(ShowAction::Reference(ReferenceQuery {
-            limit: DUPLICATES_SHOWN,
-            missing: false,
-        }));
+        self.ask(ShowAction::Figures);
     }
 
     // The scans are known: list the problems of the chosen one, else of the newest with any.
@@ -1917,9 +1919,13 @@ impl AppController {
             ShowEffect::Space(rows) => self.data.space = rows,
             ShowEffect::Usage(rows) => self.data.usage = rows,
             ShowEffect::Flags(rows) => self.data.folders = rows,
-            ShowEffect::Duplicates(report) => self.data.duplicates = report,
-            ShowEffect::Reference(report) => self.data.reference = report,
-            ShowEffect::Extracted(rows) => self.data.extracted = rows,
+            ShowEffect::Figures(found) => {
+                self.data.counted = found.is_some();
+                let found = found.map_or_else(Figures::default, |f| *f);
+                self.data.duplicates = found.duplicates;
+                self.data.reference = found.reference;
+                self.data.extracted = found.extracted;
+            }
             ShowEffect::Siblings(report) => self.data.siblings = report,
             ShowEffect::Songs(report) => self.data.songs = report,
             ShowEffect::SortedOut(rows) => self.data.sorted = rows,
@@ -1942,7 +1948,10 @@ impl AppController {
             }
             ShowEffect::Errors { scan, rows } => self.data.problems = Some((scan, rows)),
             // Nothing the app asks for yet.
-            ShowEffect::Rules(_)
+            ShowEffect::Duplicates(_)
+            | ShowEffect::Reference(_)
+            | ShowEffect::Extracted(_)
+            | ShowEffect::Rules(_)
             | ShowEffect::Version(_)
             | ShowEffect::Containers(_)
             | ShowEffect::Contents(_) => {}

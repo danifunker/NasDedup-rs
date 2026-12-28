@@ -509,6 +509,29 @@ fn the_console_shows_nothing_until_one_signs_in_and_then_every_page() {
     assert!(answer.contains("Location: /lists\r\n"), "{answer}");
     assert_eq!(status(&web.ask("GET /list?of=1", &[&cookie], "")), "404");
 
+    // One copy is deleted: a quick refresh takes it off the list, and needs no scan for that.
+    let link = part(&get("/"), "/review?of=");
+    let listed = get(&format!("{link}&show=files"));
+    assert!(listed.contains(">Quick refresh files</button>"), "{listed}");
+    let back = value(&listed, "name=\"at\" value=\"").replace("&amp;", "&");
+    let back = back.replace('=', "%3D").replace('&', "%26");
+    let made_at = value(&listed, "name=\"made\" value=\"");
+    let look = |what: &str| {
+        let form = format!("at={back}&made={made_at}&do={what}");
+        assert_eq!(status(&web.ask("POST /review", &[], &form)), "404");
+        let answer = post("/review", &form);
+        let there = answer.split("Location: ").nth(1);
+        let there = there.unwrap_or_else(|| panic!("{answer}"));
+        get(there.split('\r').next().unwrap())
+    };
+    let page = look("look");
+    assert!(page.contains("2 files are still there."), "{page}");
+    let one = value(&listed, "value=\"look:").replace('=', "%3D");
+    fs::remove_file(tmp.path().join("shares/B/R&D &lt;i&gt;.bin")).unwrap();
+    let page = look(&format!("look%3A{one}"));
+    assert!(page.contains("1 file is gone and off the list."), "{page}");
+    assert!(page.contains("There is nothing here any more"), "{page}");
+
     // How paths are written is remembered by the browser, and leads back to our own pages only.
     for (back, to) in [
         ("%2Fscans%3Fsort%3D1", "/scans?sort=1"),

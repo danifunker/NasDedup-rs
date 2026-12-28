@@ -16,7 +16,7 @@ use nasdedup_core::cleanup::Place;
 use super::home::{first, line, press, Act, Control, Screen, Step};
 use super::{counted, left, right, text, AppController, AppEffect, Listing, Question};
 use crate::compare::CompareAction;
-use crate::files::{FilesAction, FilesEffect, MOST};
+use crate::files::{places_of, seen_words, FilesAction, FilesEffect, MOST};
 use crate::found::{FolderSum, Found, Level, Pair, Pattern, Shown, Side, TypeSum, Which, Wish};
 use crate::link::LinkAction;
 use crate::table::{format_size, Cell, Row, Table};
@@ -175,6 +175,8 @@ pub(super) enum Chosen {
     OnlyFolder(String, String),
     Pick(usize),
     Compare,
+    /// See whether the files of a row are still there.
+    Look(usize),
     /// Let the copies in this folder stay rather than those in the other.
     Prefer(Place, Option<Place>),
     Forget(Place),
@@ -458,6 +460,13 @@ impl Review {
     fn selected_row(&self) -> Option<&FileRow> {
         let id = self.selected?;
         self.found.rows.iter().find(|r| r.entry_id == id)
+    }
+}
+
+fn look_choice(row: usize) -> MenuItem {
+    MenuItem {
+        label: "Quick refresh files".into(),
+        what: Chosen::Look(row),
     }
 }
 
@@ -1006,6 +1015,7 @@ impl AppController {
             label: "Show the files".into(),
             what: Chosen::Files(row),
         }];
+        menu.push(look_choice(row));
         if r.group != Some(Group::Only) {
             menu.push(MenuItem {
                 label: match self.all_picked(row) {
@@ -1229,10 +1239,12 @@ impl AppController {
                 filesystem: None,
                 path: f.folder.to_string(),
             }));
+            let at = r.shown.files.iter();
+            let mut at = at.map(|i| r.found.rows[*i as usize].entry_id);
+            let row = at.position(|id| id == f.entry_id);
+            menu.extend(row.map(look_choice));
             if r.group != Some(Group::Only) {
-                let at = r.shown.files.iter();
-                let mut at = at.map(|i| r.found.rows[*i as usize].entry_id);
-                if let Some(row) = at.position(|id| id == f.entry_id) {
+                if let Some(row) = row {
                     menu.push(MenuItem {
                         label: match r.picked.contains(&place(f)) {
                             true => "Take off the cleanup list".into(),
@@ -1291,6 +1303,11 @@ impl AppController {
             }
             Chosen::Pick(row) => self.pick(vec![row]),
             Chosen::Compare => return self.compare_fully(true),
+            Chosen::Look(row) => {
+                let behind = self.review.behind(row);
+                let places = behind.into_iter().flat_map(places_of).collect();
+                self.files.apply(FilesAction::Look(places));
+            }
             Chosen::Prefer(folder, over) => {
                 if let Some(group) = self.review.group {
                     let choice = FilesAction::Prefer(group, folder, over);
@@ -1532,6 +1549,11 @@ impl AppController {
                     self.review.copies = copies;
                 }
                 FilesEffect::Copies(..) => {}
+                FilesEffect::Looked(seen) => {
+                    self.last_result = seen_words(&seen);
+                    self.files_changed();
+                    self.ask(crate::show::ShowAction::Whereabouts);
+                }
                 FilesEffect::Kept(all) => self.review.kept = all,
                 FilesEffect::Changed => {
                     self.files.apply(FilesAction::Kept);

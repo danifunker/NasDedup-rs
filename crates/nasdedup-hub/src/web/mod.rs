@@ -446,6 +446,27 @@ impl Web {
                     Answer::go_to(&format!("/review?{to}"))
                 })
             }
+            "look" => {
+                let places = here.places(&console.app, &asked, of);
+                // Others get their turn: the disks may take a while.
+                drop(console);
+                if places.is_empty() {
+                    return old();
+                }
+                match self.options.hub.store.look_again(&places) {
+                    Ok(seen) => {
+                        self.shelf.clear();
+                        lock(&self.console).app.refresh();
+                        let said = review::said(&seen);
+                        let at = asked.address(&[]);
+                        Answer::go_to(&format!("/review?{at}&said={said}"))
+                    }
+                    Err(e) => {
+                        log::error!("a quick refresh failed: {e:#}");
+                        message(500, "That did not work. The log says why.")
+                    }
+                }
+            }
             "add" | "all" if which.can_pick() => {
                 let ticks = page::query_values(&ask.body, "n");
                 let wanted = here.wanted(&console.app, &asked, (what == "add").then_some(&ticks));

@@ -110,7 +110,7 @@ fn page(r: &Report<'_>) -> String {
         format_size(d.unconfirmed_bytes),
         d.unconfirmed_files,
         d.not_compared_files,
-        escape(d.method)
+        escape(&d.method)
     );
     if d.items.is_empty() {
         o.push_str("<p>No copies were found.</p>\n");
@@ -271,7 +271,7 @@ mod tests {
     fn the_figures_come_with_their_range_and_method() {
         let mut duplicates = report("a");
         (duplicates.low, duplicates.high) = (1 << 20, 3 << 20);
-        duplicates.method = "by hand & eye";
+        duplicates.method = "by hand & eye".into();
         duplicates.items[0].other_volumes = 7 << 20;
         let html = page(&Report {
             at: LocalTime::default(),

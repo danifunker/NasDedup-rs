@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
 use crate::duplicates::ItemKind;
@@ -30,7 +30,7 @@ pub struct ReferenceQuery {
     pub missing: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReferenceReport {
     /// What the user marked. Without any there is nothing to report.
     pub reference: Vec<MarkedFolder>,
@@ -41,7 +41,7 @@ pub struct ReferenceReport {
     pub item_count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarkedFolder {
     pub volume_id: String,
     /// Empty for the whole volume.
@@ -50,13 +50,13 @@ pub struct MarkedFolder {
     pub is_reference: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Amount {
     pub files: u64,
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VolumeFigures {
     pub volume_id: String,
     pub there: Amount,
@@ -70,7 +70,7 @@ pub struct VolumeFigures {
     pub high: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Standing {
     There,
@@ -80,7 +80,7 @@ pub enum Standing {
     NotThere,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReferenceItem {
     pub kind: ItemKind,
     pub volume_id: String,

@@ -47,7 +47,7 @@ pub(crate) fn may_share(volume_id: &str, filesystem: Option<&str>) -> bool {
 }
 
 /// What two volumes have in common when they are on one disk.
-fn disk_of(volume_id: &str, capacity: Option<i64>) -> String {
+pub(crate) fn disk_of(volume_id: &str, capacity: Option<i64>) -> String {
     let server = volume_id
         .strip_prefix("share:")
         .and_then(|s| s.split('/').next());

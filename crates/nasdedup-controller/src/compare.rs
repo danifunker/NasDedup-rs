@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nasdedup_core::compare::{compare, read_in_full, CompareOptions, CompareReport, Which};
 use nasdedup_core::recheck::{recheck, RecheckOptions, RecheckReport};
-use nasdedup_core::{whereabouts, Db, ScanMonitor};
+use nasdedup_core::{figures, whereabouts, Db, ScanMonitor};
 
 use crate::job::{Job, JobCtx, Notify};
 use crate::{lock, Controller, Counts, Failure, FailureKind};
@@ -94,6 +94,7 @@ impl Controller for CompareController {
                     let mut db = Db::open(&db)?;
                     let done = compare(&mut db, &options, &Monitor(ctx))?;
                     whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
+                    figures::refresh(&db, false, &|| ctx.cancelled())?;
                     Ok(CompareEffect::Finished(done))
                 }));
             }
@@ -113,6 +114,7 @@ impl Controller for CompareController {
                     let which = Which::Entries(entries);
                     let done = read_in_full(&mut db, &which, &options, &Monitor(ctx))?;
                     whereabouts::refresh(&db, false, &|| ctx.cancelled())?;
+                    figures::refresh(&db, false, &|| ctx.cancelled())?;
                     Ok(CompareEffect::Finished(done))
                 }));
             }

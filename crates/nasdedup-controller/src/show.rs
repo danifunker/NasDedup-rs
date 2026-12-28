@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use nasdedup_core::figures::Figures;
 use nasdedup_core::{
-    db, documents, duplicates, junk, only, photos, query, recheck, reference, search, siblings,
-    songs, sorting, sync, videos, volumes, whereabouts, Db, Rules,
+    db, documents, duplicates, figures, junk, only, photos, query, recheck, reference, search,
+    siblings, songs, sorting, sync, videos, volumes, whereabouts, Db, Rules,
 };
 use serde::Serialize;
 
@@ -51,6 +52,8 @@ pub enum ShowAction {
         limit: usize,
     },
     /// Songs that are there in several versions, and what each music folder has of its own.
+    /// Duplicates, unpacked archives and the reference set together, as a page shows them.
+    Figures,
     Songs,
     /// Films and episodes in several files.
     Videos,
@@ -116,6 +119,8 @@ pub enum ShowEffect {
     Reference(ReferenceReport),
     Extracted(Vec<ExtractedRow>),
     Siblings(SiblingReport),
+    /// Kept by the last check; `None` when there are none yet and this only looks on.
+    Figures(Option<Box<Figures>>),
     Songs(SongReport),
     Videos(VideoReport),
     Photos(PhotoReport),
@@ -307,6 +312,10 @@ impl Controller for ShowController {
             ShowAction::Siblings { limit } => {
                 self.query(move |db| Ok(ShowEffect::Siblings(siblings::siblings(db, limit)?)));
             }
+            ShowAction::Figures => self.large_query(|db| {
+                let found = figures::figures(db)?;
+                Ok(ShowEffect::Figures(found.map(Box::new)))
+            }),
             ShowAction::Songs => self.query(|db| Ok(ShowEffect::Songs(songs::songs(db)?))),
             ShowAction::Photos => self.query(|db| Ok(ShowEffect::Photos(photos::photos(db)?))),
             ShowAction::Videos => self.query(|db| Ok(ShowEffect::Videos(videos::videos(db)?))),

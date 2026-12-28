@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::db::Db;
@@ -55,7 +55,7 @@ pub struct DuplicateQuery {
     pub reference_only: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DuplicateReport {
     /// Groups of copies, before any were left out to keep the list short.
     pub folder_groups: u64,
@@ -68,7 +68,7 @@ pub struct DuplicateReport {
     /// The same two figures for copies that are only likely.
     pub likely: u64,
     pub likely_other_volumes: u64,
-    pub method: &'static str,
+    pub method: String,
     /// Those that would free most, first.
     pub items: Vec<DuplicateItem>,
     /// Copies the rules tag as wanted. Not in any figure above.
@@ -84,7 +84,7 @@ pub struct DuplicateReport {
     pub rolled_up_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ItemKind {
     Folder,
@@ -92,7 +92,7 @@ pub enum ItemKind {
 }
 
 /// One thing that is there more than once.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DuplicateItem {
     pub kind: ItemKind,
     /// Every copy has the same SHA-256. Otherwise they are only likely the same.
@@ -108,7 +108,7 @@ pub struct DuplicateItem {
     pub paths: Vec<CopyRow>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
     /// The figures assume this one stays. Any other may as well.
@@ -119,7 +119,7 @@ pub enum Role {
     OtherVolume,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CopyRow {
     pub volume_id: String,
     pub path: String,
@@ -129,7 +129,7 @@ pub struct CopyRow {
 }
 
 /// Tagged files that are there more than once.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntentionalRow {
     pub reason: String,
     pub files: u64,
@@ -191,7 +191,8 @@ pub fn duplicates(db: &Db, query: &DuplicateQuery) -> Result<DuplicateReport> {
     shorten(&mut report.items, query.limit);
     report.method = "sizes on disk of copies with the same SHA-256; low leaves out copies that \
                      may share blocks, be held by a snapshot or have other links; likely ones \
-                     have the same size and the same three samples";
+                     have the same size and the same three samples"
+        .into();
     report.intentional = intentional(db)?;
     let count = |sql: &str| -> Result<(u64, u64)> {
         let row: (i64, i64) = db.conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -711,7 +712,7 @@ fn intentional(db: &Db) -> Result<Vec<IntentionalRow>> {
 // --- archives that are unpacked already --------------------------------------
 
 /// An archive whose files all lie on disk as well.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedRow {
     pub volume_id: String,
     pub path: String,
@@ -724,10 +725,10 @@ pub struct ExtractedRow {
     pub high: u64,
     /// Where they lie, if that is one folder; `None` when they are spread about.
     pub extracted_to: Option<Place>,
-    pub method: &'static str,
+    pub method: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub volume_id: String,
     pub path: String,
@@ -790,9 +791,9 @@ pub fn extracted(db: &Db) -> Result<Vec<ExtractedRow>> {
             high,
             extracted_to: found.place,
             method: if found.by_checksum {
-                "every file matched by size and stored CRC32"
+                "every file matched by size and stored CRC32".into()
             } else {
-                "every file matched by SHA-256"
+                "every file matched by SHA-256".into()
             },
         });
     }
